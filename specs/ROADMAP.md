@@ -1,0 +1,40 @@
+# z2 Roadmap — Waves
+
+z2 is a high-performance, highly parallel Trivy-style image scanner in Zig.
+The scaffold (commit `77eaecf`) already does: `docker save` → concurrent layer
+scan → apk/dpkg inventory → concurrent OSV.dev `querybatch` → table/json.
+
+Each wave is a Spec Kit feature. Run the Spec Kit skills from the wave's
+directory context (`export SPECIFY_FEATURE=<dir>` or let the skills pick it up
+from `.specify/feature.json`).
+
+| Wave | Feature | Goal | Depends on |
+|------|---------|------|------------|
+| 1 | `001-os-detection-layer-semantics` | Correct inventories: OS release detection, whiteouts, rpm databases, OSV pagination | — |
+| 2 | `002-benchmark-harness` | Reproducible benchmark vs Trivy, perf budgets in CI, profiling hooks | 001 (reference fixtures) |
+| 3 | `003-streaming-registry-acquisition` | Pull straight from registries, stream-extract layers, bounded memory, layer cache | 002 (to prove the win) |
+| 4 | `004-local-vuln-db` | Fully parallel local threat database: sharded download, index build and matching with no shared lock | 001, 002 |
+| 5 | `005-language-ecosystems` | npm, Python, Go binaries, Java, Ruby, Rust analyzers run in parallel with OS analyzers | 001, 003 |
+| 6 | `006-reporting-policy` | Severity/fix enrichment, `--severity`, ignore files, SARIF, CycloneDX, exit-code contract | 004 |
+
+## Why this order
+
+1. **Correctness before speed.** Wave 1 closes the known gaps (`TODO`s in
+   `src/`) so that later benchmarks compare like with like against Trivy.
+2. **Measure before optimising.** Wave 2 establishes the baseline and the CI
+   budget that every later wave must respect (Constitution Principle I).
+3. **Remove the two big bottlenecks.** Wave 3 removes `docker save` and
+   in-memory layer buffering; Wave 4 removes the network round-trip per scan.
+4. **Widen coverage, then polish the contract.** Waves 5 and 6 bring parity
+   with Trivy's everyday feature set once the engine is fast.
+
+## Status
+
+| Wave | Spec | Clarified | Plan | Tasks | Implemented |
+|------|------|-----------|------|-------|-------------|
+| 1 | drafted | done | done | done | done (T039 manual Trivy parity check pending: needs Docker + Trivy) |
+| 2 | drafted | | | | |
+| 3 | drafted | | | | |
+| 4 | drafted | | | | |
+| 5 | drafted | | | | |
+| 6 | drafted | | | | |

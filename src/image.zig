@@ -91,3 +91,63 @@ test trimDotSlash {
     try std.testing.expectEqualStrings("a/b", trimDotSlash("./a/b"));
     try std.testing.expectEqualStrings("a/b", trimDotSlash("a/b"));
 }
+
+/// The kind of whiteout marker a tar entry path represents, per the
+/// OCI/Docker layer whiteout convention.
+pub const WhiteoutKind = enum { file, opaque_dir };
+
+pub const Whiteout = struct {
+    kind: WhiteoutKind,
+    /// For `.file`: the path that is deleted. For `.opaque_dir`: the directory
+    /// whose lower-layer contents are all deleted (trailing slash included
+    /// so prefix matching against `<dir>/<name>` entries is a plain
+    /// `startsWith`).
+    path: []const u8,
+};
+
+/// Classifies `path` (already trimmed of a leading "./") as a whiteout
+/// marker, or returns null for an ordinary path (including one that merely
+/// starts with ".wh" without being a marker, e.g. ".wheel-config"). For a
+/// `.file` whiteout, `gpa` allocates the joined "<dir>/<name>" deleted path.
+pub fn classifyWhiteout(gpa: std.mem.Allocator, path: []const u8) !?Whiteout {
+    const p = trimDotSlash(path);
+    const slash = std.mem.lastIndexOfScalar(u8, p, '/');
+    const dir = if (slash) |s| p[0 .. s + 1] else "";
+    const base = if (slash) |s| p[s + 1 ..] else p;
+
+    const opaque_marker = ".wh..wh..opq";
+    if (std.mem.eql(u8, base, opaque_marker)) {
+        return .{ .kind = .opaque_dir, .path = try gpa.dupe(u8, dir) };
+    }
+
+    const prefix = ".wh.";
+    if (std.mem.startsWith(u8, base, prefix) and base.len > prefix.len) {
+        const deleted_name = base[prefix.len..];
+        const deleted_path = try std.fmt.allocPrint(gpa, "{s}{s}", .{ dir, deleted_name });
+        return .{ .kind = .file, .path = deleted_path };
+    }
+
+    return null;
+}
+
+test classifyWhiteout {
+    const gpa = std.testing.allocator;
+
+    const file = (try classifyWhiteout(gpa, "var/lib/dpkg/.wh.status")).?;
+    defer gpa.free(file.path);
+    try std.testing.expectEqual(WhiteoutKind.file, file.kind);
+    try std.testing.expectEqualStrings("var/lib/dpkg/status", file.path);
+
+    const opq = (try classifyWhiteout(gpa, "var/lib/.wh..wh..opq")).?;
+    defer gpa.free(opq.path);
+    try std.testing.expectEqual(WhiteoutKind.opaque_dir, opq.kind);
+    try std.testing.expectEqualStrings("var/lib/", opq.path);
+
+    const root_file = (try classifyWhiteout(gpa, ".wh.foo")).?;
+    defer gpa.free(root_file.path);
+    try std.testing.expectEqual(WhiteoutKind.file, root_file.kind);
+    try std.testing.expectEqualStrings("foo", root_file.path);
+
+    try std.testing.expectEqual(@as(?Whiteout, null), try classifyWhiteout(gpa, "etc/.wheel-config"));
+    try std.testing.expectEqual(@as(?Whiteout, null), try classifyWhiteout(gpa, "etc/passwd"));
+}

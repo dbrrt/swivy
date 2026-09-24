@@ -1,0 +1,10 @@
+{
+  "results": [
+    {
+      "vulns": [
+        { "id": "GHSA-aaaa-bbbb-cccc", "modified": "2024-01-01T00:00:00Z" }
+      ],
+      "next_page_token": "TOKEN1"
+    }
+  ]
+}

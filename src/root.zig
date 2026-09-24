@@ -7,6 +7,7 @@
 const std = @import("std");
 
 pub const types = @import("types.zig");
+pub const osrelease = @import("osrelease.zig");
 pub const image = @import("image.zig");
 pub const pkgdb = @import("pkgdb.zig");
 pub const osv = @import("osv.zig");
