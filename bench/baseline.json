@@ -1,0 +1,1468 @@
+{
+  "schema": 1,
+  "set": "ci",
+  "iterations": 5,
+  "offline": true,
+  "host": {
+    "os": "linux",
+    "arch": "x86_64",
+    "cpu_count": 22,
+    "git_sha": "f3d2e0b"
+  },
+  "tools": [
+    {
+      "name": "z2",
+      "path": "zig-out/bin/z2",
+      "available": true,
+      "version": "unknown"
+    },
+    {
+      "name": "trivy",
+      "path": "trivy",
+      "available": true,
+      "version": "Version: 0.67.0"
+    }
+  ],
+  "images": [
+    {
+      "name": "alpine",
+      "path": "testdata/alpine/image.tar",
+      "tools": [
+        {
+          "tool": "z2",
+          "available": true,
+          "samples": [
+            {
+              "wall_ns": 1390832,
+              "user_ns": 0,
+              "sys_ns": 1303000,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 39042,
+                "layers_ns": 249153,
+                "inventory_ns": 4885,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 151
+              }
+            },
+            {
+              "wall_ns": 1311506,
+              "user_ns": 0,
+              "sys_ns": 1226000,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 54589,
+                "layers_ns": 229936,
+                "inventory_ns": 4378,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 151
+              }
+            },
+            {
+              "wall_ns": 1249216,
+              "user_ns": 0,
+              "sys_ns": 1184000,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 77202,
+                "layers_ns": 247325,
+                "inventory_ns": 4079,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 151
+              }
+            },
+            {
+              "wall_ns": 1178726,
+              "user_ns": 0,
+              "sys_ns": 1104000,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 33520,
+                "layers_ns": 239251,
+                "inventory_ns": 3655,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 151
+              }
+            },
+            {
+              "wall_ns": 1178826,
+              "user_ns": 0,
+              "sys_ns": 1110000,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 30681,
+                "layers_ns": 232593,
+                "inventory_ns": 3670,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 151
+              }
+            }
+          ],
+          "stats": {
+            "wall_ms": {
+              "median": 1.249216,
+              "min": 1.178726,
+              "max": 1.390832
+            },
+            "user_ms": {
+              "median": 0,
+              "min": 0,
+              "max": 0
+            },
+            "sys_ms": {
+              "median": 1.184,
+              "min": 1.104,
+              "max": 1.303
+            },
+            "max_rss_kb": {
+              "median": 1492,
+              "min": 1492,
+              "max": 1492
+            },
+            "findings": {
+              "median": 0,
+              "min": 0,
+              "max": 0
+            },
+            "timings": {
+              "manifest_ms": {
+                "median": 0.039042,
+                "min": 0.030681,
+                "max": 0.077202
+              },
+              "layers_ms": {
+                "median": 0.239251,
+                "min": 0.229936,
+                "max": 0.249153
+              },
+              "inventory_ms": {
+                "median": 0.004079,
+                "min": 0.003655,
+                "max": 0.004885
+              },
+              "match_ms": {
+                "median": 0,
+                "min": 0,
+                "max": 0
+              },
+              "layer_tasks": {
+                "median": 1,
+                "min": 1,
+                "max": 1
+              },
+              "osv_tasks": {
+                "median": 0,
+                "min": 0,
+                "max": 0
+              },
+              "bytes_extracted": {
+                "median": 151,
+                "min": 151,
+                "max": 151
+              }
+            }
+          }
+        },
+        {
+          "tool": "trivy",
+          "available": true,
+          "samples": [
+            {
+              "wall_ns": 61950529,
+              "user_ns": 51321000,
+              "sys_ns": 26776000,
+              "max_rss_kb": 112120,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 49767897,
+              "user_ns": 63501000,
+              "sys_ns": 19779000,
+              "max_rss_kb": 110988,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 53381340,
+              "user_ns": 70124000,
+              "sys_ns": 18626000,
+              "max_rss_kb": 113304,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 46512621,
+              "user_ns": 56363000,
+              "sys_ns": 19214000,
+              "max_rss_kb": 111156,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 55524221,
+              "user_ns": 50605000,
+              "sys_ns": 27603000,
+              "max_rss_kb": 111700,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            }
+          ],
+          "stats": {
+            "wall_ms": {
+              "median": 53.38134,
+              "min": 46.512621,
+              "max": 61.950529
+            },
+            "user_ms": {
+              "median": 56.363,
+              "min": 50.605,
+              "max": 70.124
+            },
+            "sys_ms": {
+              "median": 19.779,
+              "min": 18.626,
+              "max": 27.603
+            },
+            "max_rss_kb": {
+              "median": 111700,
+              "min": 110988,
+              "max": 113304
+            },
+            "findings": {
+              "median": 0,
+              "min": 0,
+              "max": 0
+            },
+            "timings": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "debian",
+      "path": "testdata/debian/image.tar",
+      "tools": [
+        {
+          "tool": "z2",
+          "available": true,
+          "samples": [
+            {
+              "wall_ns": 1493330,
+              "user_ns": 0,
+              "sys_ns": 1338000,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 38458,
+                "layers_ns": 306884,
+                "inventory_ns": 5266,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 236
+              }
+            },
+            {
+              "wall_ns": 1097938,
+              "user_ns": 0,
+              "sys_ns": 1005000,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 20785,
+                "layers_ns": 206292,
+                "inventory_ns": 3262,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 236
+              }
+            },
+            {
+              "wall_ns": 936951,
+              "user_ns": 881000,
+              "sys_ns": 0,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 19916,
+                "layers_ns": 194478,
+                "inventory_ns": 2461,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 236
+              }
+            },
+            {
+              "wall_ns": 998443,
+              "user_ns": 0,
+              "sys_ns": 947000,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 20458,
+                "layers_ns": 208160,
+                "inventory_ns": 1993,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 236
+              }
+            },
+            {
+              "wall_ns": 1152899,
+              "user_ns": 0,
+              "sys_ns": 1096000,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 32835,
+                "layers_ns": 267492,
+                "inventory_ns": 3706,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 236
+              }
+            }
+          ],
+          "stats": {
+            "wall_ms": {
+              "median": 1.097938,
+              "min": 0.936951,
+              "max": 1.49333
+            },
+            "user_ms": {
+              "median": 0,
+              "min": 0,
+              "max": 0.881
+            },
+            "sys_ms": {
+              "median": 1.005,
+              "min": 0,
+              "max": 1.338
+            },
+            "max_rss_kb": {
+              "median": 1492,
+              "min": 1492,
+              "max": 1492
+            },
+            "findings": {
+              "median": 0,
+              "min": 0,
+              "max": 0
+            },
+            "timings": {
+              "manifest_ms": {
+                "median": 0.020785,
+                "min": 0.019916,
+                "max": 0.038458
+              },
+              "layers_ms": {
+                "median": 0.20816,
+                "min": 0.194478,
+                "max": 0.306884
+              },
+              "inventory_ms": {
+                "median": 0.003262,
+                "min": 0.001993,
+                "max": 0.005266
+              },
+              "match_ms": {
+                "median": 0,
+                "min": 0,
+                "max": 0
+              },
+              "layer_tasks": {
+                "median": 1,
+                "min": 1,
+                "max": 1
+              },
+              "osv_tasks": {
+                "median": 0,
+                "min": 0,
+                "max": 0
+              },
+              "bytes_extracted": {
+                "median": 236,
+                "min": 236,
+                "max": 236
+              }
+            }
+          }
+        },
+        {
+          "tool": "trivy",
+          "available": true,
+          "samples": [
+            {
+              "wall_ns": 43354469,
+              "user_ns": 46375000,
+              "sys_ns": 23187000,
+              "max_rss_kb": 112004,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 47838887,
+              "user_ns": 39006000,
+              "sys_ns": 32505000,
+              "max_rss_kb": 112312,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 51450454,
+              "user_ns": 63857000,
+              "sys_ns": 22485000,
+              "max_rss_kb": 112680,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 52296438,
+              "user_ns": 68102000,
+              "sys_ns": 22328000,
+              "max_rss_kb": 109804,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 48550913,
+              "user_ns": 58923000,
+              "sys_ns": 16835000,
+              "max_rss_kb": 114004,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            }
+          ],
+          "stats": {
+            "wall_ms": {
+              "median": 48.550913,
+              "min": 43.354469,
+              "max": 52.296438
+            },
+            "user_ms": {
+              "median": 58.923,
+              "min": 39.006,
+              "max": 68.102
+            },
+            "sys_ms": {
+              "median": 22.485,
+              "min": 16.835,
+              "max": 32.505
+            },
+            "max_rss_kb": {
+              "median": 112312,
+              "min": 109804,
+              "max": 114004
+            },
+            "findings": {
+              "median": 0,
+              "min": 0,
+              "max": 0
+            },
+            "timings": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "ubuntu",
+      "path": "testdata/ubuntu/image.tar",
+      "tools": [
+        {
+          "tool": "z2",
+          "available": true,
+          "samples": [
+            {
+              "wall_ns": 1399924,
+              "user_ns": 0,
+              "sys_ns": 1325000,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 40743,
+                "layers_ns": 254122,
+                "inventory_ns": 5049,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 164
+              }
+            },
+            {
+              "wall_ns": 1292406,
+              "user_ns": 0,
+              "sys_ns": 1207000,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 36254,
+                "layers_ns": 236873,
+                "inventory_ns": 4867,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 164
+              }
+            },
+            {
+              "wall_ns": 1222768,
+              "user_ns": 0,
+              "sys_ns": 1139000,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 28663,
+                "layers_ns": 237363,
+                "inventory_ns": 4310,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 164
+              }
+            },
+            {
+              "wall_ns": 1257664,
+              "user_ns": 1189000,
+              "sys_ns": 0,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 30863,
+                "layers_ns": 247219,
+                "inventory_ns": 3597,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 164
+              }
+            },
+            {
+              "wall_ns": 1269539,
+              "user_ns": 1179000,
+              "sys_ns": 0,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 32423,
+                "layers_ns": 282852,
+                "inventory_ns": 3977,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 164
+              }
+            }
+          ],
+          "stats": {
+            "wall_ms": {
+              "median": 1.269539,
+              "min": 1.222768,
+              "max": 1.399924
+            },
+            "user_ms": {
+              "median": 0,
+              "min": 0,
+              "max": 1.189
+            },
+            "sys_ms": {
+              "median": 1.139,
+              "min": 0,
+              "max": 1.325
+            },
+            "max_rss_kb": {
+              "median": 1492,
+              "min": 1492,
+              "max": 1492
+            },
+            "findings": {
+              "median": 0,
+              "min": 0,
+              "max": 0
+            },
+            "timings": {
+              "manifest_ms": {
+                "median": 0.032423,
+                "min": 0.028663,
+                "max": 0.040743
+              },
+              "layers_ms": {
+                "median": 0.247219,
+                "min": 0.236873,
+                "max": 0.282852
+              },
+              "inventory_ms": {
+                "median": 0.00431,
+                "min": 0.003597,
+                "max": 0.005049
+              },
+              "match_ms": {
+                "median": 0,
+                "min": 0,
+                "max": 0
+              },
+              "layer_tasks": {
+                "median": 1,
+                "min": 1,
+                "max": 1
+              },
+              "osv_tasks": {
+                "median": 0,
+                "min": 0,
+                "max": 0
+              },
+              "bytes_extracted": {
+                "median": 164,
+                "min": 164,
+                "max": 164
+              }
+            }
+          }
+        },
+        {
+          "tool": "trivy",
+          "available": true,
+          "samples": [
+            {
+              "wall_ns": 46004247,
+              "user_ns": 56841000,
+              "sys_ns": 25428000,
+              "max_rss_kb": 114144,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 50176196,
+              "user_ns": 66916000,
+              "sys_ns": 20074000,
+              "max_rss_kb": 114728,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 44552771,
+              "user_ns": 53131000,
+              "sys_ns": 20240000,
+              "max_rss_kb": 112772,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 48607835,
+              "user_ns": 61789000,
+              "sys_ns": 20596000,
+              "max_rss_kb": 111984,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 52359091,
+              "user_ns": 63757000,
+              "sys_ns": 17002000,
+              "max_rss_kb": 111464,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            }
+          ],
+          "stats": {
+            "wall_ms": {
+              "median": 48.607835,
+              "min": 44.552771,
+              "max": 52.359091
+            },
+            "user_ms": {
+              "median": 61.789,
+              "min": 53.131,
+              "max": 66.916
+            },
+            "sys_ms": {
+              "median": 20.24,
+              "min": 17.002,
+              "max": 25.428
+            },
+            "max_rss_kb": {
+              "median": 112772,
+              "min": 111464,
+              "max": 114728
+            },
+            "findings": {
+              "median": 0,
+              "min": 0,
+              "max": 0
+            },
+            "timings": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "ubi9",
+      "path": "testdata/ubi9/image.tar",
+      "tools": [
+        {
+          "tool": "z2",
+          "available": true,
+          "samples": [
+            {
+              "wall_ns": 1441194,
+              "user_ns": 0,
+              "sys_ns": 1379000,
+              "max_rss_kb": 1668,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 43990,
+                "layers_ns": 261639,
+                "inventory_ns": 36708,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 8339
+              }
+            },
+            {
+              "wall_ns": 1363920,
+              "user_ns": 0,
+              "sys_ns": 1280000,
+              "max_rss_kb": 1668,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 43341,
+                "layers_ns": 259088,
+                "inventory_ns": 33979,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 8339
+              }
+            },
+            {
+              "wall_ns": 1360078,
+              "user_ns": 0,
+              "sys_ns": 1278000,
+              "max_rss_kb": 1668,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 40478,
+                "layers_ns": 268072,
+                "inventory_ns": 36293,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 8339
+              }
+            },
+            {
+              "wall_ns": 1375251,
+              "user_ns": 0,
+              "sys_ns": 1298000,
+              "max_rss_kb": 1668,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 39569,
+                "layers_ns": 307457,
+                "inventory_ns": 36034,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 8339
+              }
+            },
+            {
+              "wall_ns": 1291014,
+              "user_ns": 0,
+              "sys_ns": 1210000,
+              "max_rss_kb": 1668,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 36998,
+                "layers_ns": 257781,
+                "inventory_ns": 33878,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 8339
+              }
+            }
+          ],
+          "stats": {
+            "wall_ms": {
+              "median": 1.36392,
+              "min": 1.291014,
+              "max": 1.441194
+            },
+            "user_ms": {
+              "median": 0,
+              "min": 0,
+              "max": 0
+            },
+            "sys_ms": {
+              "median": 1.28,
+              "min": 1.21,
+              "max": 1.379
+            },
+            "max_rss_kb": {
+              "median": 1668,
+              "min": 1668,
+              "max": 1668
+            },
+            "findings": {
+              "median": 0,
+              "min": 0,
+              "max": 0
+            },
+            "timings": {
+              "manifest_ms": {
+                "median": 0.040478,
+                "min": 0.036998,
+                "max": 0.04399
+              },
+              "layers_ms": {
+                "median": 0.261639,
+                "min": 0.257781,
+                "max": 0.307457
+              },
+              "inventory_ms": {
+                "median": 0.036034,
+                "min": 0.033878,
+                "max": 0.036708
+              },
+              "match_ms": {
+                "median": 0,
+                "min": 0,
+                "max": 0
+              },
+              "layer_tasks": {
+                "median": 1,
+                "min": 1,
+                "max": 1
+              },
+              "osv_tasks": {
+                "median": 0,
+                "min": 0,
+                "max": 0
+              },
+              "bytes_extracted": {
+                "median": 8339,
+                "min": 8339,
+                "max": 8339
+              }
+            }
+          }
+        },
+        {
+          "tool": "trivy",
+          "available": true,
+          "samples": [
+            {
+              "wall_ns": 47434101,
+              "user_ns": 48812000,
+              "sys_ns": 22848000,
+              "max_rss_kb": 113212,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 42187645,
+              "user_ns": 53508000,
+              "sys_ns": 15683000,
+              "max_rss_kb": 113068,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 52391373,
+              "user_ns": 46347000,
+              "sys_ns": 29322000,
+              "max_rss_kb": 114260,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 47674748,
+              "user_ns": 66728000,
+              "sys_ns": 16682000,
+              "max_rss_kb": 112824,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 47061506,
+              "user_ns": 59120000,
+              "sys_ns": 24633000,
+              "max_rss_kb": 113632,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            }
+          ],
+          "stats": {
+            "wall_ms": {
+              "median": 47.434101,
+              "min": 42.187645,
+              "max": 52.391373
+            },
+            "user_ms": {
+              "median": 53.508,
+              "min": 46.347,
+              "max": 66.728
+            },
+            "sys_ms": {
+              "median": 22.848,
+              "min": 15.683,
+              "max": 29.322
+            },
+            "max_rss_kb": {
+              "median": 113212,
+              "min": 112824,
+              "max": 114260
+            },
+            "findings": {
+              "median": 0,
+              "min": 0,
+              "max": 0
+            },
+            "timings": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "distroless",
+      "path": "testdata/distroless/image.tar",
+      "tools": [
+        {
+          "tool": "z2",
+          "available": true,
+          "samples": [
+            {
+              "wall_ns": 898374,
+              "user_ns": 0,
+              "sys_ns": 842000,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 25142,
+                "layers_ns": 169361,
+                "inventory_ns": 2211,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 39
+              }
+            },
+            {
+              "wall_ns": 792019,
+              "user_ns": 0,
+              "sys_ns": 727000,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 19692,
+                "layers_ns": 164799,
+                "inventory_ns": 1030,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 39
+              }
+            },
+            {
+              "wall_ns": 1454832,
+              "user_ns": 0,
+              "sys_ns": 1347000,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 34555,
+                "layers_ns": 287772,
+                "inventory_ns": 2175,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 39
+              }
+            },
+            {
+              "wall_ns": 1340005,
+              "user_ns": 0,
+              "sys_ns": 1284000,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 38667,
+                "layers_ns": 256152,
+                "inventory_ns": 1444,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 39
+              }
+            },
+            {
+              "wall_ns": 1382637,
+              "user_ns": 0,
+              "sys_ns": 1294000,
+              "max_rss_kb": 1492,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 33308,
+                "layers_ns": 275538,
+                "inventory_ns": 1930,
+                "match_ns": 0,
+                "layer_tasks": 1,
+                "osv_tasks": 0,
+                "bytes_extracted": 39
+              }
+            }
+          ],
+          "stats": {
+            "wall_ms": {
+              "median": 1.340005,
+              "min": 0.792019,
+              "max": 1.454832
+            },
+            "user_ms": {
+              "median": 0,
+              "min": 0,
+              "max": 0
+            },
+            "sys_ms": {
+              "median": 1.284,
+              "min": 0.727,
+              "max": 1.347
+            },
+            "max_rss_kb": {
+              "median": 1492,
+              "min": 1492,
+              "max": 1492
+            },
+            "findings": {
+              "median": 0,
+              "min": 0,
+              "max": 0
+            },
+            "timings": {
+              "manifest_ms": {
+                "median": 0.033308,
+                "min": 0.019692,
+                "max": 0.038667
+              },
+              "layers_ms": {
+                "median": 0.256152,
+                "min": 0.164799,
+                "max": 0.287772
+              },
+              "inventory_ms": {
+                "median": 0.00193,
+                "min": 0.00103,
+                "max": 0.002211
+              },
+              "match_ms": {
+                "median": 0,
+                "min": 0,
+                "max": 0
+              },
+              "layer_tasks": {
+                "median": 1,
+                "min": 1,
+                "max": 1
+              },
+              "osv_tasks": {
+                "median": 0,
+                "min": 0,
+                "max": 0
+              },
+              "bytes_extracted": {
+                "median": 39,
+                "min": 39,
+                "max": 39
+              }
+            }
+          }
+        },
+        {
+          "tool": "trivy",
+          "available": true,
+          "samples": [
+            {
+              "wall_ns": 44343976,
+              "user_ns": 38841000,
+              "sys_ns": 36131000,
+              "max_rss_kb": 113576,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 46187190,
+              "user_ns": 46483000,
+              "sys_ns": 22185000,
+              "max_rss_kb": 112860,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 58830505,
+              "user_ns": 64918000,
+              "sys_ns": 26497000,
+              "max_rss_kb": 111920,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 50335726,
+              "user_ns": 44082000,
+              "sys_ns": 28929000,
+              "max_rss_kb": 112412,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 47451928,
+              "user_ns": 43316000,
+              "sys_ns": 28096000,
+              "max_rss_kb": 111148,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            }
+          ],
+          "stats": {
+            "wall_ms": {
+              "median": 47.451928,
+              "min": 44.343976,
+              "max": 58.830505
+            },
+            "user_ms": {
+              "median": 44.082,
+              "min": 38.841,
+              "max": 64.918
+            },
+            "sys_ms": {
+              "median": 28.096,
+              "min": 22.185,
+              "max": 36.131
+            },
+            "max_rss_kb": {
+              "median": 112412,
+              "min": 111148,
+              "max": 113576
+            },
+            "findings": {
+              "median": 0,
+              "min": 0,
+              "max": 0
+            },
+            "timings": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "whiteout",
+      "path": "testdata/whiteout/image.tar",
+      "tools": [
+        {
+          "tool": "z2",
+          "available": true,
+          "samples": [
+            {
+              "wall_ns": 1998489,
+              "user_ns": 0,
+              "sys_ns": 2146000,
+              "max_rss_kb": 2020,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 53563,
+                "layers_ns": 650575,
+                "inventory_ns": 4629,
+                "match_ns": 0,
+                "layer_tasks": 3,
+                "osv_tasks": 0,
+                "bytes_extracted": 172
+              }
+            },
+            {
+              "wall_ns": 1760819,
+              "user_ns": 931000,
+              "sys_ns": 931000,
+              "max_rss_kb": 2020,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 40472,
+                "layers_ns": 596204,
+                "inventory_ns": 3581,
+                "match_ns": 0,
+                "layer_tasks": 3,
+                "osv_tasks": 0,
+                "bytes_extracted": 172
+              }
+            },
+            {
+              "wall_ns": 1642204,
+              "user_ns": 0,
+              "sys_ns": 1739000,
+              "max_rss_kb": 2020,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 39500,
+                "layers_ns": 579996,
+                "inventory_ns": 2927,
+                "match_ns": 0,
+                "layer_tasks": 3,
+                "osv_tasks": 0,
+                "bytes_extracted": 172
+              }
+            },
+            {
+              "wall_ns": 1500868,
+              "user_ns": 0,
+              "sys_ns": 1616000,
+              "max_rss_kb": 2020,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 38684,
+                "layers_ns": 482387,
+                "inventory_ns": 1895,
+                "match_ns": 0,
+                "layer_tasks": 3,
+                "osv_tasks": 0,
+                "bytes_extracted": 172
+              }
+            },
+            {
+              "wall_ns": 1649708,
+              "user_ns": 462000,
+              "sys_ns": 1388000,
+              "max_rss_kb": 2020,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": {
+                "manifest_ns": 36798,
+                "layers_ns": 617150,
+                "inventory_ns": 2102,
+                "match_ns": 0,
+                "layer_tasks": 3,
+                "osv_tasks": 0,
+                "bytes_extracted": 172
+              }
+            }
+          ],
+          "stats": {
+            "wall_ms": {
+              "median": 1.649708,
+              "min": 1.500868,
+              "max": 1.998489
+            },
+            "user_ms": {
+              "median": 0,
+              "min": 0,
+              "max": 0.931
+            },
+            "sys_ms": {
+              "median": 1.616,
+              "min": 0.931,
+              "max": 2.146
+            },
+            "max_rss_kb": {
+              "median": 2020,
+              "min": 2020,
+              "max": 2020
+            },
+            "findings": {
+              "median": 0,
+              "min": 0,
+              "max": 0
+            },
+            "timings": {
+              "manifest_ms": {
+                "median": 0.0395,
+                "min": 0.036798,
+                "max": 0.053563
+              },
+              "layers_ms": {
+                "median": 0.596204,
+                "min": 0.482387,
+                "max": 0.650575
+              },
+              "inventory_ms": {
+                "median": 0.002927,
+                "min": 0.001895,
+                "max": 0.004629
+              },
+              "match_ms": {
+                "median": 0,
+                "min": 0,
+                "max": 0
+              },
+              "layer_tasks": {
+                "median": 3,
+                "min": 3,
+                "max": 3
+              },
+              "osv_tasks": {
+                "median": 0,
+                "min": 0,
+                "max": 0
+              },
+              "bytes_extracted": {
+                "median": 172,
+                "min": 172,
+                "max": 172
+              }
+            }
+          }
+        },
+        {
+          "tool": "trivy",
+          "available": true,
+          "samples": [
+            {
+              "wall_ns": 49661735,
+              "user_ns": 65043000,
+              "sys_ns": 20326000,
+              "max_rss_kb": 111408,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 44001384,
+              "user_ns": 45849000,
+              "sys_ns": 17892000,
+              "max_rss_kb": 112912,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 40436608,
+              "user_ns": 46231000,
+              "sys_ns": 15410000,
+              "max_rss_kb": 112876,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 39900840,
+              "user_ns": 51682000,
+              "sys_ns": 13399000,
+              "max_rss_kb": 110232,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            },
+            {
+              "wall_ns": 45465518,
+              "user_ns": 55971000,
+              "sys_ns": 18317000,
+              "max_rss_kb": 114748,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
+            }
+          ],
+          "stats": {
+            "wall_ms": {
+              "median": 44.001384,
+              "min": 39.90084,
+              "max": 49.661735
+            },
+            "user_ms": {
+              "median": 51.682,
+              "min": 45.849,
+              "max": 65.043
+            },
+            "sys_ms": {
+              "median": 17.892,
+              "min": 13.399,
+              "max": 20.326
+            },
+            "max_rss_kb": {
+              "median": 112876,
+              "min": 110232,
+              "max": 114748
+            },
+            "findings": {
+              "median": 0,
+              "min": 0,
+              "max": 0
+            },
+            "timings": null
+          }
+        }
+      ]
+    }
+  ]
+}

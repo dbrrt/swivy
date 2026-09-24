@@ -8,13 +8,15 @@
 //!   --format table|json   output format (default: table)
 //!   --chunk <n>           packages per OSV.dev request (default: 100)
 //!   --offline             inventory packages only, skip OSV.dev
+//!   --timings             print a per-stage timing breakdown on stderr and
+//!                         include a `timings` object in the JSON report
 
 const std = @import("std");
 const Io = std.Io;
 const z2 = @import("z2");
 
 const usage =
-    \\usage: z2 scan (<image-ref> | --tar <path>) [--format table|json] [--chunk <n>] [--offline]
+    \\usage: z2 scan (<image-ref> | --tar <path>) [--format table|json] [--chunk <n>] [--offline] [--timings]
     \\
 ;
 
@@ -49,6 +51,8 @@ pub fn main(init: std.process.Init) !void {
             options.osv_chunk_size = try std.fmt.parseInt(usize, try nextArg(args, &i), 10);
         } else if (std.mem.eql(u8, arg, "--offline")) {
             options.offline = true;
+        } else if (std.mem.eql(u8, arg, "--timings")) {
+            options.timings = true;
         } else if (std.mem.startsWith(u8, arg, "--")) {
             return fail("unknown option: {s}\n{s}", .{ arg, usage });
         } else {
@@ -68,10 +72,40 @@ pub fn main(init: std.process.Init) !void {
     std.log.info("scanning {s}...", .{path});
     const result = try z2.scanner.scanImageTar(arena, gpa, io, path, options);
 
+    // The report stage is timed here rather than in the scanner because the
+    // scanner never sees the writer; it is only measured with --timings.
+    var report_start: Io.Timestamp = .zero;
+    if (options.timings) report_start = Io.Clock.awake.now(io);
     try z2.report.write(stdout, result, format);
     try stdout.flush();
+    if (result.timings) |t| {
+        const report_ns: u64 = @intCast(@max(report_start.durationTo(Io.Clock.awake.now(io)).toNanoseconds(), 0));
+        printTimings(t, report_ns);
+    }
 
     if (result.findings.len > 0) std.process.exit(1);
+}
+
+/// Prints the `--timings` breakdown to stderr: one line per stage with wall
+/// time in milliseconds (one decimal), the number of concurrent tasks the
+/// stage spawned ("-" for serial stages), and the bytes it processed.
+fn printTimings(t: z2.scanner.Timings, report_ns: u64) void {
+    const total_ns = t.manifest_ns + t.layers_ns + t.inventory_ns + t.match_ns + report_ns;
+    std.debug.print("timings:\n  {s:<10} {s:>10} {s:>6} {s:>12}\n", .{ "stage", "ms", "tasks", "bytes" });
+    printStage("manifest", t.manifest_ns, null, null);
+    printStage("layers", t.layers_ns, t.layer_tasks, t.bytes_extracted);
+    printStage("inventory", t.inventory_ns, null, null);
+    printStage("match", t.match_ns, t.osv_tasks, null);
+    printStage("report", report_ns, null, null);
+    printStage("total", total_ns, null, null);
+    std.debug.print("  arena bytes allocated: {d}\n", .{t.alloc_bytes});
+}
+
+fn printStage(name: []const u8, ns: u64, tasks: ?usize, bytes: ?u64) void {
+    const ms = @as(f64, @floatFromInt(ns)) / std.time.ns_per_ms;
+    std.debug.print("  {s:<10} {d:>10.1} ", .{ name, ms });
+    if (tasks) |n| std.debug.print("{d:>6} ", .{n}) else std.debug.print("{s:>6} ", .{"-"});
+    if (bytes) |n| std.debug.print("{d:>12}\n", .{n}) else std.debug.print("{s:>12}\n", .{"-"});
 }
 
 fn nextArg(args: []const [:0]const u8, i: *usize) ![]const u8 {

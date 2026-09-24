@@ -1,0 +1,17 @@
+{
+  "sets": {
+    "ci": [
+      { "name": "alpine", "path": "testdata/alpine/image.tar" },
+      { "name": "debian", "path": "testdata/debian/image.tar" },
+      { "name": "ubuntu", "path": "testdata/ubuntu/image.tar" },
+      { "name": "ubi9", "path": "testdata/ubi9/image.tar" },
+      { "name": "distroless", "path": "testdata/distroless/image.tar" },
+      { "name": "whiteout", "path": "testdata/whiteout/image.tar" }
+    ],
+    "local": [
+      { "name": "python-3.12", "ref": "docker.io/library/python:3.12", "path": "bench/cache/python-3.12.tar" },
+      { "name": "node-20", "ref": "docker.io/library/node:20", "path": "bench/cache/node-20.tar" },
+      { "name": "cuda-12-ubuntu22", "ref": "docker.io/nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04", "path": "bench/cache/cuda-12-ubuntu22.tar" }
+    ]
+  }
+}

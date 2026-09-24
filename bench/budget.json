@@ -1,0 +1,11 @@
+{
+  "tolerance": 0.15,
+  "images": {
+    "alpine": { "wall_ms": 25, "max_rss_kb": 2300 },
+    "debian": { "wall_ms": 25, "max_rss_kb": 2300 },
+    "ubuntu": { "wall_ms": 25, "max_rss_kb": 2300 },
+    "ubi9": { "wall_ms": 25, "max_rss_kb": 2600 },
+    "distroless": { "wall_ms": 25, "max_rss_kb": 2300 },
+    "whiteout": { "wall_ms": 25, "max_rss_kb": 3100 }
+  }
+}

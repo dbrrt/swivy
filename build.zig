@@ -16,6 +16,10 @@ pub fn build(b: *std.Build) void {
     // between Debug, ReleaseSafe, ReleaseFast, and ReleaseSmall. Here we do not
     // set a preferred release mode, allowing the user to decide how to optimize.
     const optimize = b.standardOptimizeOption(.{});
+    // `-Dprofile` builds z2 in ReleaseFast but keeps symbols and frame
+    // pointers so `perf record` resolves z2 frames (spec 002, US4).
+    const profile = b.option(bool, "profile", "ReleaseFast z2 with symbols and frame pointers kept for perf") orelse false;
+    const exe_optimize: std.builtin.OptimizeMode = if (profile) .ReleaseFast else optimize;
     // It's also possible to define more custom flags to toggle optional features
     // of this build script using `b.option()`. All defined flags (including
     // target and optimize options) will be listed when running `zig build --help`
@@ -69,7 +73,9 @@ pub fn build(b: *std.Build) void {
             // can also hardcode a specific target for an executable or library
             // definition if desireable (e.g. firmware for embedded devices).
             .target = target,
-            .optimize = optimize,
+            .optimize = exe_optimize,
+            .strip = if (profile) false else null,
+            .omit_frame_pointer = if (profile) false else null,
             // List of modules available for import in source files part of the
             // root module.
             .imports = &.{
@@ -141,6 +147,37 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_exe_tests.step);
+
+    // Benchmark harness (spec 002): a separate executable that drives the z2
+    // binary through its CLI and JSON output. It deliberately does not import
+    // the `z2` module so measurements never depend on z2 internals.
+    const bench_exe = b.addExecutable(.{
+        .name = "bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("bench/main.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    b.installArtifact(bench_exe);
+
+    // `zig build bench -- <args>` runs the harness from the install prefix so
+    // the default `--z2 zig-out/bin/z2` points at the freshly built binary.
+    const bench_step = b.step("bench", "Run the benchmark harness (args after --)");
+    const bench_cmd = b.addRunArtifact(bench_exe);
+    bench_cmd.step.dependOn(b.getInstallStep());
+    if (b.args) |args| {
+        bench_cmd.addArgs(args);
+    }
+    bench_step.dependOn(&bench_cmd.step);
+
+    // The harness' own unit tests (statistics, budget evaluation, JSON
+    // parsing) run offline as part of `zig build test`.
+    const bench_tests = b.addTest(.{
+        .root_module = bench_exe.root_module,
+    });
+    const run_bench_tests = b.addRunArtifact(bench_tests);
+    test_step.dependOn(&run_bench_tests.step);
 
     // Just like flags, top level steps are also listed in the `--help` menu.
     //

@@ -20,6 +20,44 @@ pub const Options = struct {
     osv_chunk_size: usize = 100,
     /// Skip the network and only inventory packages.
     offline: bool = false,
+    /// Record per-stage wall time, task counts, and byte counts in
+    /// `ScanResult.timings`. When false the only cost is a bool branch at
+    /// each stage boundary (FR-007).
+    timings: bool = false,
+};
+
+/// Per-stage instrumentation of one `scanImageTar` call, populated only when
+/// `Options.timings` is set. Every field is written by the parent between
+/// stages, never by a concurrent task (Constitution Principle II).
+///
+/// Durations come from the `awake` monotonic clock (`CLOCK_MONOTONIC` on
+/// Linux) and are wall time, not CPU time. The field names double as the
+/// JSON contract in `report.writeJson` and are read by the bench tool.
+pub const Timings = struct {
+    /// Reading `manifest.json` from the image tarball.
+    manifest_ns: u64 = 0,
+    /// Concurrent per-layer extraction (spawn through `Group.await`).
+    layers_ns: u64 = 0,
+    /// Serial merge of layer slots (whiteouts), package-db parsing, and
+    /// os-release detection.
+    inventory_ns: u64 = 0,
+    /// Concurrent OSV.dev matching (spawn through `Group.await` plus the
+    /// findings merge). Zero when `Options.offline` is set.
+    match_ns: u64 = 0,
+    /// Number of layer tasks spawned (one per manifest layer).
+    layer_tasks: usize = 0,
+    /// Number of OSV chunk tasks spawned (zero when offline).
+    osv_tasks: usize = 0,
+    /// Total bytes of package-database and os-release content the layer
+    /// tasks pulled out of the layers, summed by the parent after await.
+    bytes_extracted: u64 = 0,
+    /// Bytes requested from the scan-level (caller-owned) arena during the
+    /// scan: allocations plus growth on resize/remap; frees are not
+    /// subtracted. Only the parent's arena is counted: each concurrent
+    /// task owns a private arena backed by `gpa`, and counting those would
+    /// either need a shared atomic counter or a per-slot wrapper, neither
+    /// of which this instrumentation justifies yet.
+    alloc_bytes: u64 = 0,
 };
 
 pub const ScanResult = struct {
@@ -29,7 +67,66 @@ pub const ScanResult = struct {
     /// The detected OS release, when `etc/os-release` (or
     /// `usr/lib/os-release`) was present in the merged filesystem.
     os_release: ?osrelease.OsRelease = null,
+    /// Stage timings; non-null only when `Options.timings` was set.
+    timings: ?Timings = null,
 };
+
+/// Minimal `std.mem.Allocator` wrapper that counts bytes requested from a
+/// child allocator. Used only when `Options.timings` is on, to fill
+/// `Timings.alloc_bytes` for the scan-level arena; it is not thread-safe
+/// and is only ever driven from the parent.
+const CountingAllocator = struct {
+    child: std.mem.Allocator,
+    bytes: u64 = 0,
+
+    const vtable: std.mem.Allocator.VTable = .{
+        .alloc = alloc,
+        .resize = resize,
+        .remap = remap,
+        .free = free,
+    };
+
+    fn allocator(self: *CountingAllocator) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &vtable };
+    }
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+        const self: *CountingAllocator = @ptrCast(@alignCast(ctx));
+        const result = self.child.rawAlloc(len, alignment, ret_addr);
+        if (result != null) self.bytes += len;
+        return result;
+    }
+
+    fn resize(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+        const self: *CountingAllocator = @ptrCast(@alignCast(ctx));
+        const ok = self.child.rawResize(memory, alignment, new_len, ret_addr);
+        if (ok and new_len > memory.len) self.bytes += new_len - memory.len;
+        return ok;
+    }
+
+    fn remap(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+        const self: *CountingAllocator = @ptrCast(@alignCast(ctx));
+        const result = self.child.rawRemap(memory, alignment, new_len, ret_addr);
+        if (result != null and new_len > memory.len) self.bytes += new_len - memory.len;
+        return result;
+    }
+
+    fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+        const self: *CountingAllocator = @ptrCast(@alignCast(ctx));
+        self.child.rawFree(memory, alignment, ret_addr);
+    }
+};
+
+/// Returns the nanoseconds elapsed on the `awake` monotonic clock since
+/// `last`, and moves `last` forward to now. Only called when timings are on.
+fn lap(io: Io, last: *Io.Timestamp) u64 {
+    const now = Io.Clock.awake.now(io);
+    const elapsed = last.durationTo(now).toNanoseconds();
+    last.* = now;
+    // The monotonic clock never goes backwards, but the Io contract only
+    // promises "not decreasing", so clamp defensively rather than trap.
+    return @intCast(@max(elapsed, 0));
+}
 
 const FoundDb = struct {
     kind: pkgdb.DbKind,
@@ -72,19 +169,28 @@ fn spawn(group: *Io.Group, io: Io, function: anytype, args: std.meta.ArgsTuple(@
     group.concurrent(io, function, args) catch group.async(io, function, args);
 }
 
-/// Scans a `docker save` tarball. `arena` owns everything in the returned
-/// `ScanResult`; per-task scratch memory is freed before returning.
+/// Scans a `docker save` tarball. `result_arena` owns everything in the
+/// returned `ScanResult`; per-task scratch memory is freed before returning.
 pub fn scanImageTar(
-    arena: std.mem.Allocator,
+    result_arena: std.mem.Allocator,
     gpa: std.mem.Allocator,
     io: Io,
     tar_path: []const u8,
     options: Options,
 ) !ScanResult {
+    // With timings on, route the parent's allocations through a counting
+    // wrapper; the memory still lives in `result_arena`, so ownership is
+    // unchanged. With timings off, `arena` is `result_arena` itself.
+    var counter: CountingAllocator = .{ .child = result_arena };
+    const arena = if (options.timings) counter.allocator() else result_arena;
+    var timings: ?Timings = if (options.timings) .{} else null;
+    var last: Io.Timestamp = if (options.timings) Io.Clock.awake.now(io) else .zero;
+
     const manifests = try image.readManifest(arena, io, tar_path);
     if (manifests.len == 0) return error.NoManifest;
     // `docker save <one image>` produces a single manifest entry.
     const layers = manifests[0].Layers;
+    if (timings) |*t| t.manifest_ns = lap(io, &last);
 
     // Stage 1: scan all layers concurrently.
     const slots = try arena.alloc(LayerSlot, layers.len);
@@ -94,8 +200,10 @@ pub fn scanImageTar(
     var group: Io.Group = .init;
     for (layers, slots, 0..) |layer, *slot, layer_index| {
         spawn(&group, io, scanLayerTask, .{ io, tar_path, layer, layer_index, slot });
+        if (timings) |*t| t.layer_tasks += 1;
     }
     try group.await(io);
+    if (timings) |*t| t.layers_ns = lap(io, &last);
 
     for (slots, 0..) |*slot, i| {
         if (slot.err) |err| {
@@ -112,6 +220,10 @@ pub fn scanImageTar(
     // unconditional "last write wins" merge it replaces.
     var merged: std.StringArrayHashMapUnmanaged(FoundDb) = .empty;
     for (slots) |*slot| {
+        if (timings) |*t| {
+            for (slot.dbs.items) |db| t.bytes_extracted += db.data.len;
+            if (slot.os_release_data) |data| t.bytes_extracted += data.len;
+        }
         for (slot.whiteouts.items) |wh| {
             switch (wh.kind) {
                 .opaque_dir => {
@@ -169,6 +281,7 @@ pub fn scanImageTar(
             break :blk null;
         };
     }
+    if (timings) |*t| t.inventory_ns = lap(io, &last);
 
     // Stage 3: fan out OSV.dev queries, one concurrent task per chunk.
     var findings: std.ArrayList(types.Finding) = .empty;
@@ -184,6 +297,7 @@ pub fn scanImageTar(
             const start = i * chunk_size;
             const end = @min(start + chunk_size, packages.items.len);
             spawn(&osv_group, io, osvChunkTask, .{ io, packages.items[start..end], os_release, slot });
+            if (timings) |*t| t.osv_tasks += 1;
         }
         try osv_group.await(io);
 
@@ -200,13 +314,16 @@ pub fn scanImageTar(
                 try findings.append(arena, .{ .package = finding.package, .vulns = vulns });
             }
         }
+        if (timings) |*t| t.match_ns = lap(io, &last);
     }
+    if (timings) |*t| t.alloc_bytes = counter.bytes;
 
     return .{
         .packages = packages.items,
         .findings = findings.items,
         .layers_scanned = layers.len,
         .os_release = os_release,
+        .timings = timings,
     };
 }
 
@@ -326,4 +443,33 @@ test "scanImageTar parses rpm sqlite and RHEL ecosystem" {
     const eco = try result.os_release.?.osvEcosystem(arena);
     try std.testing.expectEqualStrings("Red Hat:9", eco);
     try std.testing.expectEqual(@as(usize, 3), result.packages.len);
+}
+
+test "scanImageTar records timings only when requested" {
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    const off = try scanImageTar(arena, gpa, io, "testdata/alpine/image.tar", .{ .offline = true });
+    try std.testing.expect(off.timings == null);
+
+    const on = try scanImageTar(arena, gpa, io, "testdata/alpine/image.tar", .{
+        .offline = true,
+        .timings = true,
+    });
+    const t = on.timings orelse return error.TestExpectedTimings;
+    try std.testing.expectEqual(@as(usize, 1), t.layer_tasks);
+    try std.testing.expectEqual(@as(usize, 0), t.osv_tasks);
+    try std.testing.expect(t.layers_ns > 0);
+    try std.testing.expect(t.bytes_extracted > 0);
+    try std.testing.expect(t.alloc_bytes > 0);
+    try std.testing.expectEqual(@as(u64, 0), t.match_ns);
+    // Instrumentation must not change the scan's output.
+    try std.testing.expectEqual(off.packages.len, on.packages.len);
+    try std.testing.expectEqual(off.layers_scanned, on.layers_scanned);
 }
