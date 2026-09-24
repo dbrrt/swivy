@@ -17,6 +17,16 @@ and bounds memory by image size. This wave replaces it with direct registry
 pulls and a streaming decompress-and-walk path with bounded memory, plus a
 content-addressed layer cache so unchanged layers are never processed twice.
 
+## Clarifications
+
+### Session 2026-09-24
+
+- Q: Is zstd decompression available without a dependency? → A: Yes, `std.compress.zstd` exists in Zig 0.16 alongside `std.compress.flate`; no new dependency.
+- Q: How are layers inside a `docker save` tarball streamed without buffering? → A: One pass over the outer tar records each layer entry's byte offset and size; each layer task then reads its entry with positional reads (`Io.File.readPositional`) through a bounded reader, so tasks stream independently from one file with no seeking races.
+- Q: What does the layer cache store? → A: Only extracted metadata per layer digest (package databases, whiteouts, os-release bytes), as a versioned binary file under `$XDG_CACHE_HOME/z2/layers/<algo>/<hex>`; never blob bytes.
+- Q: Which registry auth flows are in scope? → A: Anonymous, Basic, and Bearer token via `WWW-Authenticate` challenge; credentials from `~/.docker/config.json` `auths` and `credHelpers`/`credsStore` (exec `docker-credential-<name> get`), overridable by `--username/--password` and `Z2_REGISTRY_TOKEN`.
+- Q: Default concurrency? → A: `--parallel` defaults to CPU count, capped at 16 for network blob downloads; extraction tasks are not capped beyond the download limit since each consumes its own stream.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Scan an image straight from a registry (Priority: P1)
