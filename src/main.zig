@@ -1,22 +1,50 @@
 //! z2 — scan a Docker image for known vulnerabilities.
 //!
 //! Usage:
-//!   z2 scan <image-ref> [options]     export via `docker save`, then scan
-//!   z2 scan --tar <path> [options]    scan an existing `docker save` tarball
+//!   z2 scan <image-ref> [options]        pull straight from a registry
+//!   z2 scan <image-ref> --from docker     export via `docker save`, then scan
+//!   z2 scan --tar <path> [options]        scan an existing `docker save` tarball
+//!   z2 scan --oci-layout <dir> [options]  scan an OCI image layout directory
+//!
+//! Exactly one of `<image-ref>`, `--tar <path>`, `--oci-layout <dir>` may be
+//! given.
 //!
 //! Options:
+//!   --from docker         export via `docker save` instead of pulling from
+//!                         the registry directly (only with an image-ref)
+//!   --platform os/arch    platform to select from a multi-arch registry
+//!                         manifest or OCI layout index (default linux/amd64)
+//!   --username <user>     registry Basic credentials, used to answer a
+//!   --password <pass>     Basic or Bearer challenge (both must be given)
 //!   --format table|json   output format (default: table)
 //!   --chunk <n>           packages per OSV.dev request (default: 100)
 //!   --offline             inventory packages only, skip OSV.dev
 //!   --timings             print a per-stage timing breakdown on stderr and
 //!                         include a `timings` object in the JSON report
+//!   --no-cache            bypass the layer-metadata cache: no lookup, no
+//!                         write (spec 003 US3)
+//!   --parallel <n>        registry layer download/worker concurrency
+//!                         (default: zocker's own default, see
+//!                         `zocker.registry.max_layer_workers`); ignored
+//!                         outside a registry pull
+//!
+//! Environment:
+//!   Z2_REGISTRY_TOKEN     bearer token for a registry pull, used as-is (no
+//!                         `WWW-Authenticate` challenge round trip)
+//!   XDG_CACHE_HOME, HOME  locate the layer-metadata cache
+//!                         (`$XDG_CACHE_HOME/z2/layers`, else
+//!                         `~/.cache/z2/layers`); see `layercache.zig`
 
 const std = @import("std");
 const Io = std.Io;
 const z2 = @import("z2");
+const zocker = @import("zocker");
 
 const usage =
-    \\usage: z2 scan (<image-ref> | --tar <path>) [--format table|json] [--chunk <n>] [--offline] [--timings]
+    \\usage: z2 scan (<image-ref> | --tar <path> | --oci-layout <dir>) [--from docker]
+    \\                [--platform os/arch] [--username <user> --password <pass>]
+    \\                [--format table|json] [--chunk <n>] [--offline] [--timings]
+    \\                [--no-cache] [--parallel <n>]
     \\
 ;
 
@@ -34,8 +62,15 @@ pub fn main(init: std.process.Init) !void {
 
     var image_ref: ?[]const u8 = null;
     var tar_path: ?[]const u8 = null;
+    var oci_layout_dir: ?[]const u8 = null;
+    var from_docker = false;
+    var platform_str: []const u8 = "linux/amd64";
+    var username: ?[]const u8 = null;
+    var password: ?[]const u8 = null;
     var format: z2.report.Format = .table;
     var options: z2.scanner.Options = .{};
+    var no_cache = false;
+    var parallel: ?usize = null;
 
     if (args.len < 2 or !std.mem.eql(u8, args[1], "scan")) return fail(usage, .{});
     var i: usize = 2;
@@ -43,6 +78,18 @@ pub fn main(init: std.process.Init) !void {
         const arg = args[i];
         if (std.mem.eql(u8, arg, "--tar")) {
             tar_path = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--oci-layout")) {
+            oci_layout_dir = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--from")) {
+            const value = try nextArg(args, &i);
+            if (!std.mem.eql(u8, value, "docker")) return fail("unknown --from value: {s} (only \"docker\" is supported)\n", .{value});
+            from_docker = true;
+        } else if (std.mem.eql(u8, arg, "--platform")) {
+            platform_str = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--username")) {
+            username = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--password")) {
+            password = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--format")) {
             const value = try nextArg(args, &i);
             format = std.meta.stringToEnum(z2.report.Format, value) orelse
@@ -53,6 +100,10 @@ pub fn main(init: std.process.Init) !void {
             options.offline = true;
         } else if (std.mem.eql(u8, arg, "--timings")) {
             options.timings = true;
+        } else if (std.mem.eql(u8, arg, "--no-cache")) {
+            no_cache = true;
+        } else if (std.mem.eql(u8, arg, "--parallel")) {
+            parallel = try std.fmt.parseInt(usize, try nextArg(args, &i), 10);
         } else if (std.mem.startsWith(u8, arg, "--")) {
             return fail("unknown option: {s}\n{s}", .{ arg, usage });
         } else {
@@ -60,17 +111,54 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    const path = tar_path orelse blk: {
-        const ref = image_ref orelse return fail(usage, .{});
+    const source_count: u8 = @as(u8, @intFromBool(tar_path != null)) +
+        @as(u8, @intFromBool(oci_layout_dir != null)) +
+        @as(u8, @intFromBool(image_ref != null));
+    if (source_count != 1) return fail("exactly one of <image-ref>, --tar, --oci-layout is required\n{s}", .{usage});
+    if (from_docker and (tar_path != null or oci_layout_dir != null))
+        return fail("--from docker requires an image reference, not --tar/--oci-layout\n{s}", .{usage});
+
+    const platform = parsePlatform(platform_str) orelse return fail("invalid --platform (want os/arch): {s}\n", .{platform_str});
+    // Both flags are required together: a username without a password (or
+    // vice versa) is almost certainly a mistake, not "anonymous with extra
+    // steps", so it's rejected rather than silently ignored.
+    if ((username == null) != (password == null))
+        return fail("--username and --password must be given together\n", .{});
+    const credentials: ?zocker.registry.Credentials = if (username) |u|
+        .{ .username = u, .password = password.? }
+    else
+        null;
+    const bearer_token = init.environ_map.get("Z2_REGISTRY_TOKEN");
+
+    // spec 003 US3: resolve the layer-metadata cache directory once, here,
+    // so every source (tarball, OCI layout, registry) shares one cache.
+    // `--no-cache` disables it outright; failing to resolve a location
+    // (no `$HOME`/`$XDG_CACHE_HOME`) is not fatal — the scan still runs, it
+    // just always misses the cache.
+    options.cache_dir = if (no_cache) null else z2.layercache.resolveLayersDir(arena, init.environ_map) catch |err| blk: {
+        std.log.warn("layer cache disabled: could not resolve a cache directory: {t}", .{err});
+        break :blk null;
+    };
+
+    const result = if (tar_path) |path| blk: {
+        std.log.info("scanning {s}...", .{path});
+        break :blk try z2.scanner.scanImageTar(arena, gpa, io, path, options);
+    } else if (oci_layout_dir) |dir| blk: {
+        std.log.info("scanning oci-layout {s}...", .{dir});
+        break :blk try z2.scanner.scanImageOciLayout(arena, gpa, io, dir, options);
+    } else if (from_docker) blk: {
+        const ref = image_ref.?;
         const dest = try std.fmt.allocPrint(arena, "/tmp/z2-{s}.tar", .{sanitize(arena, ref) catch ref});
         std.log.info("exporting {s} with docker save...", .{ref});
         try z2.image.save(arena, io, ref, dest);
-        break :blk dest;
+        defer Io.Dir.cwd().deleteFile(io, dest) catch {};
+        std.log.info("scanning {s}...", .{dest});
+        break :blk try z2.scanner.scanImageTar(arena, gpa, io, dest, options);
+    } else blk: {
+        const ref = image_ref.?;
+        std.log.info("pulling {s}...", .{ref});
+        break :blk try scanRegistry(arena, gpa, io, ref, platform, credentials, bearer_token, parallel, options);
     };
-    defer if (tar_path == null) Io.Dir.cwd().deleteFile(io, path) catch {};
-
-    std.log.info("scanning {s}...", .{path});
-    const result = try z2.scanner.scanImageTar(arena, gpa, io, path, options);
 
     // The report stage is timed here rather than in the scanner because the
     // scanner never sees the writer; it is only measured with --timings.
@@ -84,6 +172,278 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (result.findings.len > 0) std.process.exit(1);
+}
+
+/// A whole-layer-stream failure inside `pullStream` (a transient mid-stream
+/// network error, not a digest mismatch — those are permanent and retrying
+/// them is pointless) gets this many extra attempts before `scanRegistry`
+/// gives up (spec 003 US4, T016). `zocker.registry.Session` already retries
+/// individual HTTP requests underneath this; this is a coarser retry for
+/// whatever gets past that.
+const max_layer_pull_retries: usize = 2;
+
+/// Pulls `ref_str` straight from its registry — no `docker save`, no rootfs
+/// on disk, and (via `zocker.pull_stream`'s `persist_blobs = false`) no
+/// blob file either. `zocker.pull_stream.pullStream` does the actual
+/// concurrent per-layer download+decompress+walk (one worker thread per
+/// in-flight layer, `Options.max_workers`-capped); this function's own job
+/// is the glue: resolve the layer count so `MetadataSink`s have somewhere
+/// to write before any worker starts, hand out one sink per layer, and once
+/// `pullStream` returns, feed the filled slots through the exact same
+/// `scanner.mergeAndScan` pipeline `scanImageTar`/`scanImageOciLayout` use.
+fn scanRegistry(
+    result_arena: std.mem.Allocator,
+    gpa: std.mem.Allocator,
+    io: Io,
+    ref_str: []const u8,
+    platform: zocker.registry.Platform,
+    credentials: ?zocker.registry.Credentials,
+    bearer_token: ?[]const u8,
+    parallel: ?usize,
+    options: z2.scanner.Options,
+) !z2.scanner.ScanResult {
+    var counter: z2.scanner.CountingAllocator = .{ .child = result_arena };
+    const arena = if (options.timings) counter.allocator() else result_arena;
+    var timings: ?z2.scanner.Timings = if (options.timings) .{} else null;
+    var last: Io.Timestamp = if (options.timings) Io.Clock.awake.now(io) else .zero;
+
+    var client: std.http.Client = .{ .allocator = gpa, .io = io };
+    defer client.deinit();
+
+    const ref = try zocker.registry.parseReference(gpa, ref_str);
+    defer ref.deinit(gpa);
+
+    // Docker's own default: plain HTTP only for registries reachable
+    // without any configuration (localhost/127.0.0.0/8/::1), TLS otherwise.
+    // There's no `--insecure` flag (yet) — every real registry z2 talks to
+    // is TLS, and the loopback test registry needs exactly this.
+    const insecure = zocker.registry.isLoopbackHost(ref.apiHost());
+
+    // `pullStream` resolves the manifest itself, internally, right before
+    // it spawns its worker threads — but its `SinkFactory` only ever hands
+    // this code a `layer_index`, and a sink (with somewhere in `slots` to
+    // write) must already exist the instant a worker calls it. There's no
+    // way to learn `m.layers.len` from `pullStream` itself before that
+    // happens, so this pre-resolves the manifest through a throwaway
+    // `Session` on the same shared `http.Client`, purely to size `slots`.
+    // The cost: one extra small manifest round trip (Hub's on-disk token
+    // cache makes the second `authenticate()` a no-op; a non-Hub registry
+    // pays one extra `WWW-Authenticate` challenge). What it buys: zero
+    // synchronization on the hot path below — `sink_factory.make()` indexes
+    // straight into `slots[layer_index]` with no lock, which is race-free
+    // because `pullStream`'s worker threads dispense each index exactly
+    // once (its `next` atomic counter) over a slice that is never resized,
+    // so no two workers ever touch the same slot and no slot pointer is
+    // ever invalidated by another slot's growth.
+    var probe_session = try zocker.registry.Session.init(&client, gpa, ref, .{
+        .insecure = insecure,
+        .credentials = credentials,
+        .bearer_token = bearer_token,
+    });
+    defer probe_session.deinit();
+    try probe_session.authenticate();
+    const probe_resolved = try probe_session.resolveManifest(ref.manifestRef(), platform);
+    defer probe_resolved.deinit(gpa);
+    const probe_parsed = try std.json.parseFromSlice(zocker.manifest.Manifest, gpa, probe_resolved.json, .{ .ignore_unknown_fields = true });
+    defer probe_parsed.deinit();
+    const layer_count = probe_parsed.value.layers.len;
+    if (timings) |*t| t.manifest_ns = lap(io, &last);
+
+    const slots = try arena.alloc(z2.scanner.LayerSlot, layer_count);
+    for (slots) |*slot| slot.* = .{ .arena = .init(gpa) };
+    defer for (slots) |*slot| slot.arena.deinit();
+
+    var pull_opts: zocker.pull_stream.Options = .{
+        .platform = platform,
+        .credentials = credentials,
+        .bearer_token = bearer_token,
+        .insecure = insecure,
+        .persist_blobs = false,
+        .fetch_config = false,
+    };
+    // T017: `--parallel` maps straight onto `Options.max_workers`; leaving
+    // it unset keeps that field's own default (`registry.max_layer_workers`).
+    if (parallel) |p| pull_opts.max_workers = p;
+
+    var summary = try pullWithRetry(gpa, io, &client, ref, pull_opts, slots, options.cache_dir);
+    defer summary.deinit();
+    if (timings) |*t| {
+        t.layers_ns = lap(io, &last);
+        t.layer_tasks = summary.layers.len;
+    }
+
+    for (summary.layers) |lr| {
+        if (lr.status == .failed) {
+            // `.warn`, not `.err`: the caller already turns this into a
+            // fatal `error.LayerPullFailed` (and a non-zero exit code) —
+            // this line is the operator-facing "which layer" detail, not a
+            // second independent failure signal. Kept below `.err` so a
+            // test that deliberately triggers this path (a digest
+            // mismatch) doesn't trip `zig build test`'s "unexpected error
+            // log" step failure on an outcome the test itself expects.
+            std.log.warn("layer {d} ({s}) failed: {t}", .{ lr.index, lr.descriptor.digest, lr.err.? });
+            return error.LayerPullFailed;
+        }
+    }
+
+    // spec 003 US3 (T014): write back every freshly (not cache-loaded)
+    // extracted layer now that `pullStream` has confirmed its digest —
+    // never before: `RegistrySinkCtx.make`'s cache *lookup* trusts the
+    // manifest's claimed digest before it's verified (a wrong claim there
+    // just costs a spurious miss), but a cache *write* must not, or a layer
+    // whose bytes turned out not to match its claimed digest could poison
+    // the cache under that digest.
+    if (options.cache_dir) |dir| {
+        for (slots, summary.layers) |*slot, lr| {
+            if (slot.from_cache or lr.status != .ok) continue;
+            z2.layercache.write(io, dir, lr.descriptor.digest, &slot.md, slot.arena.allocator()) catch |err| {
+                std.log.warn("failed to write layer cache entry for layer {d} ({s}): {t}", .{ lr.index, lr.descriptor.digest, err });
+            };
+        }
+    }
+
+    var result = try z2.scanner.mergeAndScan(arena, gpa, io, slots, options, timings, last);
+    if (result.timings) |*t| t.alloc_bytes = counter.bytes;
+    return result;
+}
+
+/// Runs `pullStream` up to `1 + max_layer_pull_retries` times, stopping as
+/// soon as an attempt has no failed layers (or the retries run out). Each
+/// attempt re-pulls every layer in the manifest, not just the ones that
+/// failed: `zocker.pull_stream.pullStream` resolves and streams the whole
+/// manifest in one call with no API to scope it to a subset of layer
+/// indices (`pull_stream.zig`'s `SinkFactory` hands out a sink per layer,
+/// but there is no "only these indices" parameter to `pullStream` itself),
+/// so a partial retry would need a zocker API change — out of scope for
+/// this file. A full re-pull is safe to repeat: `slots` is reset before
+/// each attempt so a layer that already succeeded simply gets extracted
+/// again identically, and the parent only ever reads the *last* attempt's
+/// `summary`/`slots`.
+fn pullWithRetry(
+    gpa: std.mem.Allocator,
+    io: Io,
+    client: *std.http.Client,
+    ref: zocker.registry.Reference,
+    opts: zocker.pull_stream.Options,
+    slots: []z2.scanner.LayerSlot,
+    cache_dir: ?[]const u8,
+) !zocker.pull_stream.PullSummary {
+    var attempt: usize = 0;
+    while (true) : (attempt += 1) {
+        if (attempt > 0) {
+            for (slots) |*slot| {
+                slot.arena.deinit();
+                slot.* = .{ .arena = .init(gpa) };
+            }
+        }
+        var sink_ctx: RegistrySinkCtx = .{ .slots = slots, .io = io, .cache_dir = cache_dir };
+        var summary = try zocker.pull_stream.pullStream(gpa, io, client, ref, opts, sink_ctx.factory());
+        if (summary.failures() == 0 or attempt >= max_layer_pull_retries) return summary;
+        std.log.warn("{d} layer(s) failed to pull; retrying (attempt {d}/{d})", .{ summary.failures(), attempt + 1, max_layer_pull_retries });
+        summary.deinit();
+    }
+}
+
+/// Hands `zocker.pull_stream.pullStream` one `MetadataSink` per layer,
+/// backed by that layer's own arena in the pre-sized `slots` array `main.zig`
+/// built before the pull started (see `scanRegistry`'s doc comment for why).
+const RegistrySinkCtx = struct {
+    slots: []z2.scanner.LayerSlot,
+    io: Io,
+    /// spec 003 US3 (T014). `null` disables lookup entirely (`--no-cache`,
+    /// or resolution failed — see `main`).
+    cache_dir: ?[]const u8,
+
+    fn make(ctx: *anyopaque, layer_index: usize, descriptor: *const zocker.pull_stream.Descriptor) anyerror!zocker.tarwalk.Sink {
+        const self: *RegistrySinkCtx = @ptrCast(@alignCast(ctx));
+        const slot = &self.slots[layer_index];
+        const layer_gpa = slot.arena.allocator();
+
+        // A registry layer's digest is the manifest's own claim, known
+        // before any bytes are fetched — unlike a `docker save` tarball
+        // layer (scanner.zig's `computeLayerDigest`), nothing needs to be
+        // derived here. It just isn't *verified* yet: `pullStream` only
+        // confirms it once this layer's bytes are fully downloaded and
+        // hashed, well after `make` returns. Trusting it for a lookup here
+        // is fine regardless (a wrong claim just costs a spurious miss,
+        // never a wrong hit under the *real* digest), but a hit here can
+        // only be write-safe to the cache after that later verification —
+        // see `scanRegistry`'s write-back loop, not here.
+        //
+        // A hit cannot skip the network fetch itself: `SinkFactory` has no
+        // "don't fetch this layer" signal back to the worker that calls
+        // `make`, only a sink to hand it, so `pullStream` still downloads
+        // and digest-verifies this layer's bytes regardless of what's
+        // returned below. What a hit does skip is the decompress + tar-walk
+        // + classify CPU pass and every per-entry allocation it would
+        // otherwise cost — `noopSink()` discards every entry unconditionally
+        // instead of running it through a real `MetadataSink`. A true
+        // network skip would need a `pull_stream` API change (a way to tell
+        // it "don't fetch layer N"), out of scope for this file — the same
+        // kind of API-shape limit `pullWithRetry` documents on the retry
+        // path.
+        if (self.cache_dir) |dir| {
+            if (try z2.layercache.load(layer_gpa, self.io, dir, descriptor.digest, layer_index)) |cached| {
+                slot.md = cached;
+                slot.from_cache = true;
+                return noopSink();
+            }
+        }
+
+        // `MetadataSink` must stay valid for the rest of the walk (its
+        // `sink()` vtable points back at it), so it's arena-allocated
+        // rather than kept on this function's stack.
+        const sink_ptr = try layer_gpa.create(z2.metadatasink.MetadataSink);
+        sink_ptr.* = z2.metadatasink.MetadataSink.init(layer_gpa, layer_index, &slot.md);
+        return sink_ptr.sink();
+    }
+
+    fn factory(self: *RegistrySinkCtx) zocker.pull_stream.SinkFactory {
+        return .{ .ctx = self, .make = make };
+    }
+};
+
+/// A `zocker.tarwalk.Sink` that discards every entry: handed to `pullStream`
+/// for a layer whose metadata already came from the cache
+/// (`RegistrySinkCtx.make`), so the walk it still has to perform internally
+/// (see that function's doc comment) does no per-entry classification work
+/// and allocates nothing. Stateless, so one static instance covers every
+/// cache-hit layer.
+const noop_sink_vtable: zocker.tarwalk.Sink.VTable = .{ .onEntry = noopOnEntry };
+
+fn noopOnEntry(_: *anyopaque, _: *const zocker.tarwalk.Entry) anyerror!zocker.tarwalk.Action {
+    return .skip;
+}
+
+var noop_sink_ctx: u8 = 0;
+
+fn noopSink() zocker.tarwalk.Sink {
+    return .{ .ctx = &noop_sink_ctx, .vtable = &noop_sink_vtable };
+}
+
+/// Parses `os/arch` or `os/arch/variant` into a `zocker.registry.Platform`.
+/// Slices borrow from `s`.
+fn parsePlatform(s: []const u8) ?zocker.registry.Platform {
+    var it = std.mem.splitScalar(u8, s, '/');
+    const os = it.next() orelse return null;
+    const arch = it.next() orelse return null;
+    if (os.len == 0 or arch.len == 0) return null;
+    const variant = it.next();
+    if (it.next() != null) return null; // too many components
+    return .{ .os = os, .arch = arch, .variant = variant };
+}
+
+/// Returns the nanoseconds elapsed on the `awake` monotonic clock since
+/// `last`, and moves `last` forward to now. Only called when timings are on.
+/// Mirrors `scanner.zig`'s private `lap` — kept as a small local copy here
+/// rather than exported, since this is the only other timed stage sequence
+/// outside that file (the registry pull's manifest-probe + `pullStream`
+/// stages), and it's a three-line function.
+fn lap(io: Io, last: *Io.Timestamp) u64 {
+    const now = Io.Clock.awake.now(io);
+    const elapsed = last.durationTo(now).toNanoseconds();
+    last.* = now;
+    return @intCast(@max(elapsed, 0));
 }
 
 /// Prints the `--timings` breakdown to stderr: one line per stage with wall
@@ -129,4 +489,315 @@ fn sanitize(arena: std.mem.Allocator, ref: []const u8) ![]u8 {
 
 test {
     _ = z2;
+}
+
+// --- registry pull tests (spec 003 T012) --------------------------------
+//
+// All four exercise `scanRegistry` directly against a loopback
+// `zocker.registry.TestRegistry` serving `testdata/registry/`'s content
+// (the exact same os-release + apk `installed` bytes as
+// testdata/alpine/image.tar's single layer — see testdata/README.md), so
+// "matches the tarball result" is a direct comparison against
+// `scanImageTar("testdata/alpine/image.tar")`.
+
+const testing = std.testing;
+
+/// The image config blob every fixture below serves; its content never
+/// matters to a scan (z2 doesn't read it), only that a well-formed blob and
+/// digest exist for the manifest to reference.
+const registry_config_json = "{\"architecture\":\"amd64\",\"os\":\"linux\",\"config\":{\"Cmd\":[\"/bin/sh\"]}}";
+
+const RegistryFixture = struct {
+    layer_bytes: []u8,
+    layer_digest: []u8,
+    config_digest: []u8,
+    manifest_json: []u8,
+    manifest_digest: []u8,
+    index_json: []u8,
+
+    fn deinit(self: *RegistryFixture, a: std.mem.Allocator) void {
+        a.free(self.layer_bytes);
+        a.free(self.layer_digest);
+        a.free(self.config_digest);
+        a.free(self.manifest_json);
+        a.free(self.manifest_digest);
+        a.free(self.index_json);
+    }
+};
+
+/// Builds the gzip layer + manifest + index for a one-layer image carrying
+/// `testdata/registry/{os-release,apk-installed}`. `served_layer_digest`,
+/// when given, is what the manifest claims the layer's digest is (a lie,
+/// for the digest-mismatch test); `null` uses the real one.
+fn buildRegistryFixture(a: std.mem.Allocator, io: Io, served_layer_digest: ?[]const u8) !RegistryFixture {
+    const os_release = try Io.Dir.cwd().readFileAlloc(io, "testdata/registry/os-release", a, .unlimited);
+    defer a.free(os_release);
+    const apk_installed = try Io.Dir.cwd().readFileAlloc(io, "testdata/registry/apk-installed", a, .unlimited);
+    defer a.free(apk_installed);
+
+    var tar_buf: Io.Writer.Allocating = .init(a);
+    defer tar_buf.deinit();
+    {
+        var tw: std.tar.Writer = .{ .underlying_writer = &tar_buf.writer };
+        try tw.writeFileBytes("etc/os-release", os_release, .{ .mode = 0o644 });
+        try tw.writeFileBytes("lib/apk/db/installed", apk_installed, .{ .mode = 0o644 });
+        try tw.finishPedantically();
+    }
+
+    // flate.Compress requires the output writer's buffer to be > 8 bytes.
+    var gz: Io.Writer.Allocating = try .initCapacity(a, 4096);
+    defer gz.deinit();
+    var window: [std.compress.flate.max_window_len]u8 = undefined;
+    var comp = try std.compress.flate.Compress.init(&gz.writer, &window, .gzip, .default);
+    try comp.writer.writeAll(tar_buf.writer.buffered());
+    try comp.finish();
+    const layer_bytes = try a.dupe(u8, gz.writer.buffered());
+    errdefer a.free(layer_bytes);
+
+    const layer_digest = try zocker.registry.digestOf(a, layer_bytes);
+    errdefer a.free(layer_digest);
+    const manifest_layer_digest = served_layer_digest orelse layer_digest;
+
+    const config_digest = try zocker.registry.digestOf(a, registry_config_json);
+    errdefer a.free(config_digest);
+
+    const manifest_json = try std.fmt.allocPrint(a,
+        \\{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"{s}","size":{d}}},"layers":[{{"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","digest":"{s}","size":{d}}}]}}
+    , .{ config_digest, registry_config_json.len, manifest_layer_digest, layer_bytes.len });
+    errdefer a.free(manifest_json);
+    const manifest_digest = try zocker.registry.digestOf(a, manifest_json);
+    errdefer a.free(manifest_digest);
+
+    const index_json = try std.fmt.allocPrint(a,
+        \\{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"{s}","size":{d},"platform":{{"architecture":"amd64","os":"linux"}}}}]}}
+    , .{ manifest_digest, manifest_json.len });
+
+    return .{
+        .layer_bytes = layer_bytes,
+        .layer_digest = layer_digest,
+        .config_digest = config_digest,
+        .manifest_json = manifest_json,
+        .manifest_digest = manifest_digest,
+        .index_json = index_json,
+    };
+}
+
+fn expectRegistryScanMatchesTarball(result: z2.scanner.ScanResult, tar_result: z2.scanner.ScanResult) !void {
+    try testing.expectEqual(tar_result.layers_scanned, result.layers_scanned);
+    try testing.expectEqual(tar_result.packages.len, result.packages.len);
+    try testing.expect(result.os_release != null);
+    try testing.expectEqualStrings(tar_result.os_release.?.family, result.os_release.?.family);
+    try testing.expectEqualStrings(tar_result.os_release.?.version_id, result.os_release.?.version_id);
+    for (tar_result.packages, result.packages) |x, y| {
+        try testing.expectEqualStrings(x.name, y.name);
+        try testing.expectEqualStrings(x.version, y.version);
+        try testing.expectEqual(x.ecosystem, y.ecosystem);
+    }
+}
+
+test "scanRegistry: anonymous pull matches the tarball scan" {
+    const a = testing.allocator;
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var addr: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    const server = try addr.listen(io, .{ .reuse_address = true });
+    const port = server.socket.address.getPort();
+
+    var f = try buildRegistryFixture(a, io, null);
+    defer f.deinit(a);
+
+    const realm = try std.fmt.allocPrint(a, "Bearer realm=\"http://127.0.0.1:{d}/token\",service=\"loopback\",scope=\"repository:test/repo:pull\"", .{port});
+    defer a.free(realm);
+    const cdn_base = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/cdn/", .{port});
+    defer a.free(cdn_base);
+
+    var reg: zocker.registry.TestRegistry = .{
+        .io = io,
+        .server = server,
+        .realm = realm,
+        .cdn_base = cdn_base,
+        .index_json = f.index_json,
+        .manifest_json = f.manifest_json,
+        .manifest_digest = f.manifest_digest,
+        .config_json = registry_config_json,
+        .config_digest = f.config_digest,
+        .blobs = &.{.{ .digest = f.layer_digest, .data = f.layer_bytes }},
+    };
+    const thread = try std.Thread.spawn(.{}, zocker.registry.TestRegistry.run, .{&reg});
+    defer reg.server.deinit(io);
+    defer thread.join();
+    defer reg.stop();
+
+    const image = try std.fmt.allocPrint(a, "127.0.0.1:{d}/test/repo:latest", .{port});
+    defer a.free(image);
+
+    var result_arena_state: std.heap.ArenaAllocator = .init(a);
+    defer result_arena_state.deinit();
+    const result = try scanRegistry(result_arena_state.allocator(), a, io, image, .{}, null, null, null, .{ .offline = true });
+    const tar_result = try z2.scanner.scanImageTar(result_arena_state.allocator(), a, io, "testdata/alpine/image.tar", .{ .offline = true });
+
+    try expectRegistryScanMatchesTarball(result, tar_result);
+    try testing.expect(reg.err == null);
+}
+
+test "scanRegistry: Z2_REGISTRY_TOKEN-style bearer pull succeeds" {
+    const a = testing.allocator;
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var addr: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    const server = try addr.listen(io, .{ .reuse_address = true });
+    const port = server.socket.address.getPort();
+
+    var f = try buildRegistryFixture(a, io, null);
+    defer f.deinit(a);
+
+    const realm = try std.fmt.allocPrint(a, "Bearer realm=\"http://127.0.0.1:{d}/token\",service=\"loopback\",scope=\"repository:test/repo:pull\"", .{port});
+    defer a.free(realm);
+    const cdn_base = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/cdn/", .{port});
+    defer a.free(cdn_base);
+
+    var reg: zocker.registry.TestRegistry = .{
+        .io = io,
+        .server = server,
+        .realm = realm,
+        .cdn_base = cdn_base,
+        .index_json = f.index_json,
+        .manifest_json = f.manifest_json,
+        .manifest_digest = f.manifest_digest,
+        .config_json = registry_config_json,
+        .config_digest = f.config_digest,
+        .blobs = &.{.{ .digest = f.layer_digest, .data = f.layer_bytes }},
+    };
+    const thread = try std.Thread.spawn(.{}, zocker.registry.TestRegistry.run, .{&reg});
+    defer reg.server.deinit(io);
+    defer thread.join();
+    defer reg.stop();
+
+    const image = try std.fmt.allocPrint(a, "127.0.0.1:{d}/test/repo:latest", .{port});
+    defer a.free(image);
+
+    var result_arena_state: std.heap.ArenaAllocator = .init(a);
+    defer result_arena_state.deinit();
+    // `main()` reads Z2_REGISTRY_TOKEN into exactly this parameter before
+    // calling scanRegistry — passing the token straight in here exercises
+    // the same `bearer_token` plumbing without needing a real process
+    // environment. A pre-supplied bearer token skips the challenge flow
+    // entirely (Session.init marks itself already-`challenged`), so this
+    // also proves the very first request succeeds carrying it.
+    const result = try scanRegistry(result_arena_state.allocator(), a, io, image, .{}, null, zocker.registry.TestRegistry.token, null, .{ .offline = true });
+    const tar_result = try z2.scanner.scanImageTar(result_arena_state.allocator(), a, io, "testdata/alpine/image.tar", .{ .offline = true });
+
+    try expectRegistryScanMatchesTarball(result, tar_result);
+    try testing.expect(reg.err == null);
+}
+
+test "scanRegistry: a digest-mismatched layer surfaces as a named scan error, not a silent drop" {
+    const a = testing.allocator;
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var addr: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    const server = try addr.listen(io, .{ .reuse_address = true });
+    const port = server.socket.address.getPort();
+
+    const corrupt_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+    var f = try buildRegistryFixture(a, io, corrupt_digest);
+    defer f.deinit(a);
+
+    const realm = try std.fmt.allocPrint(a, "Bearer realm=\"http://127.0.0.1:{d}/token\",service=\"loopback\",scope=\"repository:test/repo:pull\"", .{port});
+    defer a.free(realm);
+    const cdn_base = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/cdn/", .{port});
+    defer a.free(cdn_base);
+
+    var reg: zocker.registry.TestRegistry = .{
+        .io = io,
+        .server = server,
+        .realm = realm,
+        .cdn_base = cdn_base,
+        .index_json = f.index_json,
+        .manifest_json = f.manifest_json,
+        .manifest_digest = f.manifest_digest,
+        .config_json = registry_config_json,
+        .config_digest = f.config_digest,
+        // The manifest claims `corrupt_digest`; the CDN still serves the
+        // real (mismatching) bytes under that name.
+        .blobs = &.{.{ .digest = corrupt_digest, .data = f.layer_bytes }},
+    };
+    const thread = try std.Thread.spawn(.{}, zocker.registry.TestRegistry.run, .{&reg});
+    defer reg.server.deinit(io);
+    defer thread.join();
+    defer reg.stop();
+
+    const image = try std.fmt.allocPrint(a, "127.0.0.1:{d}/test/repo:latest", .{port});
+    defer a.free(image);
+
+    var result_arena_state: std.heap.ArenaAllocator = .init(a);
+    defer result_arena_state.deinit();
+    try testing.expectError(error.LayerPullFailed, scanRegistry(result_arena_state.allocator(), a, io, image, .{}, null, null, null, .{ .offline = true }));
+    try testing.expect(reg.err == null);
+}
+
+test "scanRegistry: a schema1 manifest produces a clear, recognizable z2 error" {
+    const a = testing.allocator;
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var addr: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    const server = try addr.listen(io, .{ .reuse_address = true });
+    const port = server.socket.address.getPort();
+
+    // Everything but `index_json` is unreachable: resolveManifest rejects
+    // schema1 before ever fetching a concrete manifest or a blob.
+    const schema1_json = "{\"schemaVersion\":1,\"name\":\"test/repo\",\"tag\":\"latest\",\"fsLayers\":[]}";
+
+    const realm = try std.fmt.allocPrint(a, "Bearer realm=\"http://127.0.0.1:{d}/token\",service=\"loopback\",scope=\"repository:test/repo:pull\"", .{port});
+    defer a.free(realm);
+    const cdn_base = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/cdn/", .{port});
+    defer a.free(cdn_base);
+
+    var reg: zocker.registry.TestRegistry = .{
+        .io = io,
+        .server = server,
+        .realm = realm,
+        .cdn_base = cdn_base,
+        .index_json = schema1_json,
+        .manifest_json = "",
+        .manifest_digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        .config_json = registry_config_json,
+        .config_digest = "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        .blobs = &.{},
+    };
+    const thread = try std.Thread.spawn(.{}, zocker.registry.TestRegistry.run, .{&reg});
+    defer reg.server.deinit(io);
+    defer thread.join();
+    defer reg.stop();
+
+    const image = try std.fmt.allocPrint(a, "127.0.0.1:{d}/test/repo:latest", .{port});
+    defer a.free(image);
+
+    var result_arena_state: std.heap.ArenaAllocator = .init(a);
+    defer result_arena_state.deinit();
+    try testing.expectError(error.Schema1Unsupported, scanRegistry(result_arena_state.allocator(), a, io, image, .{}, null, null, null, .{ .offline = true }));
+    try testing.expect(reg.err == null);
+}
+
+test "parsePlatform" {
+    const p = parsePlatform("linux/amd64").?;
+    try std.testing.expectEqualStrings("linux", p.os);
+    try std.testing.expectEqualStrings("amd64", p.arch);
+    try std.testing.expect(p.variant == null);
+
+    const v = parsePlatform("linux/arm/v7").?;
+    try std.testing.expectEqualStrings("arm", v.arch);
+    try std.testing.expectEqualStrings("v7", v.variant.?);
+
+    try std.testing.expect(parsePlatform("linux") == null);
+    try std.testing.expect(parsePlatform("linux/") == null);
+    try std.testing.expect(parsePlatform("a/b/c/d") == null);
 }

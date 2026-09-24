@@ -424,7 +424,12 @@ fn benchTool(
     var argv: std.ArrayList([]const u8) = .empty;
     switch (tool) {
         .z2 => {
-            try argv.appendSlice(arena, &.{ opts.z2, "scan", "--tar", image.path, "--format", "json" });
+            // --no-cache: without it, the second and later iterations (and
+            // every later `bench-check` invocation on a persistent machine)
+            // hit the layer-metadata cache (wave 3) and skip decompress+
+            // tar-walk+classify entirely, so the "layers" stage this
+            // benchmark exists to guard would silently stop being measured.
+            try argv.appendSlice(arena, &.{ opts.z2, "scan", "--tar", image.path, "--format", "json", "--no-cache" });
             if (opts.offline) try argv.append(arena, "--offline");
             if (opts.timings) try argv.append(arena, "--timings");
         },

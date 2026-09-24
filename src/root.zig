@@ -12,6 +12,8 @@ pub const image = @import("image.zig");
 pub const pkgdb = @import("pkgdb.zig");
 pub const osv = @import("osv.zig");
 pub const scanner = @import("scanner.zig");
+pub const metadatasink = @import("metadatasink.zig");
+pub const layercache = @import("layercache.zig");
 pub const report = @import("report.zig");
 
 test {

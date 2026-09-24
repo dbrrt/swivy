@@ -1,0 +1,492 @@
+//! A versioned, digest-keyed on-disk cache of one layer's *extracted
+//! metadata* (spec 003 US3, tasks T013/T014): the `metadatasink.FoundDb`,
+//! `WhiteoutMarker` and os-release entries a `MetadataSink` collects while
+//! walking a layer — never the layer's blob bytes themselves (spec 003's
+//! Assumptions: "the cache stores only extracted metadata... so disk usage
+//! stays in the low megabytes per image").
+//!
+//! ## Location
+//!
+//! `<layers_dir>/<algo>/<hex>` for a `<algo>:<hex>` digest (mirrors the
+//! registry's own blob-store layout), where `layers_dir` is
+//! `$XDG_CACHE_HOME/z2/layers` when set, else `~/.cache/z2/layers`
+//! (`resolveLayersDir`).
+//!
+//! ## Format
+//!
+//! A small header, then one length-prefixed record per collected entry, all
+//! little-endian:
+//!
+//! ```text
+//! magic        [4]u8    "z2lc"
+//! version      u16
+//! digest_len   u16
+//! digest       [digest_len]u8   the "<algo>:<hex>" string this entry was
+//!                                written for (a defensive echo, checked on
+//!                                read against the digest the caller asked
+//!                                for — see below)
+//! record_count u32
+//! record*                        (record_count of these)
+//! ```
+//!
+//! A record starts with a `tag` byte:
+//!
+//!   - `0` (FoundDb): `kind: u8` (a `pkgdb.DbKind`), `path` (u32 len +
+//!     bytes), `data` (u32 len + bytes).
+//!   - `1` (WhiteoutMarker): `kind: u8` (0 = `.file`, 1 = `.opaque_dir`),
+//!     `path` (u32 len + bytes).
+//!   - `2` (os-release): `data` (u32 len + bytes). At most one of these.
+//!
+//! `FoundDb.layer_index`/`WhiteoutMarker.layer_index` are deliberately not
+//! stored: they name a position in *this scan's* layer list, not a property
+//! of the layer's content, so `load` fills them in from the `layer_index`
+//! the caller (which already knows where this digest sits in the current
+//! image) supplies.
+//!
+//! ## Corruption and version handling
+//!
+//! `load` never returns an error for a malformed or outdated file — every
+//! failure mode (wrong magic, a `version` other than `format_version`, a
+//! `digest` field that doesn't match what was asked for, a truncated or
+//! otherwise unparsable record stream) is treated exactly like a cache miss
+//! (`null`, logged at `.debug`): the caller falls back to the normal
+//! extraction path and overwrites the entry, so a bad file self-heals on
+//! the next write rather than failing a scan (spec 003 US3 AS3, T015).
+//!
+//! ## Atomicity
+//!
+//! `write` builds the full encoded record set in memory (a single layer's
+//! worth of package-db/os-release/whiteout bytes — small, unlike the layer
+//! blob itself), writes it to a temp file beside the final path, then
+//! renames into place. A crash or a concurrent reader mid-write only ever
+//! sees the old file (if any) or the new one in full, never a partial one —
+//! the same pattern zocker's own `pull_stream.TmpBlob` uses for blobs.
+
+const std = @import("std");
+const Io = std.Io;
+const image = @import("image.zig");
+const pkgdb = @import("pkgdb.zig");
+const metadatasink = @import("metadatasink.zig");
+
+/// Bumped whenever the record encoding below changes. A file whose header
+/// carries any other value is treated as absent, not corrupt — see the
+/// module doc comment.
+pub const format_version: u16 = 1;
+
+const magic = "z2lc";
+
+/// `$XDG_CACHE_HOME/z2/layers`, or `~/.cache/z2/layers` when
+/// `XDG_CACHE_HOME` is unset or empty. Returns `error.NoHomeDir` only in
+/// the fallback case when `HOME` is also unset — callers (`main.zig`) treat
+/// that as "caching disabled", not a fatal error.
+pub fn resolveLayersDir(arena: std.mem.Allocator, environ_map: *const std.process.Environ.Map) ![]const u8 {
+    if (environ_map.get("XDG_CACHE_HOME")) |xdg| {
+        if (xdg.len > 0) return std.fs.path.join(arena, &.{ xdg, "z2", "layers" });
+    }
+    const home = environ_map.get("HOME") orelse return error.NoHomeDir;
+    return std.fs.path.join(arena, &.{ home, ".cache", "z2", "layers" });
+}
+
+/// `<layers_dir>/<algo>/<hex>` for a `<algo>:<hex>` digest string.
+fn entryPath(arena: std.mem.Allocator, layers_dir: []const u8, digest: []const u8) ![]const u8 {
+    const colon = std.mem.indexOfScalar(u8, digest, ':') orelse return error.InvalidDigest;
+    return std.fs.path.join(arena, &.{ layers_dir, digest[0..colon], digest[colon + 1 ..] });
+}
+
+/// Looks up `digest` under `layers_dir`. `null` covers every "not usable"
+/// outcome (missing file, wrong magic/version, digest mismatch, truncated
+/// or malformed records) — see the module doc comment. On a hit, every
+/// returned slice (`FoundDb.path`/`.data`, `WhiteoutMarker.path`,
+/// `os_release_data`) is a zero-copy view into `arena` (the whole file is
+/// read into it, then sliced, never duplicated), so `arena` must outlive
+/// the caller's use of the result exactly as it would for freshly extracted
+/// data — in practice the layer task's own arena, same as a live extraction
+/// would use.
+pub fn load(
+    arena: std.mem.Allocator,
+    io: Io,
+    layers_dir: []const u8,
+    digest: []const u8,
+    layer_index: usize,
+) !?metadatasink.LayerSlot {
+    const path = entryPath(arena, layers_dir, digest) catch |err| switch (err) {
+        error.InvalidDigest => return null,
+        else => |e| return e,
+    };
+    const bytes = Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited) catch |err| switch (err) {
+        error.FileNotFound => return null,
+        else => |e| return e,
+    };
+    return decode(arena, bytes, digest, layer_index) catch |err| {
+        std.log.debug("layer cache entry {s} unusable, rebuilding: {t}", .{ digest, err });
+        return null;
+    };
+}
+
+/// Writes `slot`'s collected entries under `digest`, atomically (temp file
+/// + rename — see the module doc comment). `scratch` backs the in-memory
+/// encode buffer and the temp path string; nothing it allocates needs to
+/// outlive this call. Safe to call from multiple concurrent layer tasks
+/// caching different digests at once: each writes its own `<hex>.tmp-*`
+/// name (pid + thread id) before renaming, so no two tasks ever share a
+/// temp file, and two tasks racing to cache the *same* digest (a layer
+/// repeated within one image) just perform the same rename twice — content
+/// is identical either way, and a rename is atomic.
+pub fn write(
+    io: Io,
+    layers_dir: []const u8,
+    digest: []const u8,
+    slot: *const metadatasink.LayerSlot,
+    scratch: std.mem.Allocator,
+) !void {
+    const path = try entryPath(scratch, layers_dir, digest);
+    const dir = std.fs.path.dirname(path) orelse return error.InvalidDigest;
+    try Io.Dir.cwd().createDirPath(io, dir);
+
+    var encoded: Io.Writer.Allocating = .init(scratch);
+    defer encoded.deinit();
+    try encode(&encoded.writer, digest, slot);
+
+    const tmp_path = try std.fmt.allocPrint(scratch, "{s}.tmp-{d}-{d}", .{
+        path,
+        std.os.linux.getpid(),
+        std.Thread.getCurrentId(),
+    });
+
+    {
+        const file = try Io.Dir.cwd().createFile(io, tmp_path, .{ .truncate = true });
+        errdefer file.close(io);
+        var write_buffer: [8 * 1024]u8 = undefined;
+        var fw = file.writerStreaming(io, &write_buffer);
+        fw.interface.writeAll(encoded.writer.buffered()) catch |err| {
+            file.close(io);
+            Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
+            return err;
+        };
+        fw.interface.flush() catch |err| {
+            file.close(io);
+            Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
+            return err;
+        };
+        file.close(io);
+    }
+    Io.Dir.renameAbsolute(tmp_path, path, io) catch |err| {
+        Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
+        return err;
+    };
+}
+
+fn encode(w: *Io.Writer, digest: []const u8, slot: *const metadatasink.LayerSlot) !void {
+    try w.writeAll(magic);
+    try w.writeInt(u16, format_version, .little);
+    try w.writeInt(u16, @intCast(digest.len), .little);
+    try w.writeAll(digest);
+
+    const os_release_records: u32 = if (slot.os_release_data != null) 1 else 0;
+    const record_count: u32 = @intCast(slot.dbs.items.len + slot.whiteouts.items.len + os_release_records);
+    try w.writeInt(u32, record_count, .little);
+
+    for (slot.dbs.items) |db| {
+        try w.writeByte(0);
+        try w.writeByte(@intFromEnum(db.kind));
+        try w.writeInt(u32, @intCast(db.path.len), .little);
+        try w.writeAll(db.path);
+        try w.writeInt(u32, @intCast(db.data.len), .little);
+        try w.writeAll(db.data);
+    }
+    for (slot.whiteouts.items) |wh| {
+        try w.writeByte(1);
+        try w.writeByte(@intFromEnum(wh.kind));
+        try w.writeInt(u32, @intCast(wh.path.len), .little);
+        try w.writeAll(wh.path);
+    }
+    if (slot.os_release_data) |data| {
+        try w.writeByte(2);
+        try w.writeInt(u32, @intCast(data.len), .little);
+        try w.writeAll(data);
+    }
+}
+
+/// `null` is this function's only non-error way to say "unusable"; that
+/// path is version/digest mismatch (module doc comment). Anything else
+/// wrong with the bytes (bad tag, truncated record) is `error.Corrupt*`,
+/// caught by `load` and folded into the same "treat as a miss" outcome.
+fn decode(arena: std.mem.Allocator, bytes: []const u8, want_digest: []const u8, layer_index: usize) !?metadatasink.LayerSlot {
+    var r: ByteReader = .{ .bytes = bytes };
+    const got_magic = try r.take(magic.len);
+    if (!std.mem.eql(u8, got_magic, magic)) return null;
+    const version = try r.readU16();
+    if (version != format_version) return null;
+    const digest_len = try r.readU16();
+    const got_digest = try r.take(digest_len);
+    if (!std.mem.eql(u8, got_digest, want_digest)) return null;
+    const record_count = try r.readU32();
+
+    var slot: metadatasink.LayerSlot = .{};
+    var i: u32 = 0;
+    while (i < record_count) : (i += 1) {
+        switch (try r.readU8()) {
+            0 => {
+                const kind = enumFromU8(pkgdb.DbKind, try r.readU8()) orelse return error.CorruptDbKind;
+                const path = try r.take(try r.readU32());
+                const data = try r.take(try r.readU32());
+                try slot.dbs.append(arena, .{ .kind = kind, .path = path, .data = data, .layer_index = layer_index });
+            },
+            1 => {
+                const kind = enumFromU8(image.WhiteoutKind, try r.readU8()) orelse return error.CorruptWhiteoutKind;
+                const path = try r.take(try r.readU32());
+                try slot.whiteouts.append(arena, .{ .layer_index = layer_index, .kind = kind, .path = path });
+            },
+            2 => {
+                if (slot.os_release_data != null) return error.DuplicateOsRelease;
+                slot.os_release_data = try r.take(try r.readU32());
+            },
+            else => return error.UnknownRecordTag,
+        }
+    }
+    return slot;
+}
+
+/// `std.meta` carries no runtime int-to-enum-with-bounds-check helper in
+/// this Zig version, so a small local one stands in for it: `null` for an
+/// out-of-range byte (a corrupt or future-format record), the matching tag
+/// otherwise.
+fn enumFromU8(comptime E: type, value: u8) ?E {
+    inline for (std.meta.fields(E)) |f| {
+        if (f.value == value) return @enumFromInt(value);
+    }
+    return null;
+}
+
+/// Sequential zero-copy reader over an in-memory buffer: every `take`
+/// returns a slice straight into `bytes` (which itself is arena-owned, read
+/// whole by `load`), so decoding a cache hit allocates nothing beyond the
+/// small `ArrayList`s `slot.dbs`/`slot.whiteouts` grow into.
+const ByteReader = struct {
+    bytes: []const u8,
+    pos: usize = 0,
+
+    fn take(self: *ByteReader, n: usize) ![]const u8 {
+        if (n > self.bytes.len - self.pos) return error.Truncated;
+        const s = self.bytes[self.pos .. self.pos + n];
+        self.pos += n;
+        return s;
+    }
+
+    fn readU8(self: *ByteReader) !u8 {
+        return (try self.take(1))[0];
+    }
+
+    fn readU16(self: *ByteReader) !u16 {
+        return std.mem.readInt(u16, (try self.take(2))[0..2], .little);
+    }
+
+    fn readU32(self: *ByteReader) !u32 {
+        return std.mem.readInt(u32, (try self.take(4))[0..4], .little);
+    }
+};
+
+// --- tests ---------------------------------------------------------------
+
+const testing = std.testing;
+
+fn tmpLayersDir(gpa: std.mem.Allocator, io: Io, tmp: *std.testing.TmpDir) ![]const u8 {
+    var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const n = try tmp.dir.realPath(io, &buffer);
+    return gpa.dupe(u8, buffer[0..n]);
+}
+
+test "write then load round-trips dbs, whiteouts and os-release" {
+    const gpa = testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const layers_dir = try tmpLayersDir(gpa, io, &tmp);
+    defer gpa.free(layers_dir);
+
+    var slot: metadatasink.LayerSlot = .{};
+    try slot.dbs.append(arena, .{ .kind = .apk, .path = "lib/apk/db/installed", .data = "P:musl\nV:1.2.5-r0\n\n", .layer_index = 0 });
+    try slot.whiteouts.append(arena, .{ .layer_index = 0, .kind = .file, .path = "var/lib/dpkg/status" });
+    slot.os_release_data = "ID=alpine\n";
+
+    const digest = "sha256:" ++ "ab" ** 32;
+    var scratch_state: std.heap.ArenaAllocator = .init(gpa);
+    defer scratch_state.deinit();
+    try write(io, layers_dir, digest, &slot, scratch_state.allocator());
+
+    var load_arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer load_arena_state.deinit();
+    const loaded = (try load(load_arena_state.allocator(), io, layers_dir, digest, 7)).?;
+
+    try testing.expectEqual(@as(usize, 1), loaded.dbs.items.len);
+    try testing.expectEqual(pkgdb.DbKind.apk, loaded.dbs.items[0].kind);
+    try testing.expectEqualStrings("lib/apk/db/installed", loaded.dbs.items[0].path);
+    try testing.expectEqualStrings("P:musl\nV:1.2.5-r0\n\n", loaded.dbs.items[0].data);
+    // layer_index comes from the *load* call, not what was written.
+    try testing.expectEqual(@as(usize, 7), loaded.dbs.items[0].layer_index);
+
+    try testing.expectEqual(@as(usize, 1), loaded.whiteouts.items.len);
+    try testing.expectEqual(image.WhiteoutKind.file, loaded.whiteouts.items[0].kind);
+    try testing.expectEqualStrings("var/lib/dpkg/status", loaded.whiteouts.items[0].path);
+    try testing.expectEqual(@as(usize, 7), loaded.whiteouts.items[0].layer_index);
+
+    try testing.expectEqualStrings("ID=alpine\n", loaded.os_release_data.?);
+}
+
+test "load returns null for a missing entry" {
+    const gpa = testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const layers_dir = try tmpLayersDir(gpa, io, &tmp);
+    defer gpa.free(layers_dir);
+
+    const result = try load(arena_state.allocator(), io, layers_dir, "sha256:" ++ "00" ** 32, 0);
+    try testing.expect(result == null);
+}
+
+test "load treats a bumped format version as a miss, not an error (spec 003 US3 T015)" {
+    const gpa = testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const layers_dir = try tmpLayersDir(gpa, io, &tmp);
+    defer gpa.free(layers_dir);
+
+    const digest = "sha256:" ++ "cd" ** 32;
+    var slot: metadatasink.LayerSlot = .{};
+    slot.os_release_data = "ID=alpine\n";
+    var scratch_state: std.heap.ArenaAllocator = .init(gpa);
+    defer scratch_state.deinit();
+    try write(io, layers_dir, digest, &slot, scratch_state.allocator());
+
+    // Flip the on-disk version field to something `format_version` will
+    // never equal, in place — simulating a file written by a future z2.
+    const path = try entryPath(arena, layers_dir, digest);
+    {
+        const file = try Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write });
+        defer file.close(io);
+        var buf: [2]u8 = undefined;
+        std.mem.writeInt(u16, &buf, format_version +% 1, .little);
+        // version field is right after the 4-byte magic.
+        try file.writePositionalAll(io, &buf, magic.len);
+    }
+
+    var load_arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer load_arena_state.deinit();
+    const result = try load(load_arena_state.allocator(), io, layers_dir, digest, 0);
+    try testing.expect(result == null);
+}
+
+test "load treats a garbage/truncated file as a miss, not an error" {
+    const gpa = testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const layers_dir = try tmpLayersDir(gpa, io, &tmp);
+    defer gpa.free(layers_dir);
+
+    const digest = "sha256:" ++ "ef" ** 32;
+    const path = try entryPath(arena_state.allocator(), layers_dir, digest);
+    try Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(path).?);
+    {
+        const file = try Io.Dir.cwd().createFile(io, path, .{ .truncate = true });
+        defer file.close(io);
+        try file.writePositionalAll(io, "z2lc\x01\x00garbage-not-enough-bytes", 0);
+    }
+
+    const result = try load(arena_state.allocator(), io, layers_dir, digest, 0);
+    try testing.expect(result == null);
+}
+
+test "load rejects a digest mismatch (path collision / bit-flip guard)" {
+    const gpa = testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const layers_dir = try tmpLayersDir(gpa, io, &tmp);
+    defer gpa.free(layers_dir);
+
+    var slot: metadatasink.LayerSlot = .{};
+    slot.os_release_data = "ID=alpine\n";
+    var scratch_state: std.heap.ArenaAllocator = .init(gpa);
+    defer scratch_state.deinit();
+    try write(io, layers_dir, "sha256:" ++ "11" ** 32, &slot, scratch_state.allocator());
+
+    // decode() is exercised directly here: entryPath is keyed by the digest
+    // string itself, so two different digests never collide on disk in
+    // practice — this proves the defensive check works if they ever did
+    // (e.g. a future path-normalization bug).
+    const bytes = try Io.Dir.cwd().readFileAlloc(io, try entryPath(arena, layers_dir, "sha256:" ++ "11" ** 32), arena, .unlimited);
+    const result = try decode(arena, bytes, "sha256:" ++ "22" ** 32, 0);
+    try testing.expect(result == null);
+}
+
+test "resolveLayersDir prefers XDG_CACHE_HOME over HOME" {
+    const gpa = testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try env.put("XDG_CACHE_HOME", "/xdg-cache");
+    try env.put("HOME", "/home/someone");
+    try testing.expectEqualStrings("/xdg-cache/z2/layers", try resolveLayersDir(arena, &env));
+}
+
+test "resolveLayersDir falls back to HOME/.cache when XDG_CACHE_HOME is unset" {
+    const gpa = testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try env.put("HOME", "/home/someone");
+    try testing.expectEqualStrings("/home/someone/.cache/z2/layers", try resolveLayersDir(arena, &env));
+}
+
+test "resolveLayersDir surfaces NoHomeDir when neither is set" {
+    const gpa = testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try testing.expectError(error.NoHomeDir, resolveLayersDir(arena, &env));
+}

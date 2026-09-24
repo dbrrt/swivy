@@ -45,6 +45,14 @@ pub fn build(b: *std.Build) void {
         .target = target,
     });
 
+    // Streaming registry acquisition (spec 003): zocker (`.path = "../zocker"`
+    // in build.zig.zon) supplies registry pulls and tar streaming. Its
+    // build.zig exposes its library surface as a module named "zocker" via
+    // `b.addModule("zocker", ...)` (src/lib.zig re-exports the pieces z2
+    // uses: `registry`, `tarwalk`, `layer`, `pull_stream`).
+    const zocker_dep = b.dependency("zocker", .{ .target = target, .optimize = optimize });
+    mod.addImport("zocker", zocker_dep.module("zocker"));
+
     // Here we define an executable. An executable needs to have a root module
     // which needs to expose a `main` function. While we could add a main function
     // to the module defined above, it's sometimes preferable to split business
@@ -85,6 +93,12 @@ pub fn build(b: *std.Build) void {
                 // can be extremely useful in case of collisions (which can happen
                 // importing modules from different packages).
                 .{ .name = "z2", .module = mod },
+                // main.zig drives `zocker.registry`/`zocker.pull_stream`
+                // directly (parsing `--platform`, building the sink_factory
+                // over the scan's LayerSlot array, calling `pullStream`), so
+                // the executable's root module needs its own import too —
+                // not just the `z2` library module's transitive one.
+                .{ .name = "zocker", .module = zocker_dep.module("zocker") },
             },
         }),
     });
