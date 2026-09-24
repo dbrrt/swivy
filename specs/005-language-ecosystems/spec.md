@@ -13,8 +13,17 @@
 Trivy's everyday value comes as much from application dependencies as from OS
 packages. This wave adds analyzers for the most common language ecosystems
 found inside images. Each analyzer is a pure function from a file entry to a
-package list and runs inside the existing streaming layer tasks, so adding
-ecosystems adds no serial work.
+package list and runs inside the existing per-layer streaming task
+(`src/metadatasink.zig`'s `zocker.tarwalk.Sink` implementation, wave 3), so
+adding ecosystems adds no serial work and no new concurrency primitive.
+
+## Clarifications
+
+### Session 2026-09-24
+
+- Q: How deep should nested-jar recursion go? → A: A fixed depth of 3 (jar-in-jar-in-jar), matching Trivy's default; deeper nesting is skipped and counted, not an error.
+- Q: How is a Go binary's build-info section located without loading the whole binary? → A: Parse the ELF section headers (or Mach-O load commands) to find `.go.buildinfo`'s file offset and size, then read only that range; unsupported binary formats are skipped, not an error.
+- Q: What happens when a lockfile and `node_modules` disagree? → A: Prefer `node_modules` (what's actually installed), report both counts in `--timings`/JSON so the discrepancy is visible, never silently pick one without recording it.
 
 ## User Scenarios & Testing *(mandatory)*
 
