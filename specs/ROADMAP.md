@@ -32,7 +32,7 @@ from `.specify/feature.json`).
 
 | Wave | Spec | Clarified | Plan | Tasks | Implemented |
 |------|------|-----------|------|-------|-------------|
-| 1 | drafted | | | | |
+| 1 | drafted | done | done | done | in progress (US1-US3 done, US4 in progress) |
 | 2 | drafted | | | | |
 | 3 | drafted | | | | |
 | 4 | drafted | | | | |

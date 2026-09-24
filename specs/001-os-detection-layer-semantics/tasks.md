@@ -32,13 +32,13 @@ convention (see `src/pkgdb.zig`).
 
 ## Phase 1: Setup
 
-- [ ] T001 Create `testdata/` directory layout: `testdata/alpine/`,
+- [x] T001 Create `testdata/` directory layout: `testdata/alpine/`,
       `testdata/debian/`, `testdata/ubuntu/`, `testdata/ubi9/`,
       `testdata/distroless/`, `testdata/whiteout/`, `testdata/rpm/`,
       `testdata/osv/`, each with a `.gitkeep` placeholder plus a short
       `README.md` in `testdata/README.md` documenting how each fixture was
       produced/trimmed (per FR-010 and Constitution Principle IV).
-- [ ] T002 [P] Build committed fixture tarballs `testdata/alpine/image.tar`,
+- [x] T002 [P] Build committed fixture tarballs `testdata/alpine/image.tar`,
       `testdata/debian/image.tar`, `testdata/ubuntu/image.tar` — single-layer
       `docker save`-shaped tarballs (manifest.json + one layer.tar) containing
       only `etc/os-release` and the relevant package database
@@ -51,17 +51,17 @@ convention (see `src/pkgdb.zig`).
 **Purpose**: Shared type and data-flow changes every user story's tests
 depend on.
 
-- [ ] T003 Extend `types.Package` in `src/types.zig` with `epoch: ?u32 = null`
+- [x] T003 Extend `types.Package` in `src/types.zig` with `epoch: ?u32 = null`
       and `arch: []const u8 = ""` fields (data-model.md "RpmPackage" —
       folded into `Package`, not a new type per Principle VI); update the
       `test parseApkInstalled` / `test parseDpkgStatus` struct literals in
       `src/pkgdb.zig` only if the added fields break exhaustive literal
       init (they won't, since both new fields have defaults).
-- [ ] T004 Add `layer_index: usize` to the internal `FoundDb` struct in
+- [x] T004 Add `layer_index: usize` to the internal `FoundDb` struct in
       `src/scanner.zig` (data-model.md "LayerEntry"), and populate it in
       `scanLayer`/`scanLayerTask` from the layer's position in the
       `layers` slice passed to `scanImageTar`.
-- [ ] T005 Add `WhiteoutMarker` type to `src/scanner.zig`:
+- [x] T005 Add `WhiteoutMarker` type to `src/scanner.zig`:
       `struct { layer_index: usize, kind: enum { file, opaque }, path: []const u8 }`
       (data-model.md "WhiteoutMarker"), and add a
       `whiteouts: std.ArrayList(WhiteoutMarker) = .empty` field to
@@ -82,13 +82,13 @@ release-precise OSV ecosystem string.
 `osrelease.parse` + `osvEcosystem()` confirms `Alpine:v3.20` (quickstart.md
 Scenario 1).
 
-- [ ] T006 [P] [US1] Create `src/osrelease.zig` with `OsRelease` struct
+- [x] T006 [P] [US1] Create `src/osrelease.zig` with `OsRelease` struct
       (`family`, `version_id`, `pretty_name` — all `[]const u8`, per
       data-model.md) and `parse(gpa, data: []const u8) !OsRelease` that reads
       `KEY=VALUE` lines (double-quoted values and `\`-escapes per the
       systemd os-release spec), extracting `ID`, `VERSION_ID`, `PRETTY_NAME`,
       and `ID_LIKE`; return `error.InvalidOsRelease` when `ID` is absent.
-- [ ] T007 [US1] Implement `OsRelease.osvEcosystem(self: OsRelease) []const u8`
+- [x] T007 [US1] Implement `OsRelease.osvEcosystem(self: OsRelease) []const u8`
       in `src/osrelease.zig` per the mapping table in `research.md` §1
       (alpine→`Alpine:v{major.minor}`, debian→`Debian:{version_id}`,
       ubuntu→`Ubuntu:{version_id}`, rhel/centos→`Red Hat:{major}`,
@@ -97,36 +97,36 @@ Scenario 1).
       opensuse-leap→`openSUSE:{version_id}`, sles→`SUSE Linux Enterprise Server:{version_id}`),
       falling back to `ID_LIKE`'s mapping, then to a generic `"<ID capitalized>"`
       string when nothing matches.
-- [ ] T008 [P] [US1] Add unit tests `test parse` and `test osvEcosystem` in
+- [x] T008 [P] [US1] Add unit tests `test parse` and `test osvEcosystem` in
       `src/osrelease.zig` using inline os-release excerpts for alpine,
       debian, ubuntu, rhel/ubi9, rocky, amzn2023, opensuse-leap (contracts/module-functions.md
       "osrelease.zig" test list) — no fixture tarballs needed for this test,
       just raw `os-release` string literals.
-- [ ] T009 [US1] In `src/pkgdb.zig`, extend `classify()` to recognise
+- [x] T009 [US1] In `src/pkgdb.zig`, extend `classify()` to recognise
       `var/lib/dpkg/status.d/<name>` (distroless layout) returning a new
       `DbKind.dpkg_status_d`, and add `parseDpkgStatusD(gpa, data) !?types.Package`
       that parses a single RFC-822 stanza without a `Status:` line as
       implicitly installed (research.md §8); wire it into `parse()`'s switch.
-- [ ] T010 [P] [US1] Add fixture `testdata/distroless/image.tar` (one layer,
+- [x] T010 [P] [US1] Add fixture `testdata/distroless/image.tar` (one layer,
       several `var/lib/dpkg/status.d/<pkg>` files, no `etc/os-release`) and a
       `test classify` / `test parseDpkgStatusD` case in `src/pkgdb.zig`.
-- [ ] T011 [US1] In `src/scanner.zig`'s `scanImageTar`, after building
+- [x] T011 [US1] In `src/scanner.zig`'s `scanImageTar`, after building
       `merged`, look up `etc/os-release` (falling back to `usr/lib/os-release`)
       in `merged`, call `osrelease.parse` when present, and store the
       resulting `?osrelease.OsRelease` in `ScanResult` as a new field
       `os_release: ?osrelease.OsRelease`.
-- [ ] T012 [US1] In `src/osv.zig`, add an `os_release: ?osrelease.OsRelease`
+- [x] T012 [US1] In `src/osv.zig`, add an `os_release: ?osrelease.OsRelease`
       parameter to `queryBatch` (contracts/module-functions.md "osv.zig");
       when non-null, use `os_release.?.osvEcosystem()` for every query's
       ecosystem string instead of `pkg.ecosystem.osvName()`; update the call
       site in `src/scanner.zig`'s `osvChunkTask`/`scanImageTar` to pass
       `result.os_release` (renaming as needed since `ScanResult` isn't built
       yet at call time — thread it through `OsvSlot` or a shared parameter).
-- [ ] T013 [US1] In `src/report.zig`, add `os: ?struct { family: []const u8, version: []const u8 }`
+- [x] T013 [US1] In `src/report.zig`, add `os: ?struct { family: []const u8, version: []const u8 }`
       to the `Doc` struct in `writeJson` and populate it from
       `result.os_release` (FR-009); leave `writeTable` unchanged in this
       task (table OS display is covered by wave 006).
-- [ ] T014 [US1] Add an integration test in `src/scanner.zig` (or a new
+- [x] T014 [US1] Add an integration test in `src/scanner.zig` (or a new
       `test "scanImageTar detects os-release"` block) that scans
       `testdata/alpine/image.tar` with `.offline = true` and asserts
       `result.os_release.?.family` is `"alpine"` and
@@ -147,21 +147,21 @@ manifest order so removed/replaced packages don't leak into the inventory.
 db → whiteout → reinstall smaller db) yields only the final layer's packages
 (quickstart.md Scenario 2).
 
-- [ ] T015 [P] [US2] Add `classifyWhiteout(path: []const u8) ?struct { kind: WhiteoutKind, path: []const u8 }`
+- [x] T015 [P] [US2] Add `classifyWhiteout(path: []const u8) ?struct { kind: WhiteoutKind, path: []const u8 }`
       to `src/image.zig` (contracts/module-functions.md "image.zig"),
       recognising `.wh.<name>` (kind `.file`, returns the dir/name with the
       whiteout prefix stripped) and `.wh..wh..opq` (kind `.opaque`, returns
       the containing directory), and *not* matching non-whiteout paths that
       merely start with `.wh` (e.g. `.wheel-config`).
-- [ ] T016 [P] [US2] Add `test classifyWhiteout` in `src/image.zig` covering:
+- [x] T016 [P] [US2] Add `test classifyWhiteout` in `src/image.zig` covering:
       a file whiteout, an opaque whiteout, a non-whiteout `.wh`-prefixed file,
       and a whiteout inside a nested directory.
-- [ ] T017 [US2] In `src/scanner.zig`'s `scanLayer`, call
+- [x] T017 [US2] In `src/scanner.zig`'s `scanLayer`, call
       `image.classifyWhiteout` on every tar entry's path (alongside the
       existing `pkgdb.classify` call) and append matches to
       `slot.whiteouts` (using the `layer_index` from T004) instead of, or in
       addition to, the existing `pkgdb.classify` handling for that entry.
-- [ ] T018 [US2] Rewrite the merge step in `scanImageTar` (the `merged:
+- [x] T018 [US2] Rewrite the merge step in `scanImageTar` (the `merged:
       StringArrayHashMapUnmanaged(FoundDb)` construction) to process layers
       in ascending `layer_index` (manifest) order: for each layer, first
       apply any `.opaque` whiteouts from `slot.whiteouts` by removing every
@@ -172,11 +172,11 @@ db → whiteout → reinstall smaller db) yields only the final layer's packages
       `research.md` §2 and `data-model.md`'s `WhiteoutMarker` state
       transition (single ordered pass, still fully serial after
       `group.await`, so Principle I/II are unaffected).
-- [ ] T019 [P] [US2] Add fixture `testdata/whiteout/image.tar`: layer 0 installs
+- [x] T019 [P] [US2] Add fixture `testdata/whiteout/image.tar`: layer 0 installs
       a `var/lib/dpkg/status` with 2 packages, layer 1 contains
       `var/lib/dpkg/.wh.status`, layer 2 installs a fresh `var/lib/dpkg/status`
       with 1 different package (per quickstart.md Scenario 2).
-- [ ] T020 [US2] Add an integration test in `src/scanner.zig` that scans
+- [x] T020 [US2] Add an integration test in `src/scanner.zig` that scans
       `testdata/whiteout/image.tar` with `.offline = true` and asserts
       `result.packages.len == 1` and the single package matches layer 2's
       package, not layer 0's.
@@ -195,7 +195,7 @@ formats, sharing one rpm header-blob parser (research.md §3–§6).
 known name/version/epoch/arch set through the shared parser
 (quickstart.md Scenario 3).
 
-- [ ] T021 [US3] Implement `parseHeaderBlob(gpa, blob: []const u8) !?types.Package`
+- [x] T021 [US3] Implement `parseHeaderBlob(gpa, blob: []const u8) !?types.Package`
       in `src/pkgdb.zig` per research.md §3: read the 8-byte header, `il`/`dl`
       (u32 BE each), the `il` index entries (`tag: i32 BE, type: u32 BE,
       offset: u32 BE, count: u32 BE`), and extract `RPMTAG_NAME` (1000),
@@ -204,11 +204,11 @@ known name/version/epoch/arch set through the shared parser
       `NAME` or `VERSION` is missing, matching the "skip malformed record"
       tolerance in contracts/module-functions.md; format `version` as
       `[epoch:]version-release` (FR-005).
-- [ ] T022 [P] [US3] Add `test parseHeaderBlob` in `src/pkgdb.zig` with a
+- [x] T022 [P] [US3] Add `test parseHeaderBlob` in `src/pkgdb.zig` with a
       hand-built minimal header blob asserting name/version/release/epoch/arch
       extraction, and a case with a missing epoch tag asserting the version
       string has no `epoch:` prefix.
-- [ ] T023 [US3] Implement `parseRpmSqlite(gpa, data: []const u8) ![]types.Package`
+- [x] T023 [US3] Implement `parseRpmSqlite(gpa, data: []const u8) ![]types.Package`
       in `src/pkgdb.zig` per research.md §4: parse the SQLite file header
       (page size at offset 16), walk the schema table on page 1 to find the
       `Packages` table's root page, then walk that table b-tree (leaf pages,
@@ -216,35 +216,35 @@ known name/version/epoch/arch set through the shared parser
       column, feeding each to `parseHeaderBlob`; return
       `error.CorruptDatabase` on an invalid header magic or an out-of-range
       page reference (contracts/module-functions.md error contract).
-- [ ] T024 [P] [US3] Add fixture `testdata/rpm/sqlite.db` (a real or
+- [x] T024 [P] [US3] Add fixture `testdata/rpm/sqlite.db` (a real or
       minimally hand-built rpm sqlite db with 2-3 package rows) and
       `test parseRpmSqlite` plus a `testdata/rpm/sqlite-corrupt.db` fixture
       with a truncated/invalid header asserting `error.CorruptDatabase`.
-- [ ] T025 [US3] Implement `parseRpmBdb(gpa, data: []const u8) ![]types.Package`
+- [x] T025 [US3] Implement `parseRpmBdb(gpa, data: []const u8) ![]types.Package`
       in `src/pkgdb.zig` per research.md §5: verify the BDB generic metadata
       page magic (`0x00061561`), read page size/count, walk hash pages
       (following `H_OFFPAGE` overflow items when a value spans multiple
       pages), and feed each value blob to `parseHeaderBlob`; return
       `error.CorruptDatabase` on bad magic or an out-of-range page reference.
-- [ ] T026 [P] [US3] Add fixture `testdata/rpm/bdb.db` and
+- [x] T026 [P] [US3] Add fixture `testdata/rpm/bdb.db` and
       `test parseRpmBdb` plus a corrupt-magic fixture asserting
       `error.CorruptDatabase`.
-- [ ] T027 [US3] Implement `parseRpmNdb(gpa, data: []const u8) ![]types.Package`
+- [x] T027 [US3] Implement `parseRpmNdb(gpa, data: []const u8) ![]types.Package`
       in `src/pkgdb.zig` per research.md §6: verify the 8-byte `RpmP` magic +
       version header, read the fixed slot table
       (`pkgIndex, blobOffset, blobLen, checksum` per slot), and feed each
       slot's blob to `parseHeaderBlob`; return `error.CorruptDatabase` on bad
       magic or an out-of-range slot.
-- [ ] T028 [P] [US3] Add fixture `testdata/rpm/ndb.db` and `test parseRpmNdb`
+- [x] T028 [P] [US3] Add fixture `testdata/rpm/ndb.db` and `test parseRpmNdb`
       plus a corrupt-magic fixture asserting `error.CorruptDatabase`.
-- [ ] T029 [US3] Extend `classify()` and the `DbKind` enum in `src/pkgdb.zig`
+- [x] T029 [US3] Extend `classify()` and the `DbKind` enum in `src/pkgdb.zig`
       to distinguish `rpm_sqlite` (`var/lib/rpm/rpmdb.sqlite`), `rpm_bdb`
       (`var/lib/rpm/Packages`), and `rpm_ndb`
       (`usr/lib/sysimage/rpm/Packages.db`, `usr/lib/sysimage/rpm/rpmdb.sqlite`
       variants as applicable), replacing the single `.rpm` variant, and wire
       each into `parse()`'s dispatch to T023/T025/T027; update
       `test classify` for the new variants.
-- [ ] T030 [US3] Add fixture `testdata/ubi9/image.tar` (one layer,
+- [x] T030 [US3] Add fixture `testdata/ubi9/image.tar` (one layer,
       `etc/os-release` with `ID=rhel VERSION_ID="9.4"`, plus
       `var/lib/rpm/rpmdb.sqlite` reusing T024's fixture content) and an
       integration test in `src/scanner.zig` asserting the scan's package
