@@ -15,6 +15,16 @@ engine is optimised in waves 003 and 004 there must be a reproducible way to
 measure wall time, CPU time and peak memory for z2 and Trivy on the same
 images, and a CI gate that fails when a change regresses.
 
+## Clarifications
+
+### Session 2026-09-24
+
+- Q: How many iterations and which statistic gate the budget? → A: 5 iterations by default (`--iterations`), median is the gated statistic; min/max reported for context.
+- Q: What noise tolerance applies to budget checks? → A: 15% above the ceiling by default, per-metric overridable in `bench/budget.json`.
+- Q: What does CI benchmark against? → A: A `ReleaseFast` z2 build over the committed `testdata/*/image.tar` fixtures only, offline; Trivy is never required in CI.
+- Q: How is Trivy detected and invoked? → A: `trivy` on `PATH`; run as `trivy image --input <tar> --offline-scan --skip-db-update --format json`, timed like z2; absent → "n/a" columns.
+- Q: Where does per-stage timing come from? → A: Monotonic `std.Io.Clock` timestamps taken in `scanner.scanImageTar` around each stage, stored in a `Timings` struct on `ScanResult`, only when `Options.timings` is set (zero cost otherwise).
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Compare z2 and Trivy on a reference set (Priority: P1)
