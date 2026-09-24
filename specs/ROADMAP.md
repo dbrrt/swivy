@@ -34,7 +34,7 @@ from `.specify/feature.json`).
 |------|------|-----------|------|-------|-------------|
 | 1 | drafted | done | done | done | done (T039 manual Trivy parity check pending: needs Docker + Trivy) |
 | 2 | drafted | done | done | done | done (baseline recorded on dev host; `alloc_bytes` counts the parent arena only; CI `bench` job runs once CI is re-enabled after wave 3 zocker dependency note) |
-| 3 | drafted | | | | |
+| 3 | drafted | done | done | done | in progress (zocker generalized and committed; z2-side implementation running) |
 | 4 | drafted | | | | |
 | 5 | drafted | | | | |
 | 6 | drafted | | | | |
