@@ -7,7 +7,7 @@
     "os": "linux",
     "arch": "x86_64",
     "cpu_count": 22,
-    "git_sha": "f3d2e0b"
+    "git_sha": "7f8547f"
   },
   "tools": [
     {
@@ -33,154 +33,78 @@
           "available": true,
           "samples": [
             {
-              "wall_ns": 1390832,
+              "wall_ns": 1109829,
               "user_ns": 0,
-              "sys_ns": 1303000,
-              "max_rss_kb": 1492,
+              "sys_ns": 950000,
+              "max_rss_kb": 1480,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 39042,
-                "layers_ns": 249153,
-                "inventory_ns": 4885,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 151
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1311506,
+              "wall_ns": 1310170,
               "user_ns": 0,
               "sys_ns": 1226000,
-              "max_rss_kb": 1492,
+              "max_rss_kb": 1480,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 54589,
-                "layers_ns": 229936,
-                "inventory_ns": 4378,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 151
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1249216,
+              "wall_ns": 1199474,
               "user_ns": 0,
-              "sys_ns": 1184000,
-              "max_rss_kb": 1492,
+              "sys_ns": 1127000,
+              "max_rss_kb": 1480,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 77202,
-                "layers_ns": 247325,
-                "inventory_ns": 4079,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 151
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1178726,
+              "wall_ns": 1216714,
               "user_ns": 0,
-              "sys_ns": 1104000,
-              "max_rss_kb": 1492,
+              "sys_ns": 1146000,
+              "max_rss_kb": 1480,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 33520,
-                "layers_ns": 239251,
-                "inventory_ns": 3655,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 151
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1178826,
-              "user_ns": 0,
-              "sys_ns": 1110000,
-              "max_rss_kb": 1492,
+              "wall_ns": 1177664,
+              "user_ns": 1109000,
+              "sys_ns": 0,
+              "max_rss_kb": 1480,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 30681,
-                "layers_ns": 232593,
-                "inventory_ns": 3670,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 151
-              }
+              "timings": null
             }
           ],
           "stats": {
             "wall_ms": {
-              "median": 1.249216,
-              "min": 1.178726,
-              "max": 1.390832
+              "median": 1.199474,
+              "min": 1.109829,
+              "max": 1.31017
             },
             "user_ms": {
               "median": 0,
               "min": 0,
-              "max": 0
+              "max": 1.109
             },
             "sys_ms": {
-              "median": 1.184,
-              "min": 1.104,
-              "max": 1.303
+              "median": 1.127,
+              "min": 0,
+              "max": 1.226
             },
             "max_rss_kb": {
-              "median": 1492,
-              "min": 1492,
-              "max": 1492
+              "median": 1480,
+              "min": 1480,
+              "max": 1480
             },
             "findings": {
               "median": 0,
               "min": 0,
               "max": 0
             },
-            "timings": {
-              "manifest_ms": {
-                "median": 0.039042,
-                "min": 0.030681,
-                "max": 0.077202
-              },
-              "layers_ms": {
-                "median": 0.239251,
-                "min": 0.229936,
-                "max": 0.249153
-              },
-              "inventory_ms": {
-                "median": 0.004079,
-                "min": 0.003655,
-                "max": 0.004885
-              },
-              "match_ms": {
-                "median": 0,
-                "min": 0,
-                "max": 0
-              },
-              "layer_tasks": {
-                "median": 1,
-                "min": 1,
-                "max": 1
-              },
-              "osv_tasks": {
-                "median": 0,
-                "min": 0,
-                "max": 0
-              },
-              "bytes_extracted": {
-                "median": 151,
-                "min": 151,
-                "max": 151
-              }
-            }
+            "timings": null
           }
         },
         {
@@ -188,46 +112,46 @@
           "available": true,
           "samples": [
             {
-              "wall_ns": 61950529,
-              "user_ns": 51321000,
-              "sys_ns": 26776000,
-              "max_rss_kb": 112120,
+              "wall_ns": 53021511,
+              "user_ns": 55878000,
+              "sys_ns": 26415000,
+              "max_rss_kb": 114504,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 49767897,
-              "user_ns": 63501000,
-              "sys_ns": 19779000,
-              "max_rss_kb": 110988,
+              "wall_ns": 49758830,
+              "user_ns": 57400000,
+              "sys_ns": 29263000,
+              "max_rss_kb": 111996,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 53381340,
-              "user_ns": 70124000,
-              "sys_ns": 18626000,
-              "max_rss_kb": 113304,
+              "wall_ns": 52150038,
+              "user_ns": 58291000,
+              "sys_ns": 19430000,
+              "max_rss_kb": 111736,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 46512621,
-              "user_ns": 56363000,
-              "sys_ns": 19214000,
-              "max_rss_kb": 111156,
+              "wall_ns": 51602394,
+              "user_ns": 53809000,
+              "sys_ns": 33113000,
+              "max_rss_kb": 112420,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 55524221,
-              "user_ns": 50605000,
-              "sys_ns": 27603000,
-              "max_rss_kb": 111700,
+              "wall_ns": 56262533,
+              "user_ns": 77632000,
+              "sys_ns": 18525000,
+              "max_rss_kb": 112276,
               "findings": 0,
               "exit_code": 0,
               "timings": null
@@ -235,24 +159,24 @@
           ],
           "stats": {
             "wall_ms": {
-              "median": 53.38134,
-              "min": 46.512621,
-              "max": 61.950529
+              "median": 52.150038,
+              "min": 49.75883,
+              "max": 56.262533
             },
             "user_ms": {
-              "median": 56.363,
-              "min": 50.605,
-              "max": 70.124
+              "median": 57.4,
+              "min": 53.809,
+              "max": 77.632
             },
             "sys_ms": {
-              "median": 19.779,
-              "min": 18.626,
-              "max": 27.603
+              "median": 26.415,
+              "min": 18.525,
+              "max": 33.113
             },
             "max_rss_kb": {
-              "median": 111700,
-              "min": 110988,
-              "max": 113304
+              "median": 112276,
+              "min": 111736,
+              "max": 114504
             },
             "findings": {
               "median": 0,
@@ -273,154 +197,78 @@
           "available": true,
           "samples": [
             {
-              "wall_ns": 1493330,
+              "wall_ns": 1462281,
               "user_ns": 0,
-              "sys_ns": 1338000,
-              "max_rss_kb": 1492,
+              "sys_ns": 1380000,
+              "max_rss_kb": 1480,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 38458,
-                "layers_ns": 306884,
-                "inventory_ns": 5266,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 236
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1097938,
-              "user_ns": 0,
-              "sys_ns": 1005000,
-              "max_rss_kb": 1492,
-              "findings": 0,
-              "exit_code": 0,
-              "timings": {
-                "manifest_ns": 20785,
-                "layers_ns": 206292,
-                "inventory_ns": 3262,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 236
-              }
-            },
-            {
-              "wall_ns": 936951,
-              "user_ns": 881000,
+              "wall_ns": 1241771,
+              "user_ns": 1196000,
               "sys_ns": 0,
-              "max_rss_kb": 1492,
+              "max_rss_kb": 1480,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 19916,
-                "layers_ns": 194478,
-                "inventory_ns": 2461,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 236
-              }
+              "timings": null
             },
             {
-              "wall_ns": 998443,
+              "wall_ns": 1293571,
               "user_ns": 0,
-              "sys_ns": 947000,
-              "max_rss_kb": 1492,
+              "sys_ns": 1212000,
+              "max_rss_kb": 1480,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 20458,
-                "layers_ns": 208160,
-                "inventory_ns": 1993,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 236
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1152899,
+              "wall_ns": 1228155,
               "user_ns": 0,
-              "sys_ns": 1096000,
-              "max_rss_kb": 1492,
+              "sys_ns": 1155000,
+              "max_rss_kb": 1480,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 32835,
-                "layers_ns": 267492,
-                "inventory_ns": 3706,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 236
-              }
+              "timings": null
+            },
+            {
+              "wall_ns": 1207800,
+              "user_ns": 1144000,
+              "sys_ns": 0,
+              "max_rss_kb": 1480,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
             }
           ],
           "stats": {
             "wall_ms": {
-              "median": 1.097938,
-              "min": 0.936951,
-              "max": 1.49333
+              "median": 1.241771,
+              "min": 1.2078,
+              "max": 1.462281
             },
             "user_ms": {
               "median": 0,
               "min": 0,
-              "max": 0.881
+              "max": 1.196
             },
             "sys_ms": {
-              "median": 1.005,
+              "median": 1.155,
               "min": 0,
-              "max": 1.338
+              "max": 1.38
             },
             "max_rss_kb": {
-              "median": 1492,
-              "min": 1492,
-              "max": 1492
+              "median": 1480,
+              "min": 1480,
+              "max": 1480
             },
             "findings": {
               "median": 0,
               "min": 0,
               "max": 0
             },
-            "timings": {
-              "manifest_ms": {
-                "median": 0.020785,
-                "min": 0.019916,
-                "max": 0.038458
-              },
-              "layers_ms": {
-                "median": 0.20816,
-                "min": 0.194478,
-                "max": 0.306884
-              },
-              "inventory_ms": {
-                "median": 0.003262,
-                "min": 0.001993,
-                "max": 0.005266
-              },
-              "match_ms": {
-                "median": 0,
-                "min": 0,
-                "max": 0
-              },
-              "layer_tasks": {
-                "median": 1,
-                "min": 1,
-                "max": 1
-              },
-              "osv_tasks": {
-                "median": 0,
-                "min": 0,
-                "max": 0
-              },
-              "bytes_extracted": {
-                "median": 236,
-                "min": 236,
-                "max": 236
-              }
-            }
+            "timings": null
           }
         },
         {
@@ -428,46 +276,46 @@
           "available": true,
           "samples": [
             {
-              "wall_ns": 43354469,
-              "user_ns": 46375000,
-              "sys_ns": 23187000,
-              "max_rss_kb": 112004,
+              "wall_ns": 51706949,
+              "user_ns": 63060000,
+              "sys_ns": 28377000,
+              "max_rss_kb": 113876,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 47838887,
-              "user_ns": 39006000,
-              "sys_ns": 32505000,
-              "max_rss_kb": 112312,
+              "wall_ns": 55458818,
+              "user_ns": 54834000,
+              "sys_ns": 27417000,
+              "max_rss_kb": 112560,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 51450454,
-              "user_ns": 63857000,
-              "sys_ns": 22485000,
-              "max_rss_kb": 112680,
+              "wall_ns": 53171987,
+              "user_ns": 52073000,
+              "sys_ns": 26510000,
+              "max_rss_kb": 112332,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 52296438,
-              "user_ns": 68102000,
-              "sys_ns": 22328000,
-              "max_rss_kb": 109804,
+              "wall_ns": 50199784,
+              "user_ns": 71188000,
+              "sys_ns": 19415000,
+              "max_rss_kb": 112932,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 48550913,
-              "user_ns": 58923000,
-              "sys_ns": 16835000,
-              "max_rss_kb": 114004,
+              "wall_ns": 53233043,
+              "user_ns": 64819000,
+              "sys_ns": 28564000,
+              "max_rss_kb": 112084,
               "findings": 0,
               "exit_code": 0,
               "timings": null
@@ -475,24 +323,24 @@
           ],
           "stats": {
             "wall_ms": {
-              "median": 48.550913,
-              "min": 43.354469,
-              "max": 52.296438
+              "median": 53.171987,
+              "min": 50.199784,
+              "max": 55.458818
             },
             "user_ms": {
-              "median": 58.923,
-              "min": 39.006,
-              "max": 68.102
+              "median": 63.06,
+              "min": 52.073,
+              "max": 71.188
             },
             "sys_ms": {
-              "median": 22.485,
-              "min": 16.835,
-              "max": 32.505
+              "median": 27.417,
+              "min": 19.415,
+              "max": 28.564
             },
             "max_rss_kb": {
-              "median": 112312,
-              "min": 109804,
-              "max": 114004
+              "median": 112560,
+              "min": 112084,
+              "max": 113876
             },
             "findings": {
               "median": 0,
@@ -513,154 +361,78 @@
           "available": true,
           "samples": [
             {
-              "wall_ns": 1399924,
+              "wall_ns": 1619604,
               "user_ns": 0,
-              "sys_ns": 1325000,
-              "max_rss_kb": 1492,
+              "sys_ns": 1485000,
+              "max_rss_kb": 1480,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 40743,
-                "layers_ns": 254122,
-                "inventory_ns": 5049,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 164
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1292406,
+              "wall_ns": 1423588,
               "user_ns": 0,
-              "sys_ns": 1207000,
-              "max_rss_kb": 1492,
+              "sys_ns": 1303000,
+              "max_rss_kb": 1480,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 36254,
-                "layers_ns": 236873,
-                "inventory_ns": 4867,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 164
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1222768,
+              "wall_ns": 1396218,
               "user_ns": 0,
-              "sys_ns": 1139000,
-              "max_rss_kb": 1492,
+              "sys_ns": 1281000,
+              "max_rss_kb": 1480,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 28663,
-                "layers_ns": 237363,
-                "inventory_ns": 4310,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 164
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1257664,
-              "user_ns": 1189000,
-              "sys_ns": 0,
-              "max_rss_kb": 1492,
+              "wall_ns": 1199938,
+              "user_ns": 0,
+              "sys_ns": 1126000,
+              "max_rss_kb": 1480,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 30863,
-                "layers_ns": 247219,
-                "inventory_ns": 3597,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 164
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1269539,
-              "user_ns": 1179000,
-              "sys_ns": 0,
-              "max_rss_kb": 1492,
+              "wall_ns": 1362385,
+              "user_ns": 0,
+              "sys_ns": 1284000,
+              "max_rss_kb": 1480,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 32423,
-                "layers_ns": 282852,
-                "inventory_ns": 3977,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 164
-              }
+              "timings": null
             }
           ],
           "stats": {
             "wall_ms": {
-              "median": 1.269539,
-              "min": 1.222768,
-              "max": 1.399924
+              "median": 1.396218,
+              "min": 1.199938,
+              "max": 1.619604
             },
             "user_ms": {
               "median": 0,
               "min": 0,
-              "max": 1.189
+              "max": 0
             },
             "sys_ms": {
-              "median": 1.139,
-              "min": 0,
-              "max": 1.325
+              "median": 1.284,
+              "min": 1.126,
+              "max": 1.485
             },
             "max_rss_kb": {
-              "median": 1492,
-              "min": 1492,
-              "max": 1492
+              "median": 1480,
+              "min": 1480,
+              "max": 1480
             },
             "findings": {
               "median": 0,
               "min": 0,
               "max": 0
             },
-            "timings": {
-              "manifest_ms": {
-                "median": 0.032423,
-                "min": 0.028663,
-                "max": 0.040743
-              },
-              "layers_ms": {
-                "median": 0.247219,
-                "min": 0.236873,
-                "max": 0.282852
-              },
-              "inventory_ms": {
-                "median": 0.00431,
-                "min": 0.003597,
-                "max": 0.005049
-              },
-              "match_ms": {
-                "median": 0,
-                "min": 0,
-                "max": 0
-              },
-              "layer_tasks": {
-                "median": 1,
-                "min": 1,
-                "max": 1
-              },
-              "osv_tasks": {
-                "median": 0,
-                "min": 0,
-                "max": 0
-              },
-              "bytes_extracted": {
-                "median": 164,
-                "min": 164,
-                "max": 164
-              }
-            }
+            "timings": null
           }
         },
         {
@@ -668,46 +440,46 @@
           "available": true,
           "samples": [
             {
-              "wall_ns": 46004247,
-              "user_ns": 56841000,
-              "sys_ns": 25428000,
-              "max_rss_kb": 114144,
+              "wall_ns": 62459085,
+              "user_ns": 76915000,
+              "sys_ns": 23833000,
+              "max_rss_kb": 113428,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 50176196,
-              "user_ns": 66916000,
-              "sys_ns": 20074000,
-              "max_rss_kb": 114728,
+              "wall_ns": 58427324,
+              "user_ns": 69420000,
+              "sys_ns": 32606000,
+              "max_rss_kb": 113968,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 44552771,
-              "user_ns": 53131000,
-              "sys_ns": 20240000,
-              "max_rss_kb": 112772,
+              "wall_ns": 58670741,
+              "user_ns": 69709000,
+              "sys_ns": 25348000,
+              "max_rss_kb": 112452,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 48607835,
-              "user_ns": 61789000,
-              "sys_ns": 20596000,
-              "max_rss_kb": 111984,
+              "wall_ns": 60645190,
+              "user_ns": 82473000,
+              "sys_ns": 22811000,
+              "max_rss_kb": 112584,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 52359091,
-              "user_ns": 63757000,
-              "sys_ns": 17002000,
-              "max_rss_kb": 111464,
+              "wall_ns": 62480875,
+              "user_ns": 77405000,
+              "sys_ns": 31929000,
+              "max_rss_kb": 113096,
               "findings": 0,
               "exit_code": 0,
               "timings": null
@@ -715,24 +487,24 @@
           ],
           "stats": {
             "wall_ms": {
-              "median": 48.607835,
-              "min": 44.552771,
-              "max": 52.359091
+              "median": 60.64519,
+              "min": 58.427324,
+              "max": 62.480875
             },
             "user_ms": {
-              "median": 61.789,
-              "min": 53.131,
-              "max": 66.916
+              "median": 76.915,
+              "min": 69.42,
+              "max": 82.473
             },
             "sys_ms": {
-              "median": 20.24,
-              "min": 17.002,
-              "max": 25.428
+              "median": 25.348,
+              "min": 22.811,
+              "max": 32.606
             },
             "max_rss_kb": {
-              "median": 112772,
-              "min": 111464,
-              "max": 114728
+              "median": 113096,
+              "min": 112452,
+              "max": 113968
             },
             "findings": {
               "median": 0,
@@ -753,96 +525,56 @@
           "available": true,
           "samples": [
             {
-              "wall_ns": 1441194,
+              "wall_ns": 1655938,
               "user_ns": 0,
-              "sys_ns": 1379000,
-              "max_rss_kb": 1668,
+              "sys_ns": 1508000,
+              "max_rss_kb": 1656,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 43990,
-                "layers_ns": 261639,
-                "inventory_ns": 36708,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 8339
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1363920,
+              "wall_ns": 1515986,
               "user_ns": 0,
-              "sys_ns": 1280000,
-              "max_rss_kb": 1668,
+              "sys_ns": 1397000,
+              "max_rss_kb": 1656,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 43341,
-                "layers_ns": 259088,
-                "inventory_ns": 33979,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 8339
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1360078,
+              "wall_ns": 1519968,
               "user_ns": 0,
-              "sys_ns": 1278000,
-              "max_rss_kb": 1668,
+              "sys_ns": 1419000,
+              "max_rss_kb": 1656,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 40478,
-                "layers_ns": 268072,
-                "inventory_ns": 36293,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 8339
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1375251,
+              "wall_ns": 1277684,
               "user_ns": 0,
-              "sys_ns": 1298000,
-              "max_rss_kb": 1668,
+              "sys_ns": 1177000,
+              "max_rss_kb": 1656,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 39569,
-                "layers_ns": 307457,
-                "inventory_ns": 36034,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 8339
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1291014,
+              "wall_ns": 1359879,
               "user_ns": 0,
-              "sys_ns": 1210000,
-              "max_rss_kb": 1668,
+              "sys_ns": 1236000,
+              "max_rss_kb": 1656,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 36998,
-                "layers_ns": 257781,
-                "inventory_ns": 33878,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 8339
-              }
+              "timings": null
             }
           ],
           "stats": {
             "wall_ms": {
-              "median": 1.36392,
-              "min": 1.291014,
-              "max": 1.441194
+              "median": 1.515986,
+              "min": 1.277684,
+              "max": 1.655938
             },
             "user_ms": {
               "median": 0,
@@ -850,57 +582,21 @@
               "max": 0
             },
             "sys_ms": {
-              "median": 1.28,
-              "min": 1.21,
-              "max": 1.379
+              "median": 1.397,
+              "min": 1.177,
+              "max": 1.508
             },
             "max_rss_kb": {
-              "median": 1668,
-              "min": 1668,
-              "max": 1668
+              "median": 1656,
+              "min": 1656,
+              "max": 1656
             },
             "findings": {
               "median": 0,
               "min": 0,
               "max": 0
             },
-            "timings": {
-              "manifest_ms": {
-                "median": 0.040478,
-                "min": 0.036998,
-                "max": 0.04399
-              },
-              "layers_ms": {
-                "median": 0.261639,
-                "min": 0.257781,
-                "max": 0.307457
-              },
-              "inventory_ms": {
-                "median": 0.036034,
-                "min": 0.033878,
-                "max": 0.036708
-              },
-              "match_ms": {
-                "median": 0,
-                "min": 0,
-                "max": 0
-              },
-              "layer_tasks": {
-                "median": 1,
-                "min": 1,
-                "max": 1
-              },
-              "osv_tasks": {
-                "median": 0,
-                "min": 0,
-                "max": 0
-              },
-              "bytes_extracted": {
-                "median": 8339,
-                "min": 8339,
-                "max": 8339
-              }
-            }
+            "timings": null
           }
         },
         {
@@ -908,46 +604,46 @@
           "available": true,
           "samples": [
             {
-              "wall_ns": 47434101,
-              "user_ns": 48812000,
-              "sys_ns": 22848000,
-              "max_rss_kb": 113212,
+              "wall_ns": 58612466,
+              "user_ns": 64918000,
+              "sys_ns": 24344000,
+              "max_rss_kb": 112116,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 42187645,
-              "user_ns": 53508000,
-              "sys_ns": 15683000,
-              "max_rss_kb": 113068,
+              "wall_ns": 60330503,
+              "user_ns": 58230000,
+              "sys_ns": 38073000,
+              "max_rss_kb": 113148,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 52391373,
-              "user_ns": 46347000,
-              "sys_ns": 29322000,
-              "max_rss_kb": 114260,
+              "wall_ns": 63698895,
+              "user_ns": 80990000,
+              "sys_ns": 23768000,
+              "max_rss_kb": 113364,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 47674748,
-              "user_ns": 66728000,
-              "sys_ns": 16682000,
-              "max_rss_kb": 112824,
+              "wall_ns": 65252301,
+              "user_ns": 82243000,
+              "sys_ns": 21690000,
+              "max_rss_kb": 111904,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 47061506,
-              "user_ns": 59120000,
-              "sys_ns": 24633000,
-              "max_rss_kb": 113632,
+              "wall_ns": 59481389,
+              "user_ns": 73288000,
+              "sys_ns": 29711000,
+              "max_rss_kb": 113712,
               "findings": 0,
               "exit_code": 0,
               "timings": null
@@ -955,24 +651,24 @@
           ],
           "stats": {
             "wall_ms": {
-              "median": 47.434101,
-              "min": 42.187645,
-              "max": 52.391373
+              "median": 60.330503,
+              "min": 58.612466,
+              "max": 65.252301
             },
             "user_ms": {
-              "median": 53.508,
-              "min": 46.347,
-              "max": 66.728
+              "median": 73.288,
+              "min": 58.23,
+              "max": 82.243
             },
             "sys_ms": {
-              "median": 22.848,
-              "min": 15.683,
-              "max": 29.322
+              "median": 24.344,
+              "min": 21.69,
+              "max": 38.073
             },
             "max_rss_kb": {
-              "median": 113212,
-              "min": 112824,
-              "max": 114260
+              "median": 113148,
+              "min": 111904,
+              "max": 113712
             },
             "findings": {
               "median": 0,
@@ -993,154 +689,78 @@
           "available": true,
           "samples": [
             {
-              "wall_ns": 898374,
+              "wall_ns": 1494137,
               "user_ns": 0,
-              "sys_ns": 842000,
-              "max_rss_kb": 1492,
+              "sys_ns": 1406000,
+              "max_rss_kb": 1480,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 25142,
-                "layers_ns": 169361,
-                "inventory_ns": 2211,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 39
-              }
+              "timings": null
             },
             {
-              "wall_ns": 792019,
+              "wall_ns": 1448625,
               "user_ns": 0,
-              "sys_ns": 727000,
-              "max_rss_kb": 1492,
+              "sys_ns": 1355000,
+              "max_rss_kb": 1480,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 19692,
-                "layers_ns": 164799,
-                "inventory_ns": 1030,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 39
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1454832,
-              "user_ns": 0,
-              "sys_ns": 1347000,
-              "max_rss_kb": 1492,
+              "wall_ns": 1322322,
+              "user_ns": 1226000,
+              "sys_ns": 0,
+              "max_rss_kb": 1480,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 34555,
-                "layers_ns": 287772,
-                "inventory_ns": 2175,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 39
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1340005,
+              "wall_ns": 1280602,
               "user_ns": 0,
-              "sys_ns": 1284000,
-              "max_rss_kb": 1492,
+              "sys_ns": 1205000,
+              "max_rss_kb": 1480,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 38667,
-                "layers_ns": 256152,
-                "inventory_ns": 1444,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 39
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1382637,
-              "user_ns": 0,
-              "sys_ns": 1294000,
-              "max_rss_kb": 1492,
+              "wall_ns": 1250025,
+              "user_ns": 1181000,
+              "sys_ns": 0,
+              "max_rss_kb": 1480,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 33308,
-                "layers_ns": 275538,
-                "inventory_ns": 1930,
-                "match_ns": 0,
-                "layer_tasks": 1,
-                "osv_tasks": 0,
-                "bytes_extracted": 39
-              }
+              "timings": null
             }
           ],
           "stats": {
             "wall_ms": {
-              "median": 1.340005,
-              "min": 0.792019,
-              "max": 1.454832
+              "median": 1.322322,
+              "min": 1.250025,
+              "max": 1.494137
             },
             "user_ms": {
               "median": 0,
               "min": 0,
-              "max": 0
+              "max": 1.226
             },
             "sys_ms": {
-              "median": 1.284,
-              "min": 0.727,
-              "max": 1.347
+              "median": 1.205,
+              "min": 0,
+              "max": 1.406
             },
             "max_rss_kb": {
-              "median": 1492,
-              "min": 1492,
-              "max": 1492
+              "median": 1480,
+              "min": 1480,
+              "max": 1480
             },
             "findings": {
               "median": 0,
               "min": 0,
               "max": 0
             },
-            "timings": {
-              "manifest_ms": {
-                "median": 0.033308,
-                "min": 0.019692,
-                "max": 0.038667
-              },
-              "layers_ms": {
-                "median": 0.256152,
-                "min": 0.164799,
-                "max": 0.287772
-              },
-              "inventory_ms": {
-                "median": 0.00193,
-                "min": 0.00103,
-                "max": 0.002211
-              },
-              "match_ms": {
-                "median": 0,
-                "min": 0,
-                "max": 0
-              },
-              "layer_tasks": {
-                "median": 1,
-                "min": 1,
-                "max": 1
-              },
-              "osv_tasks": {
-                "median": 0,
-                "min": 0,
-                "max": 0
-              },
-              "bytes_extracted": {
-                "median": 39,
-                "min": 39,
-                "max": 39
-              }
-            }
+            "timings": null
           }
         },
         {
@@ -1148,46 +768,46 @@
           "available": true,
           "samples": [
             {
-              "wall_ns": 44343976,
-              "user_ns": 38841000,
-              "sys_ns": 36131000,
-              "max_rss_kb": 113576,
+              "wall_ns": 62189714,
+              "user_ns": 80420000,
+              "sys_ns": 27098000,
+              "max_rss_kb": 111996,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 46187190,
-              "user_ns": 46483000,
-              "sys_ns": 22185000,
-              "max_rss_kb": 112860,
+              "wall_ns": 53897388,
+              "user_ns": 57701000,
+              "sys_ns": 26485000,
+              "max_rss_kb": 114240,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 58830505,
-              "user_ns": 64918000,
-              "sys_ns": 26497000,
-              "max_rss_kb": 111920,
+              "wall_ns": 69650189,
+              "user_ns": 88953000,
+              "sys_ns": 28552000,
+              "max_rss_kb": 111412,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 50335726,
-              "user_ns": 44082000,
-              "sys_ns": 28929000,
-              "max_rss_kb": 112412,
+              "wall_ns": 56009750,
+              "user_ns": 77101000,
+              "sys_ns": 24231000,
+              "max_rss_kb": 112004,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 47451928,
-              "user_ns": 43316000,
-              "sys_ns": 28096000,
-              "max_rss_kb": 111148,
+              "wall_ns": 55120128,
+              "user_ns": 63585000,
+              "sys_ns": 31169000,
+              "max_rss_kb": 111472,
               "findings": 0,
               "exit_code": 0,
               "timings": null
@@ -1195,24 +815,24 @@
           ],
           "stats": {
             "wall_ms": {
-              "median": 47.451928,
-              "min": 44.343976,
-              "max": 58.830505
+              "median": 56.00975,
+              "min": 53.897388,
+              "max": 69.650189
             },
             "user_ms": {
-              "median": 44.082,
-              "min": 38.841,
-              "max": 64.918
+              "median": 77.101,
+              "min": 57.701,
+              "max": 88.953
             },
             "sys_ms": {
-              "median": 28.096,
-              "min": 22.185,
-              "max": 36.131
+              "median": 27.098,
+              "min": 24.231,
+              "max": 31.169
             },
             "max_rss_kb": {
-              "median": 112412,
-              "min": 111148,
-              "max": 113576
+              "median": 111996,
+              "min": 111412,
+              "max": 114240
             },
             "findings": {
               "median": 0,
@@ -1233,154 +853,78 @@
           "available": true,
           "samples": [
             {
-              "wall_ns": 1998489,
+              "wall_ns": 2093395,
               "user_ns": 0,
-              "sys_ns": 2146000,
-              "max_rss_kb": 2020,
+              "sys_ns": 2213000,
+              "max_rss_kb": 2220,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 53563,
-                "layers_ns": 650575,
-                "inventory_ns": 4629,
-                "match_ns": 0,
-                "layer_tasks": 3,
-                "osv_tasks": 0,
-                "bytes_extracted": 172
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1760819,
-              "user_ns": 931000,
-              "sys_ns": 931000,
-              "max_rss_kb": 2020,
-              "findings": 0,
-              "exit_code": 0,
-              "timings": {
-                "manifest_ns": 40472,
-                "layers_ns": 596204,
-                "inventory_ns": 3581,
-                "match_ns": 0,
-                "layer_tasks": 3,
-                "osv_tasks": 0,
-                "bytes_extracted": 172
-              }
-            },
-            {
-              "wall_ns": 1642204,
+              "wall_ns": 1926941,
               "user_ns": 0,
-              "sys_ns": 1739000,
-              "max_rss_kb": 2020,
+              "sys_ns": 1971000,
+              "max_rss_kb": 2220,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 39500,
-                "layers_ns": 579996,
-                "inventory_ns": 2927,
-                "match_ns": 0,
-                "layer_tasks": 3,
-                "osv_tasks": 0,
-                "bytes_extracted": 172
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1500868,
+              "wall_ns": 1933604,
               "user_ns": 0,
-              "sys_ns": 1616000,
-              "max_rss_kb": 2020,
+              "sys_ns": 2087000,
+              "max_rss_kb": 2220,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 38684,
-                "layers_ns": 482387,
-                "inventory_ns": 1895,
-                "match_ns": 0,
-                "layer_tasks": 3,
-                "osv_tasks": 0,
-                "bytes_extracted": 172
-              }
+              "timings": null
             },
             {
-              "wall_ns": 1649708,
-              "user_ns": 462000,
-              "sys_ns": 1388000,
-              "max_rss_kb": 2020,
+              "wall_ns": 1589472,
+              "user_ns": 843000,
+              "sys_ns": 843000,
+              "max_rss_kb": 2200,
               "findings": 0,
               "exit_code": 0,
-              "timings": {
-                "manifest_ns": 36798,
-                "layers_ns": 617150,
-                "inventory_ns": 2102,
-                "match_ns": 0,
-                "layer_tasks": 3,
-                "osv_tasks": 0,
-                "bytes_extracted": 172
-              }
+              "timings": null
+            },
+            {
+              "wall_ns": 1594389,
+              "user_ns": 0,
+              "sys_ns": 1787000,
+              "max_rss_kb": 2028,
+              "findings": 0,
+              "exit_code": 0,
+              "timings": null
             }
           ],
           "stats": {
             "wall_ms": {
-              "median": 1.649708,
-              "min": 1.500868,
-              "max": 1.998489
+              "median": 1.926941,
+              "min": 1.589472,
+              "max": 2.093395
             },
             "user_ms": {
               "median": 0,
               "min": 0,
-              "max": 0.931
+              "max": 0.843
             },
             "sys_ms": {
-              "median": 1.616,
-              "min": 0.931,
-              "max": 2.146
+              "median": 1.971,
+              "min": 0.843,
+              "max": 2.213
             },
             "max_rss_kb": {
-              "median": 2020,
-              "min": 2020,
-              "max": 2020
+              "median": 2220,
+              "min": 2028,
+              "max": 2220
             },
             "findings": {
               "median": 0,
               "min": 0,
               "max": 0
             },
-            "timings": {
-              "manifest_ms": {
-                "median": 0.0395,
-                "min": 0.036798,
-                "max": 0.053563
-              },
-              "layers_ms": {
-                "median": 0.596204,
-                "min": 0.482387,
-                "max": 0.650575
-              },
-              "inventory_ms": {
-                "median": 0.002927,
-                "min": 0.001895,
-                "max": 0.004629
-              },
-              "match_ms": {
-                "median": 0,
-                "min": 0,
-                "max": 0
-              },
-              "layer_tasks": {
-                "median": 3,
-                "min": 3,
-                "max": 3
-              },
-              "osv_tasks": {
-                "median": 0,
-                "min": 0,
-                "max": 0
-              },
-              "bytes_extracted": {
-                "median": 172,
-                "min": 172,
-                "max": 172
-              }
-            }
+            "timings": null
           }
         },
         {
@@ -1388,46 +932,46 @@
           "available": true,
           "samples": [
             {
-              "wall_ns": 49661735,
-              "user_ns": 65043000,
-              "sys_ns": 20326000,
-              "max_rss_kb": 111408,
+              "wall_ns": 56218945,
+              "user_ns": 57330000,
+              "sys_ns": 41353000,
+              "max_rss_kb": 113832,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 44001384,
-              "user_ns": 45849000,
-              "sys_ns": 17892000,
-              "max_rss_kb": 112912,
+              "wall_ns": 68483563,
+              "user_ns": 63120000,
+              "sys_ns": 40509000,
+              "max_rss_kb": 113288,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 40436608,
-              "user_ns": 46231000,
-              "sys_ns": 15410000,
-              "max_rss_kb": 112876,
+              "wall_ns": 51832352,
+              "user_ns": 59767000,
+              "sys_ns": 20828000,
+              "max_rss_kb": 111460,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 39900840,
-              "user_ns": 51682000,
-              "sys_ns": 13399000,
-              "max_rss_kb": 110232,
+              "wall_ns": 64322743,
+              "user_ns": 83895000,
+              "sys_ns": 25662000,
+              "max_rss_kb": 111772,
               "findings": 0,
               "exit_code": 0,
               "timings": null
             },
             {
-              "wall_ns": 45465518,
-              "user_ns": 55971000,
-              "sys_ns": 18317000,
-              "max_rss_kb": 114748,
+              "wall_ns": 62387401,
+              "user_ns": 63804000,
+              "sys_ns": 29167000,
+              "max_rss_kb": 112568,
               "findings": 0,
               "exit_code": 0,
               "timings": null
@@ -1435,24 +979,24 @@
           ],
           "stats": {
             "wall_ms": {
-              "median": 44.001384,
-              "min": 39.90084,
-              "max": 49.661735
+              "median": 62.387401,
+              "min": 51.832352,
+              "max": 68.483563
             },
             "user_ms": {
-              "median": 51.682,
-              "min": 45.849,
-              "max": 65.043
+              "median": 63.12,
+              "min": 57.33,
+              "max": 83.895
             },
             "sys_ms": {
-              "median": 17.892,
-              "min": 13.399,
-              "max": 20.326
+              "median": 29.167,
+              "min": 20.828,
+              "max": 41.353
             },
             "max_rss_kb": {
-              "median": 112876,
-              "min": 110232,
-              "max": 114748
+              "median": 112568,
+              "min": 111460,
+              "max": 113832
             },
             "findings": {
               "median": 0,
