@@ -2,6 +2,25 @@
 
 **Branch**: `main` | **Date**: 2026-09-24 | **Spec**: [spec.md](./spec.md)
 
+## Decision (2026-09-24): reuse zocker as the acquisition engine
+
+`/home/david/dev/zocker` (github.com/dbrrt/zocker, private) already implements
+the hard parts of this wave in stdlib-only Zig 0.16: Docker Hub token auth,
+a warmed keep-alive connection pool with a DNS/connect policy shim, manifest
+and token caches, one-pass `HTTP → sha256 → inflate → tar` streaming with
+digest-verified rollback, and a parallel per-layer worker model. It is being
+generalized (pluggable tar `Sink`, any registry via `WWW-Authenticate`
+discovery, zstd, platform selection, a `persist_blobs=false` mode that never
+touches disk, and `pull_stream.pullStream` as a library entry point) so z2 can
+import it as the `zocker` module. z2 then contributes only its
+`MetadataSink` (package databases, os-release, whiteouts) and the tarball /
+OCI-layout sources. Dependency form: `.path = "../zocker"` in
+`build.zig.zon` for development; CI must check out zocker beside z2 with a
+read token (open question for the owner). Constitution V justification: the
+dependency is the same author's stdlib-only Zig code, already benchmarked and
+guarded by its own `bench-check`, and replaces ~1.5k lines z2 would otherwise
+duplicate.
+
 ## Summary
 
 Introduce an `ImageSource` abstraction with three implementations (registry,

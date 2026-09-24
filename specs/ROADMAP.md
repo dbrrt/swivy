@@ -12,7 +12,7 @@ from `.specify/feature.json`).
 |------|---------|------|------------|
 | 1 | `001-os-detection-layer-semantics` | Correct inventories: OS release detection, whiteouts, rpm databases, OSV pagination | — |
 | 2 | `002-benchmark-harness` | Reproducible benchmark vs Trivy, perf budgets in CI, profiling hooks | 001 (reference fixtures) |
-| 3 | `003-streaming-registry-acquisition` | Pull straight from registries, stream-extract layers, bounded memory, layer cache | 002 (to prove the win) |
+| 3 | `003-streaming-registry-acquisition` | Pull straight from registries via the generalized zocker engine, stream tar entries into an in-memory metadata sink, bounded memory, layer cache | 002 (to prove the win), zocker generalization |
 | 4 | `004-local-vuln-db` | Fully parallel local threat database: sharded download, index build and matching with no shared lock | 001, 002 |
 | 5 | `005-language-ecosystems` | npm, Python, Go binaries, Java, Ruby, Rust analyzers run in parallel with OS analyzers | 001, 003 |
 | 6 | `006-reporting-policy` | Severity/fix enrichment, `--severity`, ignore files, SARIF, CycloneDX, exit-code contract | 004 |
