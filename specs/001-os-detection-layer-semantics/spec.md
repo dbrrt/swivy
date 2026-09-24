@@ -17,6 +17,13 @@ are ignored when merging layers, rpm databases are skipped, and only the first
 page of OSV results is read. This wave closes those gaps so that later waves can
 benchmark like with like.
 
+## Clarifications
+
+### Session 2026-09-24
+
+- Q: How much effort should the legacy BerkeleyDB rpm database format get in wave 1? → A: Implement a minimal, rpm-specific BerkeleyDB hash-format reader (not a general BDB library), so RHEL/CentOS 7-era images still get full parity.
+- Q: What retry policy should OSV.dev queries use for transient failures (429/5xx) and pagination? → A: Up to 3 attempts per request, exponential backoff starting at 200ms and doubling each attempt, with random jitter.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Release-precise OS matching (Priority: P1)
@@ -137,14 +144,20 @@ produces findings from both pages.
 - **FR-003**: Layer merging MUST honour file whiteouts (`.wh.<name>`) and
   opaque whiteouts (`.wh..wh..opq`) in manifest order.
 - **FR-004**: The scanner MUST parse rpm databases in SQLite, BerkeleyDB hash
-  and ndb formats using only the standard library.
+  and ndb formats using only the standard library. BerkeleyDB support is a
+  minimal, rpm-specific hash-format reader (page layout, hash buckets,
+  overflow pages as rpm actually writes them), not a general-purpose BDB
+  library.
 - **FR-005**: rpm packages MUST carry epoch, version, release and arch; the
   OSV version string MUST be `[epoch:]version-release`.
 - **FR-006**: Distroless `status.d` databases MUST be parsed as dpkg packages.
 - **FR-007**: OSV pagination MUST be followed to completion; pagination
   requests for different queries run concurrently.
-- **FR-008**: Transient OSV failures MUST be retried with bounded backoff;
-  permanent failures abort the scan with a non-zero exit code.
+- **FR-008**: Transient OSV failures (HTTP 429 and 5xx) MUST be retried up to
+  3 attempts per request, with exponential backoff starting at 200ms and
+  doubling each attempt, plus random jitter; permanent failures (after
+  retries exhausted, or non-retryable 4xx) abort the scan with a non-zero
+  exit code.
 - **FR-009**: The `json` report MUST include an `os` object with `family` and
   `version`.
 - **FR-010**: Fixture tarballs for each supported family MUST be committed
