@@ -36,15 +36,22 @@ fn writeTable(w: *Io.Writer, result: scanner.ScanResult) !void {
 }
 
 fn writeJson(w: *Io.Writer, result: scanner.ScanResult) !void {
+    const OsInfo = struct { family: []const u8, version: []const u8 };
     const Doc = struct {
         layers_scanned: usize,
         package_count: usize,
         findings: []const types.Finding,
+        os: ?OsInfo,
     };
+    const os_info: ?OsInfo = if (result.os_release) |rel|
+        .{ .family = rel.family, .version = rel.version_id }
+    else
+        null;
     try std.json.Stringify.value(Doc{
         .layers_scanned = result.layers_scanned,
         .package_count = result.packages.len,
         .findings = result.findings,
+        .os = os_info,
     }, .{ .whitespace = .indent_2 }, w);
     try w.writeByte('\n');
 }

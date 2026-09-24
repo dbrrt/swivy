@@ -25,6 +25,11 @@ pub const Package = struct {
     name: []const u8,
     version: []const u8,
     ecosystem: Ecosystem,
+    /// rpm epoch, when present. Folded into `version` as `epoch:version-release`
+    /// for OSV queries; kept separately so callers can inspect it directly.
+    epoch: ?u32 = null,
+    /// rpm architecture (e.g. "x86_64"). Empty when not applicable/unknown.
+    arch: []const u8 = "",
 };
 
 /// A vulnerability reference returned by OSV.dev.
