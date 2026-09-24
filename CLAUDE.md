@@ -17,6 +17,7 @@ Work is organised in waves, one Spec Kit feature per wave. See
 For a wave: `export SPECIFY_FEATURE=<spec dir>` (e.g. `001-os-detection-layer-semantics`),
 then `/speckit-clarify` → `/speckit-plan` → `/speckit-tasks` → `/speckit-implement`.
 Update the status table in `specs/ROADMAP.md` as each step lands.
+All work is committed directly on `main`; do not create feature branches.
 
 ## Conventions
 

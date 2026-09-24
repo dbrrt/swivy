@@ -70,7 +70,8 @@ caller exists.
   and moves through `/speckit-specify` → `/speckit-clarify` → `/speckit-plan` →
   `/speckit-tasks` → `/speckit-implement`. `specs/ROADMAP.md` fixes wave order and
   dependencies.
-- One branch per feature, named after the spec directory. PRs into `main`.
+- All work lands directly on `main`; no feature branches. The spec directory
+  (`.specify/feature.json`) selects the active wave, not the git branch.
 - CI gates on every PR: `just fmt-check`, `just test`, and (once wave 002 lands)
   the benchmark regression check.
 - A plan's Constitution Check MUST call out any principle it bends, with the
@@ -83,4 +84,4 @@ this file in a PR that states the rationale and bumps the version: MAJOR for a
 removed or redefined principle, MINOR for a new principle or section, PATCH for
 wording. Every plan and code review verifies compliance with Principles I–VI.
 
-**Version**: 1.0.0 | **Ratified**: 2026-09-24 | **Last Amended**: 2026-09-24
+**Version**: 1.0.1 | **Ratified**: 2026-09-24 | **Last Amended**: 2026-09-24
