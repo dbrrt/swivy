@@ -93,3 +93,129 @@ that.
 Recorded-shape `querybatch` response JSON used to test pagination and retry
 in `src/osv.zig`, without any live network call. See `src/osv.zig`'s test
 block for how they're used.
+
+## OSV advisory corpus (`osv-corpus/`, spec 004 wave 4)
+
+Hand-written, trimmed-but-realistic OSV JSON advisory files, one directory
+per base ecosystem, read by `src/db/update.zig`'s tests (and reusable by
+`src/db/partition.zig`'s own unit tests, which build their zips from
+inline JSON literals instead — these files are for the pipeline-level
+tests that exercise `zipcd.buildZip` + a loopback server end to end).
+`vectors/` (pre-existing, spec 004 wave 4 Phase 2) holds the vendored
+per-scheme version-comparator reference vectors, unrelated to this corpus.
+
+- `Debian/DSA-1234-1.json` — a simple fixed-range advisory (`openssl`,
+  `introduced: "0"` / `fixed`).
+- `Debian/DSA-9999-1.json` — a withdrawn advisory; must never appear in a
+  shard or be counted as a live advisory.
+- `Debian/GHSA-multi-eco.json` / `Alpine/GHSA-multi-eco.json` — the exact
+  same advisory (byte-identical, as real OSV.dev's per-ecosystem `all.zip`
+  files both carry the same JSON verbatim), affecting `curl` in both
+  `Debian:12` and `Alpine:v3.20` — the "an advisory affecting multiple
+  ecosystems lands in each relevant shard" edge case.
+- `Alpine/GHSA-alpine-multi.json` — `musl` with two `introduced`/`fixed`
+  pairs in one range's `events[]`.
+- `Alpine/GHSA-alpine-last.json` — `busybox` using `last_affected` instead
+  of `fixed` (inclusive upper bound).
+- `PyPI/PYSEC-2024-1.json` — `Django` via `versions[]` enumeration only, no
+  `ranges[]` at all.
+- `npm/GHSA-npm-git.json` — `lodash` with one `GIT`-typed range (dropped
+  and counted, `dropped_git_ranges`) alongside one kept `SEMVER` range.
+
+## Language ecosystem fixtures (`lang/`, spec 005)
+
+### Go build-info (`lang/go/`)
+
+- `lang/go/elf-buildinfo.bin` — a hand-built, minimal 64-bit LE ELF *object*
+  (just an ELF header and a 3-entry section header table: null, symbolic
+  `.go.buildinfo`, `.shstrtab` — no program headers, so it isn't actually
+  loadable/runnable) whose `.go.buildinfo` section holds the **real,
+  unmodified 784-byte build-info blob** extracted with
+  `objcopy -O binary --only-section=.go.buildinfo` from an actual
+  `go build` of a tiny module (`module example.com/hello`, `go 1.21`)
+  depending on `golang.org/x/crypto@v0.28.0` — genuine `go1.25.1` linker
+  output, verified byte-for-byte identical to the section `readelf`/
+  `objcopy` report on the real ~1.7 MB binary. Only the surrounding ELF
+  container is synthetic; the blob `src/lang/go.zig`'s parser actually reads
+  is exactly what the real Go linker wrote (magic, header, varint-prefixed
+  version/modinfo strings, the 16-byte sentinel framing around modinfo, and
+  every `mod`/`dep`/`build` line the real `go build` produced). Rebuild
+  steps: `GOFLAGS=-mod=mod GOPROXY=off GOSUMDB=off go build -o hello .` on
+  a `go.mod`/`main.go` importing `golang.org/x/crypto/bcrypt` (fully
+  offline once that module is already in the local module cache), then
+  `objcopy -O binary --only-section=.go.buildinfo hello buildinfo.bin`, then
+  wrap `buildinfo.bin` in a fresh minimal ELF/Mach-O container.
+- `lang/go/macho-buildinfo.bin` — the *identical* real build-info bytes
+  above, repackaged into a hand-built, minimal 64-bit LE Mach-O object (one
+  `LC_SEGMENT_64` `__DATA` command with one `__go_buildinfo` section) —
+  same "genuine payload, synthetic container" split, exercising
+  `src/lang/go.zig`'s Mach-O load-command walk against the same real
+  compiler output as the ELF fixture.
+
+Both fixtures are intentionally tiny (~1 KB each) rather than committing
+the real ~1.7 MB binary they were extracted from — `zig build test`'s
+Constitution IV budget is about offline correctness, not about exercising
+every byte of a real executable, and the *only* bytes the parser under test
+actually reads are the `.go.buildinfo`/`__go_buildinfo` section's, which
+these fixtures reproduce exactly.
+
+### Maven jars (`lang/maven/`)
+
+Real zip files (Python's stdlib `zipfile`, so genuinely valid zip central
+directories — not hand-built byte layouts) with synthetic `pom.properties`/
+class-file content, sized for `src/lang/maven.zig`'s tests:
+
+- `lang/maven/simple.jar` — one `META-INF/maven/com.example/simple-lib/
+  pom.properties` (groupId/artifactId/version), DEFLATE-compressed (the
+  typical jar compression, exercising the parser's `flate` decompression
+  path).
+- `lang/maven/nested.jar` — its own `pom.properties`
+  (`com.example:outer-app`) plus a nested jar at `lib/inner.jar` (STORE,
+  i.e. uncompressed — exercising the parser's other compression-method
+  path), itself containing `com.example:inner-lib`'s `pom.properties` — two
+  levels of nesting.
+- `lang/maven/deep.jar` — four levels of nesting
+  (`level1` → `lib/nested.jar`/`level2` → `level3` → `level4`), each with
+  its own `pom.properties`, to exercise the depth-3 cutoff (this wave's
+  clarification): `level1`/`level2`/`level3` must be found, `level4` must
+  not be (it would require recursing to depth 4).
+- `lang/maven/fat.jar` — class-file entries only, no `pom.properties`
+  anywhere — the fat/shaded-jar fallback case (one unresolved-artifact
+  package named after the jar's own file, version `"unknown"`).
+
+### Reference application images (`lang-images/`, spec 005 T015)
+
+`lang-images/{node,python,go,java}/image.tar`: docker-save-shaped tarballs
+(same shape/convention as `alpine/image.tar` etc. above), each two layers —
+layer0 is the *exact same bytes* as `alpine/image.tar`'s own single layer
+(`etc/os-release` + `lib/apk/db/installed`, reused verbatim, not
+regenerated), so every fixture is a realistic "a language runtime on top of
+a real OS" image, not just a bag of language files; layer1 reuses this
+wave's own `lang/*` fixtures as-is at realistic in-image paths:
+
+- `lang-images/node/image.tar` — `app/package-lock.json` (`lang/npm/
+  lockfile-v2`) + `app/node_modules/lodash/package.json` (`lang/npm/
+  node-modules-only`'s lodash entry) — exercises `lang/npm.zig`'s
+  `Resolver` end to end (lockfile and node_modules agree on lodash here;
+  the disagreement case itself is `lang/npm/disagreement/`, already
+  covered directly by `npm.zig`'s own tests).
+- `lang-images/python/image.tar` — `app/requirements.txt` (`lang/pypi/
+  requirements`) + `usr/lib/python3.11/site-packages/Django-4.2.11.dist-
+  info/METADATA` (`lang/pypi/dist-info`).
+- `lang-images/go/image.tar` — `usr/bin/hello` (`lang/go/
+  elf-buildinfo.bin`'s bytes, marked executable) — the same real embedded
+  Go build-info blob `lang/go.zig`'s own tests read, now inside a full
+  image tarball to exercise `MetadataSink`'s executable-bit + ELF-magic
+  binary-candidate detection end to end, not just `parseGoBinary` directly.
+- `lang-images/java/image.tar` — `usr/lib/app/simple.jar` (a resolved Maven
+  coordinate) + `usr/lib/app/service-fat.jar` (`lang/maven/fat.jar`, the
+  unresolved-artifact fallback case) side by side in the same layer.
+
+Built by a throwaway Python `tarfile` script (not committed — same
+"hand-built, not checked in" convention `alpine/image.tar` etc. themselves
+were built with); rebuild by re-running the same construction against
+`alpine/image.tar`'s layer0 and the `lang/*` fixture files listed above.
+`src/scanner.zig`'s "scanImageTar reads the reference language-ecosystem
+image fixtures" test scans all four end to end; `just bench` uses them
+against `alpine/image.tar` to measure SC-002 (see that command's own
+output for the wall-time comparison).

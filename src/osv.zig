@@ -60,9 +60,13 @@ const BatchResponse = struct { results: []const QueryResult };
 /// carries a `next_page_token` is re-queried (concurrently with every other
 /// still-paginating query) until no token remains.
 ///
-/// When `os_release` is non-null, every query's ecosystem string is
+/// When `os_release` is non-null, an OS-family package's (`alpine`/`debian`/
+/// `rpm` — `types.Ecosystem.isOsFamily`) query ecosystem string is
 /// `os_release.?.osvEcosystem(arena)` (release-precise, e.g. `Alpine:v3.20`)
-/// instead of `pkg.ecosystem.osvName()` (the generic family name).
+/// instead of `pkg.ecosystem.osvName()` (the generic family name). Every
+/// other package (a language ecosystem — spec 005) always uses
+/// `pkg.ecosystem.osvName()` regardless of `os_release`, since OSV.dev names
+/// those precisely already and has no notion of an OS release for them.
 ///
 /// All results are allocated from `arena`. Threadsafe as long as each caller
 /// passes its own arena.
@@ -77,10 +81,7 @@ pub fn queryBatch(
 
     const queries = try arena.alloc(Query, packages.len);
     for (packages, queries) |pkg, *q| {
-        const ecosystem = if (os_release) |rel|
-            try rel.osvEcosystem(arena)
-        else
-            pkg.ecosystem.osvName();
+        const ecosystem = try queryEcosystem(arena, pkg, os_release);
         q.* = .{
             .package = .{ .name = pkg.name, .ecosystem = ecosystem },
             .version = pkg.version,
@@ -126,6 +127,19 @@ pub fn queryBatch(
         try findings.append(arena, .{ .package = pkg, .vulns = out });
     }
     return findings.toOwnedSlice(arena);
+}
+
+/// Picks one package's OSV.dev ecosystem query string (spec 005 T014, see
+/// `queryBatch`'s doc comment): an OS-family package uses the release-
+/// qualified `os_release` ecosystem when one was detected; every other
+/// package (every language ecosystem) always uses its own
+/// `Ecosystem.osvName()`, regardless of whether an OS release was also
+/// detected in the same image.
+fn queryEcosystem(arena: std.mem.Allocator, pkg: types.Package, os_release: ?osrelease.OsRelease) ![]const u8 {
+    if (os_release) |rel| {
+        if (pkg.ecosystem.isOsFamily()) return rel.osvEcosystem(arena);
+    }
+    return pkg.ecosystem.osvName();
 }
 
 const Pending = struct {
@@ -400,6 +414,38 @@ const TestServer = struct {
         if (self.slot.err) |err| return err;
     }
 };
+
+test "queryEcosystem uses the release-qualified OS ecosystem only for OS-family packages" {
+    const arena = testing.allocator;
+    const rel: osrelease.OsRelease = .{ .family = "alpine", .version_id = "3.20", .pretty_name = "", .id_like = "" };
+
+    // OS-family package + a detected release: release-qualified.
+    {
+        const eco = try queryEcosystem(arena, .{ .name = "musl", .version = "1.2.5-r0", .ecosystem = .alpine }, rel);
+        defer arena.free(eco);
+        try testing.expectEqualStrings("Alpine:v3.20", eco);
+    }
+
+    // Language-ecosystem package on the very same (OS-release-bearing)
+    // image must NOT be sent under the OS's ecosystem string — this is the
+    // bug spec 005 T014 fixes: before, any package on an image with a
+    // detected OS release was queried as if it were an OS package.
+    {
+        const eco = try queryEcosystem(arena, .{ .name = "lodash", .version = "4.17.21", .ecosystem = .npm }, rel);
+        try testing.expectEqualStrings("npm", eco);
+    }
+    {
+        const eco = try queryEcosystem(arena, .{ .name = "django", .version = "4.2.11", .ecosystem = .pypi }, rel);
+        try testing.expectEqualStrings("PyPI", eco);
+    }
+
+    // No release detected at all: every package falls back to its own
+    // generic ecosystem name, OS or not.
+    {
+        const eco = try queryEcosystem(arena, .{ .name = "musl", .version = "1.2.5-r0", .ecosystem = .alpine }, null);
+        try testing.expectEqualStrings("Alpine", eco);
+    }
+}
 
 test "queryBatch follows pagination to completion" {
     var arena_instance: std.heap.ArenaAllocator = .init(testing.allocator);

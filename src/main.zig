@@ -27,6 +27,16 @@
 //!                         (default: zocker's own default, see
 //!                         `zocker.registry.max_layer_workers`); ignored
 //!                         outside a registry pull
+//!   --scanners os|<list>  which analyzers run (default: everything).
+//!                         "os" disables every language-ecosystem analyzer
+//!                         (npm/pypi/go/maven/rubygems/cargo); a
+//!                         comma-separated list (e.g. "npm,pypi") enables
+//!                         only those language analyzers — OS package
+//!                         detection always runs regardless (spec 005)
+//!   --skip-dirs <list>    comma-separated directory prefixes
+//!                         language-ecosystem analyzers never look under
+//!   --skip-files <list>   comma-separated file paths/names
+//!                         language-ecosystem analyzers never look at
 //!
 //! Environment:
 //!   Z2_REGISTRY_TOKEN     bearer token for a registry pull, used as-is (no
@@ -44,7 +54,8 @@ const usage =
     \\usage: z2 scan (<image-ref> | --tar <path> | --oci-layout <dir>) [--from docker]
     \\                [--platform os/arch] [--username <user> --password <pass>]
     \\                [--format table|json] [--chunk <n>] [--offline] [--timings]
-    \\                [--no-cache] [--parallel <n>]
+    \\                [--no-cache] [--parallel <n>] [--scanners os|<list>]
+    \\                [--skip-dirs <list>] [--skip-files <list>]
     \\
 ;
 
@@ -104,6 +115,14 @@ pub fn main(init: std.process.Init) !void {
             no_cache = true;
         } else if (std.mem.eql(u8, arg, "--parallel")) {
             parallel = try std.fmt.parseInt(usize, try nextArg(args, &i), 10);
+        } else if (std.mem.eql(u8, arg, "--scanners")) {
+            const value = try nextArg(args, &i);
+            options.scanners = parseScanners(value) catch
+                return fail("unknown --scanners value: {s}\n", .{value});
+        } else if (std.mem.eql(u8, arg, "--skip-dirs")) {
+            options.skip_dirs = try splitList(arena, try nextArg(args, &i));
+        } else if (std.mem.eql(u8, arg, "--skip-files")) {
+            options.skip_files = try splitList(arena, try nextArg(args, &i));
         } else if (std.mem.startsWith(u8, arg, "--")) {
             return fail("unknown option: {s}\n{s}", .{ arg, usage });
         } else {
@@ -265,7 +284,7 @@ fn scanRegistry(
     // it unset keeps that field's own default (`registry.max_layer_workers`).
     if (parallel) |p| pull_opts.max_workers = p;
 
-    var summary = try pullWithRetry(gpa, io, &client, ref, pull_opts, slots, options.cache_dir);
+    var summary = try pullWithRetry(gpa, io, &client, ref, pull_opts, slots, options);
     defer summary.deinit();
     if (timings) |*t| {
         t.layers_ns = lap(io, &last);
@@ -296,7 +315,15 @@ fn scanRegistry(
     if (options.cache_dir) |dir| {
         for (slots, summary.layers) |*slot, lr| {
             if (slot.from_cache or lr.status != .ok) continue;
-            z2.layercache.write(io, dir, lr.descriptor.digest, &slot.md, slot.arena.allocator()) catch |err| {
+            const scratch = slot.arena.allocator();
+            // spec 005: see `layercache.cacheKey`'s doc comment — must match
+            // the key `RegistrySinkCtx.make`'s lookup used for this same
+            // layer/options combination.
+            const cache_key = z2.layercache.cacheKey(scratch, lr.descriptor.digest, options.scanners, options.skip_dirs, options.skip_files) catch |err| {
+                std.log.warn("failed to write layer cache entry for layer {d} ({s}): {t}", .{ lr.index, lr.descriptor.digest, err });
+                continue;
+            };
+            z2.layercache.write(io, dir, cache_key, &slot.md, scratch) catch |err| {
                 std.log.warn("failed to write layer cache entry for layer {d} ({s}): {t}", .{ lr.index, lr.descriptor.digest, err });
             };
         }
@@ -326,7 +353,7 @@ fn pullWithRetry(
     ref: zocker.registry.Reference,
     opts: zocker.pull_stream.Options,
     slots: []z2.scanner.LayerSlot,
-    cache_dir: ?[]const u8,
+    scan_options: z2.scanner.Options,
 ) !zocker.pull_stream.PullSummary {
     var attempt: usize = 0;
     while (true) : (attempt += 1) {
@@ -336,7 +363,14 @@ fn pullWithRetry(
                 slot.* = .{ .arena = .init(gpa) };
             }
         }
-        var sink_ctx: RegistrySinkCtx = .{ .slots = slots, .io = io, .cache_dir = cache_dir };
+        var sink_ctx: RegistrySinkCtx = .{
+            .slots = slots,
+            .io = io,
+            .cache_dir = scan_options.cache_dir,
+            .scanners = scan_options.scanners,
+            .skip_dirs = scan_options.skip_dirs,
+            .skip_files = scan_options.skip_files,
+        };
         var summary = try zocker.pull_stream.pullStream(gpa, io, client, ref, opts, sink_ctx.factory());
         if (summary.failures() == 0 or attempt >= max_layer_pull_retries) return summary;
         std.log.warn("{d} layer(s) failed to pull; retrying (attempt {d}/{d})", .{ summary.failures(), attempt + 1, max_layer_pull_retries });
@@ -353,6 +387,11 @@ const RegistrySinkCtx = struct {
     /// spec 003 US3 (T014). `null` disables lookup entirely (`--no-cache`,
     /// or resolution failed — see `main`).
     cache_dir: ?[]const u8,
+    /// spec 005 T003 (`--scanners`/`--skip-dirs`/`--skip-files`), copied
+    /// onto every `MetadataSink` this factory constructs below.
+    scanners: z2.metadatasink.Scanners,
+    skip_dirs: []const []const u8,
+    skip_files: []const []const u8,
 
     fn make(ctx: *anyopaque, layer_index: usize, descriptor: *const zocker.pull_stream.Descriptor) anyerror!zocker.tarwalk.Sink {
         const self: *RegistrySinkCtx = @ptrCast(@alignCast(ctx));
@@ -383,7 +422,11 @@ const RegistrySinkCtx = struct {
         // kind of API-shape limit `pullWithRetry` documents on the retry
         // path.
         if (self.cache_dir) |dir| {
-            if (try z2.layercache.load(layer_gpa, self.io, dir, descriptor.digest, layer_index)) |cached| {
+            // spec 005: see `layercache.cacheKey`'s doc comment for why the
+            // digest alone is not a safe cache key once --scanners/
+            // --skip-dirs/--skip-files can vary between scans.
+            const cache_key = try z2.layercache.cacheKey(layer_gpa, descriptor.digest, self.scanners, self.skip_dirs, self.skip_files);
+            if (try z2.layercache.load(layer_gpa, self.io, dir, cache_key, layer_index)) |cached| {
                 slot.md = cached;
                 slot.from_cache = true;
                 return noopSink();
@@ -395,6 +438,18 @@ const RegistrySinkCtx = struct {
         // rather than kept on this function's stack.
         const sink_ptr = try layer_gpa.create(z2.metadatasink.MetadataSink);
         sink_ptr.* = z2.metadatasink.MetadataSink.init(layer_gpa, layer_index, &slot.md);
+        sink_ptr.scanners = self.scanners;
+        sink_ptr.skip_dirs = self.skip_dirs;
+        sink_ptr.skip_files = self.skip_files;
+        // Spec 005 T013: same language-ecosystem dispatch `scanner.zig`'s
+        // tarball/OCI-layout paths wire in. Unlike those (a synchronous
+        // `walk` call on the local stack), this layer's walk runs later,
+        // driven by `zocker.pull_stream` after `make` returns — the
+        // dispatch context must outlive this function, hence arena-
+        // allocated exactly like `sink_ptr` itself, for the same reason.
+        const lang_ctx = try layer_gpa.create(z2.lang_dispatch.Ctx);
+        lang_ctx.* = .{};
+        sink_ptr.lang_dispatch = lang_ctx.dispatch();
         return sink_ptr.sink();
     }
 
@@ -431,6 +486,39 @@ fn parsePlatform(s: []const u8) ?zocker.registry.Platform {
     const variant = it.next();
     if (it.next() != null) return null; // too many components
     return .{ .os = os, .arch = arch, .variant = variant };
+}
+
+/// Parses `--scanners`' comma-separated value ("os", "npm,pypi", ...) into a
+/// `z2.metadatasink.Scanners` set (spec 005 T003). An empty value or an
+/// unrecognised token is `error.UnknownScanner`. `--scanners os` naming only
+/// `os` yields a set with no language scanner in it, which is exactly what
+/// `metadatasink.Scanner`'s doc comment says disables language-ecosystem
+/// classification entirely while leaving OS package detection untouched.
+fn parseScanners(value: []const u8) !z2.metadatasink.Scanners {
+    var set: z2.metadatasink.Scanners = .initEmpty();
+    var it = std.mem.splitScalar(u8, value, ',');
+    var any = false;
+    while (it.next()) |tok| {
+        if (tok.len == 0) continue;
+        const scanner = std.meta.stringToEnum(z2.metadatasink.Scanner, tok) orelse return error.UnknownScanner;
+        set.insert(scanner);
+        any = true;
+    }
+    if (!any) return error.UnknownScanner;
+    return set;
+}
+
+/// Splits a comma-separated `--skip-dirs`/`--skip-files` value into an
+/// arena-owned slice of non-empty entries, in argument order, for
+/// `z2.scanner.Options.skip_dirs`/`.skip_files`.
+fn splitList(arena: std.mem.Allocator, value: []const u8) ![]const []const u8 {
+    var list: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, value, ',');
+    while (it.next()) |tok| {
+        if (tok.len == 0) continue;
+        try list.append(arena, tok);
+    }
+    return list.toOwnedSlice(arena);
 }
 
 /// Returns the nanoseconds elapsed on the `awake` monotonic clock since
@@ -800,4 +888,45 @@ test "parsePlatform" {
     try std.testing.expect(parsePlatform("linux") == null);
     try std.testing.expect(parsePlatform("linux/") == null);
     try std.testing.expect(parsePlatform("a/b/c/d") == null);
+}
+
+test "parseScanners" {
+    // Default-equivalent: every scanner named explicitly.
+    const all = try parseScanners("os,npm,pypi,go,maven,rubygems,cargo");
+    try std.testing.expect(all.eql(z2.metadatasink.Scanners.initFull()));
+
+    // "os" alone disables every language scanner but keeps parsing valid.
+    const os_only = try parseScanners("os");
+    try std.testing.expect(os_only.contains(.os));
+    try std.testing.expect(!os_only.contains(.npm));
+    try std.testing.expect(!os_only.contains(.pypi));
+
+    // A comma-list names exactly the scanners given.
+    const subset = try parseScanners("npm,pypi");
+    try std.testing.expect(subset.contains(.npm));
+    try std.testing.expect(subset.contains(.pypi));
+    try std.testing.expect(!subset.contains(.os));
+    try std.testing.expect(!subset.contains(.go));
+
+    try std.testing.expectError(error.UnknownScanner, parseScanners("bogus"));
+    try std.testing.expectError(error.UnknownScanner, parseScanners(""));
+}
+
+test "splitList" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const dirs = try splitList(arena, "app/test,vendor");
+    try std.testing.expectEqual(@as(usize, 2), dirs.len);
+    try std.testing.expectEqualStrings("app/test", dirs[0]);
+    try std.testing.expectEqualStrings("vendor", dirs[1]);
+
+    // Empty entries (leading/trailing/doubled commas) are dropped, not kept
+    // as "" (which would otherwise match everything in
+    // MetadataSink.isLangPathSkipped).
+    const sparse = try splitList(arena, ",a,,b,");
+    try std.testing.expectEqual(@as(usize, 2), sparse.len);
+    try std.testing.expectEqualStrings("a", sparse[0]);
+    try std.testing.expectEqualStrings("b", sparse[1]);
 }

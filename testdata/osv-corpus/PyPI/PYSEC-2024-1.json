@@ -1,0 +1,14 @@
+{
+  "id": "PYSEC-2024-1",
+  "summary": "django: enumerated versions, no ranges",
+  "modified": "2024-05-04T00:00:00Z",
+  "published": "2024-04-10T00:00:00Z",
+  "aliases": ["CVE-2024-0042"],
+  "database_specific": {"severity": "MODERATE"},
+  "affected": [
+    {
+      "package": {"ecosystem": "PyPI", "name": "Django"},
+      "versions": ["4.2.0", "4.2.1", "4.2.2", "4.2.3"]
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+# core deps
+flask==2.3.2
+requests >= 2.31.0
+click~=8.1
+django==4.2.11  # pinned exact
+
+-e git+https://example.com/pkg.git#egg=pkg
+
+itsdangerous==2.1.2 ; python_version >= "3.7"
+numpy

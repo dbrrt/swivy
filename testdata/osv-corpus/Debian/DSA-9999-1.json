@@ -1,0 +1,13 @@
+{
+  "id": "DSA-9999-1",
+  "summary": "withdrawn advisory: must never appear in a shard",
+  "modified": "2024-04-01T00:00:00Z",
+  "published": "2024-03-01T00:00:00Z",
+  "withdrawn": "2024-04-02T00:00:00Z",
+  "affected": [
+    {
+      "package": {"ecosystem": "Debian:12", "name": "bogus-package"},
+      "versions": ["1.0"]
+    }
+  ]
+}

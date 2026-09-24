@@ -1,0 +1,21 @@
+{
+  "id": "GHSA-multi-eco",
+  "summary": "curl: affects both Debian and Alpine (multi-ecosystem advisory)",
+  "modified": "2024-05-01T00:00:00Z",
+  "published": "2024-04-20T00:00:00Z",
+  "aliases": ["CVE-2024-0099"],
+  "affected": [
+    {
+      "package": {"ecosystem": "Debian:12", "name": "curl"},
+      "ranges": [
+        {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "7.88.1-10+deb12u5"}]}
+      ]
+    },
+    {
+      "package": {"ecosystem": "Alpine:v3.20", "name": "curl"},
+      "ranges": [
+        {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "8.9.1-r1"}]}
+      ]
+    }
+  ]
+}

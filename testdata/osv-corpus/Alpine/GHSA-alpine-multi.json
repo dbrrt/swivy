@@ -1,0 +1,22 @@
+{
+  "id": "GHSA-alpine-multi",
+  "summary": "musl: multiple introduced/fixed pairs in one range",
+  "modified": "2024-05-02T00:00:00Z",
+  "published": "2024-04-01T00:00:00Z",
+  "affected": [
+    {
+      "package": {"ecosystem": "Alpine:v3.20", "name": "musl"},
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {"introduced": "1.2.0-r0"},
+            {"fixed": "1.2.1-r0"},
+            {"introduced": "1.2.2-r0"},
+            {"fixed": "1.2.5-r0"}
+          ]
+        }
+      ]
+    }
+  ]
+}

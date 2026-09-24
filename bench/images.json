@@ -8,6 +8,13 @@
       { "name": "distroless", "path": "testdata/distroless/image.tar" },
       { "name": "whiteout", "path": "testdata/whiteout/image.tar" }
     ],
+    "lang": [
+      { "name": "alpine", "path": "testdata/alpine/image.tar" },
+      { "name": "lang-node", "path": "testdata/lang-images/node/image.tar" },
+      { "name": "lang-python", "path": "testdata/lang-images/python/image.tar" },
+      { "name": "lang-go", "path": "testdata/lang-images/go/image.tar" },
+      { "name": "lang-java", "path": "testdata/lang-images/java/image.tar" }
+    ],
     "local": [
       { "name": "python-3.12", "ref": "docker.io/library/python:3.12", "path": "bench/cache/python-3.12.tar" },
       { "name": "node-20", "ref": "docker.io/library/node:20", "path": "bench/cache/node-20.tar" },

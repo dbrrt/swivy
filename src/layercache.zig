@@ -36,6 +36,17 @@
 //!   - `1` (WhiteoutMarker): `kind: u8` (0 = `.file`, 1 = `.opaque_dir`),
 //!     `path` (u32 len + bytes).
 //!   - `2` (os-release): `data` (u32 len + bytes). At most one of these.
+//!   - `3` (language-ecosystem `types.Package`, spec 005 T014): `name` (u32
+//!     len + bytes), `version` (u32 len + bytes), `ecosystem: u8`
+//!     (`@intFromEnum(types.Ecosystem)`), `has_epoch: u8` + `epoch: u32`
+//!     (the u32 is present only when `has_epoch != 0`), `arch` (u32 len +
+//!     bytes), `path` (u32 len + bytes). Without this, a cache-hit layer
+//!     (`load` returning early with `slot.md = cached`) would silently drop
+//!     every language package it had previously found — the live-extraction
+//!     path (`scanner.zig`'s `MetadataSink.lang_dispatch`) and the cached
+//!     path would disagree on the very same layer, which is exactly the
+//!     kind of correctness gap Constitution III (Trivy-parity as the
+//!     correctness bar) rules out.
 //!
 //! `FoundDb.layer_index`/`WhiteoutMarker.layer_index` are deliberately not
 //! stored: they name a position in *this scan's* layer list, not a property
@@ -67,6 +78,7 @@ const Io = std.Io;
 const image = @import("image.zig");
 const pkgdb = @import("pkgdb.zig");
 const metadatasink = @import("metadatasink.zig");
+const types = @import("types.zig");
 
 /// Bumped whenever the record encoding below changes. A file whose header
 /// carries any other value is treated as absent, not corrupt — see the
@@ -74,6 +86,67 @@ const metadatasink = @import("metadatasink.zig");
 pub const format_version: u16 = 1;
 
 const magic = "z2lc";
+
+/// Computes the on-disk cache key `load`/`write` should actually use for
+/// one layer: `digest` (its real content digest) unchanged when
+/// `scanners`/`skip_dirs`/`skip_files` are all at their default ("every
+/// scanner enabled, nothing skipped") — keeping every entry cached before
+/// spec 005 valid — otherwise `digest` plus a short hash of the language-
+/// classification-affecting options in effect, so a different
+/// `--scanners`/`--skip-dirs`/`--skip-files` combination gets its own entry
+/// instead of colliding with one written under different options.
+///
+/// Without this, the cache (keyed purely by content digest, as it was
+/// before spec 005 introduced `--scanners`/`--skip-dirs`/`--skip-files` —
+/// options that change what a `MetadataSink` walking the *same* layer
+/// bytes classifies) would let a hit written under one options combination
+/// answer a lookup made under a different one: e.g. a plain `z2 scan`
+/// caches every language package it finds, then a later `z2 scan
+/// --scanners os` on the same image hits that same cache entry and returns
+/// the full package set anyway, `--scanners os` never actually taking
+/// effect; the reverse (a `--scanners os` scan run first) poisons the
+/// default scan's cache entry the same way, in the opposite direction —
+/// found during adversarial review of spec 005's integration wave by
+/// re-running the same fixture image through the real CLI twice with
+/// different flags and a warm cache, which every offline unit test (never
+/// exercising a real `cache_dir`) had no way to catch. `cache_dir` is the
+/// default (no flag needed) once `$HOME`/`$XDG_CACHE_HOME` resolves, so
+/// this is not a corner case.
+pub fn cacheKey(
+    arena: std.mem.Allocator,
+    digest: []const u8,
+    scanners: metadatasink.Scanners,
+    skip_dirs: []const []const u8,
+    skip_files: []const []const u8,
+) ![]const u8 {
+    if (scanners.eql(metadatasink.Scanners.initFull()) and skip_dirs.len == 0 and skip_files.len == 0)
+        return digest;
+
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(arena);
+    var it = scanners.iterator();
+    while (it.next()) |s| {
+        try buf.appendSlice(arena, @tagName(s));
+        try buf.append(arena, ',');
+    }
+    try buf.append(arena, '|');
+    for (skip_dirs) |d| {
+        try buf.appendSlice(arena, d);
+        try buf.append(arena, ',');
+    }
+    try buf.append(arena, '|');
+    for (skip_files) |f| {
+        try buf.appendSlice(arena, f);
+        try buf.append(arena, ',');
+    }
+
+    // Hashed (not embedded verbatim) so an arbitrary `--skip-dirs`/
+    // `--skip-files` value — which may itself contain `/` — can never turn
+    // into extra path components under `entryPath`'s single-filename
+    // assumption.
+    const hash = std.hash.Wyhash.hash(0, buf.items);
+    return std.fmt.allocPrint(arena, "{s}-opts{x}", .{ digest, hash });
+}
 
 /// `$XDG_CACHE_HOME/z2/layers`, or `~/.cache/z2/layers` when
 /// `XDG_CACHE_HOME` is unset or empty. Returns `error.NoHomeDir` only in
@@ -183,7 +256,7 @@ fn encode(w: *Io.Writer, digest: []const u8, slot: *const metadatasink.LayerSlot
     try w.writeAll(digest);
 
     const os_release_records: u32 = if (slot.os_release_data != null) 1 else 0;
-    const record_count: u32 = @intCast(slot.dbs.items.len + slot.whiteouts.items.len + os_release_records);
+    const record_count: u32 = @intCast(slot.dbs.items.len + slot.whiteouts.items.len + os_release_records + slot.lang_packages.items.len);
     try w.writeInt(u32, record_count, .little);
 
     for (slot.dbs.items) |db| {
@@ -204,6 +277,24 @@ fn encode(w: *Io.Writer, digest: []const u8, slot: *const metadatasink.LayerSlot
         try w.writeByte(2);
         try w.writeInt(u32, @intCast(data.len), .little);
         try w.writeAll(data);
+    }
+    for (slot.lang_packages.items) |pkg| {
+        try w.writeByte(3);
+        try w.writeInt(u32, @intCast(pkg.name.len), .little);
+        try w.writeAll(pkg.name);
+        try w.writeInt(u32, @intCast(pkg.version.len), .little);
+        try w.writeAll(pkg.version);
+        try w.writeByte(@intFromEnum(pkg.ecosystem));
+        if (pkg.epoch) |e| {
+            try w.writeByte(1);
+            try w.writeInt(u32, e, .little);
+        } else {
+            try w.writeByte(0);
+        }
+        try w.writeInt(u32, @intCast(pkg.arch.len), .little);
+        try w.writeAll(pkg.arch);
+        try w.writeInt(u32, @intCast(pkg.path.len), .little);
+        try w.writeAll(pkg.path);
     }
 }
 
@@ -240,6 +331,23 @@ fn decode(arena: std.mem.Allocator, bytes: []const u8, want_digest: []const u8, 
             2 => {
                 if (slot.os_release_data != null) return error.DuplicateOsRelease;
                 slot.os_release_data = try r.take(try r.readU32());
+            },
+            3 => {
+                const pkg_name = try r.take(try r.readU32());
+                const pkg_version = try r.take(try r.readU32());
+                const ecosystem = enumFromU8(types.Ecosystem, try r.readU8()) orelse return error.CorruptEcosystem;
+                const has_epoch = try r.readU8();
+                const epoch: ?u32 = if (has_epoch != 0) try r.readU32() else null;
+                const arch = try r.take(try r.readU32());
+                const path = try r.take(try r.readU32());
+                try slot.lang_packages.append(arena, .{
+                    .name = pkg_name,
+                    .version = pkg_version,
+                    .ecosystem = ecosystem,
+                    .epoch = epoch,
+                    .arch = arch,
+                    .path = path,
+                });
             },
             else => return error.UnknownRecordTag,
         }
@@ -338,6 +446,54 @@ test "write then load round-trips dbs, whiteouts and os-release" {
     try testing.expectEqual(@as(usize, 7), loaded.whiteouts.items[0].layer_index);
 
     try testing.expectEqualStrings("ID=alpine\n", loaded.os_release_data.?);
+}
+
+test "write then load round-trips language-ecosystem packages (spec 005 T014)" {
+    const gpa = testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const layers_dir = try tmpLayersDir(gpa, io, &tmp);
+    defer gpa.free(layers_dir);
+
+    var slot: metadatasink.LayerSlot = .{};
+    try slot.lang_packages.append(arena, .{
+        .name = "leftpad",
+        .version = "1.3.0",
+        .ecosystem = .npm,
+        .path = "node_modules/leftpad/package.json",
+    });
+    try slot.lang_packages.append(arena, .{
+        .name = "com.example:simple-lib",
+        .version = "1.2.3",
+        .ecosystem = .maven,
+        .path = "usr/lib/app/simple.jar",
+    });
+
+    const digest = "sha256:" ++ "33" ** 32;
+    var scratch_state: std.heap.ArenaAllocator = .init(gpa);
+    defer scratch_state.deinit();
+    try write(io, layers_dir, digest, &slot, scratch_state.allocator());
+
+    var load_arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer load_arena_state.deinit();
+    const loaded = (try load(load_arena_state.allocator(), io, layers_dir, digest, 0)).?;
+
+    try testing.expectEqual(@as(usize, 2), loaded.lang_packages.items.len);
+    try testing.expectEqualStrings("leftpad", loaded.lang_packages.items[0].name);
+    try testing.expectEqualStrings("1.3.0", loaded.lang_packages.items[0].version);
+    try testing.expectEqual(types.Ecosystem.npm, loaded.lang_packages.items[0].ecosystem);
+    try testing.expectEqualStrings("node_modules/leftpad/package.json", loaded.lang_packages.items[0].path);
+    try testing.expectEqual(@as(?u32, null), loaded.lang_packages.items[0].epoch);
+    try testing.expectEqualStrings("com.example:simple-lib", loaded.lang_packages.items[1].name);
+    try testing.expectEqual(types.Ecosystem.maven, loaded.lang_packages.items[1].ecosystem);
 }
 
 test "load returns null for a missing entry" {

@@ -35,6 +35,6 @@ from `.specify/feature.json`).
 | 1 | drafted | done | done | done | done (T039 manual Trivy parity check pending: needs Docker + Trivy) |
 | 2 | drafted | done | done | done | done (baseline recorded on dev host; `alloc_bytes` counts the parent arena only; CI `bench` job runs once CI is re-enabled after wave 3 zocker dependency note) |
 | 3 | drafted | done | done | done | done |
-| 4 | drafted | design done (see design.md) | done | done | in progress |
-| 5 | drafted | done | done | done | in progress |
+| 4 | drafted | design done (see design.md) | done | done | in progress (foundation/version-schemes/read-path/build-pipeline landed T001-T025; CLI wiring + adversarial verify pending, T026-T033) |
+| 5 | drafted | done | done | done | done |
 | 6 | drafted | | | | |

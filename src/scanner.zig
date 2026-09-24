@@ -17,6 +17,7 @@ const osrelease = @import("osrelease.zig");
 const osv = @import("osv.zig");
 const metadatasink = @import("metadatasink.zig");
 const layercache = @import("layercache.zig");
+const lang_dispatch = @import("lang/dispatch.zig");
 
 pub const Options = struct {
     /// Number of packages per OSV querybatch request.
@@ -33,6 +34,18 @@ pub const Options = struct {
     /// resolution failed (no `$HOME`/`$XDG_CACHE_HOME`) and the caller
     /// chose to keep scanning without it rather than fail.
     cache_dir: ?[]const u8 = null,
+    /// Which analyzer families run at all (spec 005 T003, `--scanners
+    /// os|<comma-list>`; default: everything). Threaded straight into every
+    /// `MetadataSink` this file (and `main.zig`'s registry path) constructs.
+    /// Never gates OS package-database/os-release/whiteout classification —
+    /// see `metadatasink.Scanner`'s doc comment for why.
+    scanners: metadatasink.Scanners = metadatasink.Scanners.initFull(),
+    /// Directory prefixes language-manifest classification ignores
+    /// entirely (`--skip-dirs`, spec 005 T003/FR-007).
+    skip_dirs: []const []const u8 = &.{},
+    /// File paths/names language-manifest classification ignores entirely
+    /// (`--skip-files`, spec 005 T003/FR-007).
+    skip_files: []const []const u8 = &.{},
 };
 
 /// Per-stage instrumentation of one `scanImageTar` call, populated only when
@@ -224,7 +237,7 @@ pub fn scanImageTar(
 
     var group: Io.Group = .init;
     for (layers, slots, 0..) |layer_path, *slot, layer_index| {
-        spawn(&group, io, scanLayerTask, .{ io, index, tar_path, layer_path, layer_index, options.cache_dir, slot });
+        spawn(&group, io, scanLayerTask, .{ io, index, tar_path, layer_path, layer_index, options, slot });
         if (timings) |*t| t.layer_tasks += 1;
     }
     try group.await(io);
@@ -270,7 +283,7 @@ pub fn scanImageOciLayout(
 
     var group: Io.Group = .init;
     for (m.layers, slots, 0..) |desc, *slot, layer_index| {
-        spawn(&group, io, scanOciLayerTask, .{ io, dir_path, desc, layer_index, options.cache_dir, slot });
+        spawn(&group, io, scanOciLayerTask, .{ io, dir_path, desc, layer_index, options, slot });
         if (timings) |*t| t.layer_tasks += 1;
     }
     try group.await(io);
@@ -365,6 +378,34 @@ pub fn mergeAndScan(
         try packages.appendSlice(arena, pkgs);
     }
 
+    // Language-ecosystem packages (spec 005 T014): every layer's
+    // `MetadataSink.lang_dispatch` (wired above in `scanLayer`/
+    // `scanOciLayer`, and in `main.zig`'s registry path) already collected
+    // these into `slot.md.lang_packages`, layer-arena-owned — unlike
+    // `merged`'s dbs above, there's no whiteout/shadowing rule to apply
+    // (spec.md doesn't ask for one: a vendored copy at a different path is
+    // its own package, not a duplicate to resolve against a lower layer),
+    // so every layer's packages are simply concatenated, each field copied
+    // into `arena` since the owning layer's own arena is freed once this
+    // function's caller returns (see `LayerSlot.arena`'s doc comment).
+    for (slots) |*slot| {
+        if (timings) |*t| if (!slot.from_cache) {
+            for (slot.md.lang_packages.items) |pkg| {
+                t.bytes_extracted += pkg.name.len + pkg.version.len + pkg.path.len;
+            }
+        };
+        for (slot.md.lang_packages.items) |pkg| {
+            try packages.append(arena, .{
+                .name = try arena.dupe(u8, pkg.name),
+                .version = try arena.dupe(u8, pkg.version),
+                .ecosystem = pkg.ecosystem,
+                .epoch = pkg.epoch,
+                .arch = try arena.dupe(u8, pkg.arch),
+                .path = try arena.dupe(u8, pkg.path),
+            });
+        }
+    }
+
     // Detect the OS release from the merged filesystem: os-release isn't a
     // "package database" (pkgdb.DbKind), so it's tracked separately from
     // `merged` above, but follows the same "highest layer wins" rule —
@@ -430,8 +471,8 @@ pub fn mergeAndScan(
 /// Concurrent task: extract one layer from the image tarball and collect any
 /// package databases, whiteout markers, and os-release content it contains.
 /// Writes only to `slot`.
-fn scanLayerTask(io: Io, index: image.TarIndex, tar_path: []const u8, layer_path: []const u8, layer_index: usize, cache_dir: ?[]const u8, slot: *LayerSlot) void {
-    scanLayer(io, index, tar_path, layer_path, layer_index, cache_dir, slot) catch |err| {
+fn scanLayerTask(io: Io, index: image.TarIndex, tar_path: []const u8, layer_path: []const u8, layer_index: usize, options: Options, slot: *LayerSlot) void {
+    scanLayer(io, index, tar_path, layer_path, layer_index, options, slot) catch |err| {
         slot.err = err;
     };
 }
@@ -455,13 +496,21 @@ fn scanLayerTask(io: Io, index: image.TarIndex, tar_path: []const u8, layer_path
 /// unconditionally here (unlike the registry path in `main.zig`) because
 /// this digest is computed from the bytes actually read, not claimed by
 /// something else that could still turn out to be wrong.
-fn scanLayer(io: Io, index: image.TarIndex, tar_path: []const u8, layer_path: []const u8, layer_index: usize, cache_dir: ?[]const u8, slot: *LayerSlot) !void {
+fn scanLayer(io: Io, index: image.TarIndex, tar_path: []const u8, layer_path: []const u8, layer_index: usize, options: Options, slot: *LayerSlot) !void {
     const gpa = slot.arena.allocator();
     const entry = index.find(layer_path) orelse return error.LayerNotFound;
+    const cache_dir = options.cache_dir;
 
     const digest: ?[]const u8 = if (cache_dir != null) try computeLayerDigest(gpa, io, tar_path, entry) else null;
+    // spec 005: the cache key must also depend on --scanners/--skip-dirs/
+    // --skip-files, not just the layer's content digest — see
+    // `layercache.cacheKey`'s doc comment.
+    const cache_key: ?[]const u8 = if (digest) |d|
+        try layercache.cacheKey(gpa, d, options.scanners, options.skip_dirs, options.skip_files)
+    else
+        null;
     if (cache_dir) |dir| {
-        if (try layercache.load(gpa, io, dir, digest.?, layer_index)) |cached| {
+        if (try layercache.load(gpa, io, dir, cache_key.?, layer_index)) |cached| {
             slot.md = cached;
             slot.from_cache = true;
             return;
@@ -481,10 +530,20 @@ fn scanLayer(io: Io, index: image.TarIndex, tar_path: []const u8, layer_path: []
         return error.DecompressFailed;
 
     var md_sink: metadatasink.MetadataSink = .init(gpa, layer_index, &slot.md);
+    md_sink.scanners = options.scanners;
+    md_sink.skip_dirs = options.skip_dirs;
+    md_sink.skip_files = options.skip_files;
+    // Spec 005 T013: dispatches classifyLang's LangKind to the six
+    // language-ecosystem analyzers. `lc` only needs to outlive this
+    // synchronous `walk` call (which invokes `lc`'s `finish` itself, via
+    // `MetadataSink.onEnd`, before returning) — no arena allocation needed,
+    // unlike `main.zig`'s registry path where the walk runs later.
+    var lc: lang_dispatch.Ctx = .{};
+    md_sink.lang_dispatch = lc.dispatch();
     try zocker.tarwalk.walk(dec.reader(), md_sink.sink(), null);
 
     if (cache_dir) |dir| {
-        layercache.write(io, dir, digest.?, &slot.md, gpa) catch |err| {
+        layercache.write(io, dir, cache_key.?, &slot.md, gpa) catch |err| {
             std.log.warn("failed to write layer cache entry for layer {d}: {t}", .{ layer_index, err });
         };
     }
@@ -522,8 +581,8 @@ fn computeLayerDigest(gpa: std.mem.Allocator, io: Io, tar_path: []const u8, entr
 
 /// Concurrent task: extract one layer blob (a plain file under
 /// `blobs/<algo>/<hex>`) of an OCI layout directory.
-fn scanOciLayerTask(io: Io, dir_path: []const u8, desc: zocker.manifest.Descriptor, layer_index: usize, cache_dir: ?[]const u8, slot: *LayerSlot) void {
-    scanOciLayer(io, dir_path, desc, layer_index, cache_dir, slot) catch |err| {
+fn scanOciLayerTask(io: Io, dir_path: []const u8, desc: zocker.manifest.Descriptor, layer_index: usize, options: Options, slot: *LayerSlot) void {
+    scanOciLayer(io, dir_path, desc, layer_index, options, slot) catch |err| {
         slot.err = err;
     };
 }
@@ -534,11 +593,19 @@ fn scanOciLayerTask(io: Io, dir_path: []const u8, desc: zocker.manifest.Descript
 /// safe for the same reason it's safe to skip verifying it against the
 /// blob's bytes at all (see `resolveOciLayoutManifest`'s doc comment): this
 /// is a local, trusted file, not network input.
-fn scanOciLayer(io: Io, dir_path: []const u8, desc: zocker.manifest.Descriptor, layer_index: usize, cache_dir: ?[]const u8, slot: *LayerSlot) !void {
+fn scanOciLayer(io: Io, dir_path: []const u8, desc: zocker.manifest.Descriptor, layer_index: usize, options: Options, slot: *LayerSlot) !void {
     const gpa = slot.arena.allocator();
+    const cache_dir = options.cache_dir;
+    // spec 005: see `layercache.cacheKey`'s doc comment for why the digest
+    // alone is not a safe cache key once --scanners/--skip-dirs/
+    // --skip-files can vary between scans of the same layer.
+    const cache_key: ?[]const u8 = if (cache_dir != null)
+        try layercache.cacheKey(gpa, desc.digest, options.scanners, options.skip_dirs, options.skip_files)
+    else
+        null;
 
     if (cache_dir) |dir| {
-        if (try layercache.load(gpa, io, dir, desc.digest, layer_index)) |cached| {
+        if (try layercache.load(gpa, io, dir, cache_key.?, layer_index)) |cached| {
             slot.md = cached;
             slot.from_cache = true;
             return;
@@ -558,10 +625,17 @@ fn scanOciLayer(io: Io, dir_path: []const u8, desc: zocker.manifest.Descriptor, 
         return error.DecompressFailed;
 
     var md_sink: metadatasink.MetadataSink = .init(gpa, layer_index, &slot.md);
+    md_sink.scanners = options.scanners;
+    md_sink.skip_dirs = options.skip_dirs;
+    md_sink.skip_files = options.skip_files;
+    // Spec 005 T013 — see scanLayer's identical wiring above for why `lc`
+    // needs no arena allocation on this synchronous path.
+    var lc: lang_dispatch.Ctx = .{};
+    md_sink.lang_dispatch = lc.dispatch();
     try zocker.tarwalk.walk(dec.reader(), md_sink.sink(), null);
 
     if (cache_dir) |dir| {
-        layercache.write(io, dir, desc.digest, &slot.md, gpa) catch |err| {
+        layercache.write(io, dir, cache_key.?, &slot.md, gpa) catch |err| {
             std.log.warn("failed to write layer cache entry for layer {d} ({s}): {t}", .{ layer_index, desc.digest, err });
         };
     }
@@ -615,6 +689,254 @@ fn osvChunkTask(io: Io, packages: []const types.Package, os_release: ?osrelease.
         slot.err = err;
         return;
     };
+}
+
+test "scanImageTar threads Options.scanners/skip_dirs into MetadataSink without affecting OS packages" {
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // A layer with an OS package database plus a language-manifest path
+    // (spec 005 T002's classifyLang) and a would-be-skipped one. Both
+    // package-lock.json entries here are content-empty ("{}": no
+    // "dependencies"/"packages" key), so `lang/npm.zig`'s `parseLockfile`
+    // resolves zero packages from either regardless of `scanners`/
+    // `skip_dirs` (a non-empty-lockfile version of this same scenario is
+    // exercised below, in "...also gates real language packages, not just
+    // classification") — this test only proves the plumbing (T003) reaches
+    // `MetadataSink` and doesn't disturb the unrelated OS package path
+    // either way.
+    var layer_tar: Io.Writer.Allocating = .init(gpa);
+    defer layer_tar.deinit();
+    {
+        var tw: std.tar.Writer = .{ .underlying_writer = &layer_tar.writer };
+        try tw.writeFileBytes("etc/os-release", "ID=alpine\n", .{ .mode = 0o644 });
+        try tw.writeFileBytes("lib/apk/db/installed", "P:musl\nV:1.2.5-r0\n\n", .{ .mode = 0o644 });
+        try tw.writeFileBytes("package-lock.json", "{}", .{ .mode = 0o644 });
+        try tw.writeFileBytes("app/test/package-lock.json", "{}", .{ .mode = 0o644 });
+        try tw.finishPedantically();
+    }
+
+    var outer_tar: Io.Writer.Allocating = .init(gpa);
+    defer outer_tar.deinit();
+    {
+        var tw: std.tar.Writer = .{ .underlying_writer = &outer_tar.writer };
+        try tw.writeFileBytes("manifest.json",
+            \\[{"Config":"config.json","RepoTags":["scanners:latest"],"Layers":["layer0/layer.tar"]}]
+        , .{ .mode = 0o644 });
+        try tw.writeFileBytes("config.json", "{}", .{ .mode = 0o644 });
+        try tw.writeFileBytes("layer0/layer.tar", layer_tar.writer.buffered(), .{ .mode = 0o644 });
+        try tw.finishPedantically();
+    }
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "image.tar", .data = outer_tar.writer.buffered() });
+    const tar_path = try tmp.dir.realPathFileAlloc(io, "image.tar", gpa);
+    defer gpa.free(tar_path);
+
+    // Default: every scanner enabled, no skips.
+    const default_result = try scanImageTar(arena, gpa, io, tar_path, .{ .offline = true });
+    try std.testing.expectEqual(@as(usize, 1), default_result.packages.len);
+
+    // `--scanners os` and `--skip-dirs app/test` must not change OS package
+    // detection (FR-007: they only gate language-manifest classification).
+    const gated_result = try scanImageTar(arena, gpa, io, tar_path, .{
+        .offline = true,
+        .scanners = metadatasink.Scanners.initOne(.os),
+        .skip_dirs = &.{"app/test"},
+    });
+    try std.testing.expectEqual(@as(usize, 1), gated_result.packages.len);
+    try std.testing.expectEqualStrings("musl", gated_result.packages[0].name);
+}
+
+/// Builds a single-layer docker-save-shaped image tarball, returning its
+/// real path. `layer_write` fills the one layer's own tar; shared by the
+/// language-ecosystem end-to-end tests below.
+fn buildLangImage(gpa: std.mem.Allocator, io: Io, tmp: *std.testing.TmpDir, layer_write: *const fn (*std.tar.Writer) anyerror!void) ![:0]u8 {
+    var layer_tar: Io.Writer.Allocating = .init(gpa);
+    defer layer_tar.deinit();
+    {
+        var tw: std.tar.Writer = .{ .underlying_writer = &layer_tar.writer };
+        try layer_write(&tw);
+        try tw.finishPedantically();
+    }
+
+    var outer_tar: Io.Writer.Allocating = .init(gpa);
+    defer outer_tar.deinit();
+    {
+        var tw: std.tar.Writer = .{ .underlying_writer = &outer_tar.writer };
+        try tw.writeFileBytes("manifest.json",
+            \\[{"Config":"config.json","RepoTags":["lang:latest"],"Layers":["layer0/layer.tar"]}]
+        , .{ .mode = 0o644 });
+        try tw.writeFileBytes("config.json", "{}", .{ .mode = 0o644 });
+        try tw.writeFileBytes("layer0/layer.tar", layer_tar.writer.buffered(), .{ .mode = 0o644 });
+        try tw.finishPedantically();
+    }
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "image.tar", .data = outer_tar.writer.buffered() });
+    return tmp.dir.realPathFileAlloc(io, "image.tar", gpa);
+}
+
+// Spec 005 T013/T014 end-to-end: a real (non-empty) npm lockfile package
+// reaches `ScanResult.packages` alongside the OS package, carrying its
+// `Package.path` (FR-006); `--scanners os` truly disables it (not just the
+// classifier — `lang_packages` stays empty, nothing is even allocated for
+// it), and `--skip-dirs` excludes a matching manifest before it is even
+// classified.
+test "scanImageTar wires real language packages into the merged inventory, gated by --scanners/--skip-dirs (T013/T014)" {
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    const write = struct {
+        fn write(tw: *std.tar.Writer) !void {
+            try tw.writeFileBytes("etc/os-release", "ID=alpine\n", .{ .mode = 0o644 });
+            try tw.writeFileBytes("lib/apk/db/installed", "P:musl\nV:1.2.5-r0\n\n", .{ .mode = 0o644 });
+            try tw.writeFileBytes("app/package-lock.json",
+                \\{"dependencies":{"leftpad":{"version":"1.0.0"}}}
+            , .{ .mode = 0o644 });
+        }
+    }.write;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tar_path = try buildLangImage(gpa, io, &tmp, write);
+    defer gpa.free(tar_path);
+
+    // Default: OS package + the npm package, with its source path recorded.
+    const default_result = try scanImageTar(arena, gpa, io, tar_path, .{ .offline = true });
+    try std.testing.expectEqual(@as(usize, 2), default_result.packages.len);
+    var found_musl = false;
+    var found_leftpad = false;
+    for (default_result.packages) |p| {
+        if (std.mem.eql(u8, p.name, "musl")) found_musl = true;
+        if (std.mem.eql(u8, p.name, "leftpad")) {
+            found_leftpad = true;
+            try std.testing.expectEqual(types.Ecosystem.npm, p.ecosystem);
+            try std.testing.expectEqualStrings("1.0.0", p.version);
+            try std.testing.expectEqualStrings("app/package-lock.json", p.path);
+        }
+    }
+    try std.testing.expect(found_musl and found_leftpad);
+
+    // `--scanners os`: only the OS package survives — not just "the
+    // classifier doesn't run", but zero language packages end up in the
+    // merged inventory and zero bytes/allocation go toward them.
+    const os_only = try scanImageTar(arena, gpa, io, tar_path, .{
+        .offline = true,
+        .timings = true,
+        .scanners = metadatasink.Scanners.initOne(.os),
+    });
+    try std.testing.expectEqual(@as(usize, 1), os_only.packages.len);
+    try std.testing.expectEqualStrings("musl", os_only.packages[0].name);
+
+    // `--skip-dirs app`: the lockfile sits under app/, so it's excluded
+    // before classification even runs, same end result.
+    const skipped = try scanImageTar(arena, gpa, io, tar_path, .{
+        .offline = true,
+        .skip_dirs = &.{"app"},
+    });
+    try std.testing.expectEqual(@as(usize, 1), skipped.packages.len);
+    try std.testing.expectEqualStrings("musl", skipped.packages[0].name);
+}
+
+// Spec 005 T015: sanity-checks each `testdata/lang-images/*/image.tar`
+// reference fixture end-to-end (real OS layer + real language-ecosystem
+// layer, scanned through the same public entry point `just bench` and a
+// real user both use) — every fixture yields the OS package plus the
+// expected language package(s), each under the right ecosystem.
+test "scanImageTar reads the reference language-ecosystem image fixtures (T015)" {
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // node: package-lock.json (lodash + @babel/core) plus an installed
+    // node_modules/lodash agreeing with the lockfile — Resolver still
+    // reports it once, from node_modules.
+    {
+        const result = try scanImageTar(arena, gpa, io, "testdata/lang-images/node/image.tar", .{ .offline = true });
+        var found_musl = false;
+        var found_lodash = false;
+        var found_babel = false;
+        for (result.packages) |p| {
+            if (std.mem.eql(u8, p.name, "musl")) found_musl = true;
+            if (std.mem.eql(u8, p.name, "lodash")) {
+                found_lodash = true;
+                try std.testing.expectEqual(types.Ecosystem.npm, p.ecosystem);
+            }
+            if (std.mem.eql(u8, p.name, "@babel/core")) found_babel = true;
+        }
+        try std.testing.expect(found_musl and found_lodash and found_babel);
+    }
+
+    // python: 3 pinned requirements.txt entries + the Django dist-info
+    // package (also PyPI-normalised "django", so it collapses in the
+    // inventory's uniqueness only insofar as OSV matching treats them the
+    // same name — both entries still appear, from two different files).
+    {
+        const result = try scanImageTar(arena, gpa, io, "testdata/lang-images/python/image.tar", .{ .offline = true });
+        var found_musl = false;
+        var found_flask = false;
+        var found_django = false;
+        for (result.packages) |p| {
+            if (std.mem.eql(u8, p.name, "musl")) found_musl = true;
+            if (std.mem.eql(u8, p.name, "flask")) {
+                found_flask = true;
+                try std.testing.expectEqual(types.Ecosystem.pypi, p.ecosystem);
+            }
+            if (std.mem.eql(u8, p.name, "django")) found_django = true;
+        }
+        try std.testing.expect(found_musl and found_flask and found_django);
+    }
+
+    // go: the real embedded build-info blob's main module + dependency.
+    {
+        const result = try scanImageTar(arena, gpa, io, "testdata/lang-images/go/image.tar", .{ .offline = true });
+        var found_musl = false;
+        var found_dep = false;
+        for (result.packages) |p| {
+            if (std.mem.eql(u8, p.name, "musl")) found_musl = true;
+            if (std.mem.eql(u8, p.name, "golang.org/x/crypto")) {
+                found_dep = true;
+                try std.testing.expectEqual(types.Ecosystem.go, p.ecosystem);
+            }
+        }
+        try std.testing.expect(found_musl and found_dep);
+    }
+
+    // java: a resolved Maven coordinate from simple.jar's pom.properties,
+    // plus the fat jar's unresolved-artifact fallback package.
+    {
+        const result = try scanImageTar(arena, gpa, io, "testdata/lang-images/java/image.tar", .{ .offline = true });
+        var found_musl = false;
+        var found_simple = false;
+        var found_fat = false;
+        for (result.packages) |p| {
+            if (std.mem.eql(u8, p.name, "musl")) found_musl = true;
+            if (std.mem.eql(u8, p.name, "com.example:simple-lib")) {
+                found_simple = true;
+                try std.testing.expectEqual(types.Ecosystem.maven, p.ecosystem);
+            }
+            if (std.mem.eql(u8, p.name, "service-fat.jar")) found_fat = true;
+        }
+        try std.testing.expect(found_musl and found_simple and found_fat);
+    }
 }
 
 test "scanImageTar detects os-release" {
@@ -881,4 +1203,75 @@ test "layer cache: cache_dir left null (as if --no-cache) never touches disk" {
     const second = try scanImageTar(arena, gpa, io, "testdata/alpine/image.tar", .{ .offline = true, .timings = true });
     try std.testing.expectEqual(first.timings.?.bytes_extracted, second.timings.?.bytes_extracted);
     try std.testing.expect(second.timings.?.bytes_extracted > 0);
+}
+
+// Adversarial review of spec 005's integration wave: with a real (non-null)
+// `cache_dir`, the layer cache is keyed purely by content digest before
+// this fix — so a `--scanners os` scan run after a default scan of the
+// *same* layer bytes would hit the default scan's cache entry and return
+// its full (unrestricted) package set, `--scanners os` silently having no
+// effect; the reverse order poisons the default scan's results the same
+// way. Every other `--scanners`/`--skip-dirs` test in this file and in
+// `metadatasink.zig` uses `.offline = true` with no `cache_dir`, so none of
+// them exercised this path — this is the one that would have caught it.
+test "layer cache: --scanners/--skip-dirs get their own cache entry, not the default scan's (spec 005)" {
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var layer_tar: Io.Writer.Allocating = .init(gpa);
+    defer layer_tar.deinit();
+    {
+        var tw: std.tar.Writer = .{ .underlying_writer = &layer_tar.writer };
+        try tw.writeFileBytes("etc/os-release", "ID=alpine\n", .{ .mode = 0o644 });
+        try tw.writeFileBytes("lib/apk/db/installed", "P:musl\nV:1.2.5-r0\n\n", .{ .mode = 0o644 });
+        try tw.writeFileBytes("package-lock.json",
+            \\{"dependencies":{"leftpad":{"version":"1.0.0"}}}
+        , .{ .mode = 0o644 });
+        try tw.finishPedantically();
+    }
+    const layer_bytes = layer_tar.writer.buffered();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const image_path = try buildSingleLayerImage(gpa, io, &tmp, "img.tar", "cachekey:latest", layer_bytes);
+    defer gpa.free(image_path);
+
+    var real_buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    const real_n = try tmp.dir.realPath(io, &real_buf);
+    const cache_dir = try std.fmt.allocPrint(gpa, "{s}/cache", .{real_buf[0..real_n]});
+    defer gpa.free(cache_dir);
+
+    // 1. Default scan: caches the OS package + the npm package.
+    const default_result = try scanImageTar(arena, gpa, io, image_path, .{ .offline = true, .cache_dir = cache_dir });
+    try std.testing.expectEqual(@as(usize, 2), default_result.packages.len);
+
+    // 2. `--scanners os` on the same layer bytes, same cache_dir: must NOT
+    // hit the default scan's cache entry from step 1 — only the OS package.
+    const os_only_result = try scanImageTar(arena, gpa, io, image_path, .{
+        .offline = true,
+        .cache_dir = cache_dir,
+        .scanners = metadatasink.Scanners.initOne(.os),
+    });
+    try std.testing.expectEqual(@as(usize, 1), os_only_result.packages.len);
+    try std.testing.expectEqual(types.Ecosystem.alpine, os_only_result.packages[0].ecosystem);
+
+    // 3. Back to a default scan: must NOT have been poisoned by step 2's
+    // narrower cache entry either — the npm package is back.
+    const default_again = try scanImageTar(arena, gpa, io, image_path, .{ .offline = true, .cache_dir = cache_dir });
+    try std.testing.expectEqual(@as(usize, 2), default_again.packages.len);
+
+    // 4. `--skip-dirs` excluding the lockfile's own (root) path gets its
+    // own entry too, distinct from both of the above.
+    const skipped_result = try scanImageTar(arena, gpa, io, image_path, .{
+        .offline = true,
+        .cache_dir = cache_dir,
+        .skip_files = &.{"package-lock.json"},
+    });
+    try std.testing.expectEqual(@as(usize, 1), skipped_result.packages.len);
 }

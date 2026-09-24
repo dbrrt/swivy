@@ -24,9 +24,15 @@ fn writeTable(w: *Io.Writer, result: scanner.ScanResult) !void {
         return;
     }
     try w.print("{d} vulnerable package(s):\n\n", .{result.findings.len});
-    try w.print("{s:<30} {s:<20} {s}\n", .{ "PACKAGE", "VERSION", "VULNERABILITIES" });
+    try w.print("{s:<30} {s:<20} {s:<40} {s}\n", .{ "PACKAGE", "VERSION", "PATH", "VULNERABILITIES" });
     for (result.findings) |finding| {
-        try w.print("{s:<30} {s:<20} ", .{ finding.package.name, finding.package.version });
+        // `Package.path` (spec 005 FR-006) is empty for OS packages
+        // (apk/dpkg/rpm never recorded a per-package source location) and
+        // set for every language-ecosystem package — shown as "-" rather
+        // than a blank column so the table stays aligned and it's obvious
+        // "no path" was a deliberate value, not a formatting bug.
+        const path: []const u8 = if (finding.package.path.len > 0) finding.package.path else "-";
+        try w.print("{s:<30} {s:<20} {s:<40} ", .{ finding.package.name, finding.package.version, path });
         for (finding.vulns, 0..) |vuln, i| {
             if (i != 0) try w.writeAll(", ");
             try w.writeAll(vuln.id);
@@ -112,4 +118,72 @@ test "writeJson emits timings object when present and omits the key otherwise" {
     defer parsed.deinit();
     try std.testing.expectEqual(@as(usize, 0), parsed.value.findings.len);
     try std.testing.expectEqual(@as(u64, 300), parsed.value.timings.?.bytes_extracted);
+}
+
+test "writeTable shows each finding's source path, and '-' for a pathless OS package (FR-006)" {
+    const gpa = std.testing.allocator;
+    var out: Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+
+    const findings = [_]types.Finding{
+        .{
+            .package = .{ .name = "musl", .version = "1.2.5-r0", .ecosystem = .alpine },
+            .vulns = &.{.{ .id = "CVE-2024-0001" }},
+        },
+        .{
+            .package = .{ .name = "leftpad", .version = "1.0.0", .ecosystem = .npm, .path = "app/package-lock.json" },
+            .vulns = &.{.{ .id = "GHSA-aaaa-bbbb-cccc" }},
+        },
+    };
+    try write(&out.writer, .{
+        .packages = &.{},
+        .findings = &findings,
+        .layers_scanned = 1,
+    }, .table);
+
+    const text = out.written();
+    try std.testing.expect(std.mem.indexOf(u8, text, "PATH") != null);
+    // The OS package (no path) renders as "-", not a blank/misaligned column.
+    try std.testing.expect(std.mem.indexOf(u8, text, "musl") != null);
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var found_musl_dash = false;
+    var found_leftpad_path = false;
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "musl")) {
+            try std.testing.expect(std.mem.indexOf(u8, line, " - ") != null);
+            found_musl_dash = true;
+        }
+        if (std.mem.startsWith(u8, line, "leftpad")) {
+            try std.testing.expect(std.mem.indexOf(u8, line, "app/package-lock.json") != null);
+            found_leftpad_path = true;
+        }
+    }
+    try std.testing.expect(found_musl_dash);
+    try std.testing.expect(found_leftpad_path);
+}
+
+test "writeJson includes each finding's package.path (FR-006)" {
+    const gpa = std.testing.allocator;
+    var out: Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+
+    const findings = [_]types.Finding{
+        .{
+            .package = .{ .name = "leftpad", .version = "1.0.0", .ecosystem = .npm, .path = "app/package-lock.json" },
+            .vulns = &.{.{ .id = "GHSA-aaaa-bbbb-cccc" }},
+        },
+    };
+    try write(&out.writer, .{
+        .packages = &.{},
+        .findings = &findings,
+        .layers_scanned = 1,
+    }, .json);
+
+    const text = out.written();
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"path\": \"app/package-lock.json\"") != null);
+
+    const Parsed = struct { findings: []const types.Finding };
+    const parsed = try std.json.parseFromSlice(Parsed, gpa, text, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("app/package-lock.json", parsed.value.findings[0].package.path);
 }
