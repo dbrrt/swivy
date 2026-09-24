@@ -1,10 +1,32 @@
 //! Client for the OSV.dev vulnerability database (https://osv.dev).
+//!
+//! `queryBatch` follows OSV pagination to completion (FR-007) and retries
+//! transient `429`/`5xx` failures with jittered exponential backoff
+//! (FR-008), via the shared `fetchWithRetry` helper. Every HTTP call is
+//! routed through `QueryOptions.base_url` so tests can point at a loopback
+//! server instead of the real OSV.dev host.
 
 const std = @import("std");
 const Io = std.Io;
 const types = @import("types.zig");
+const osrelease = @import("osrelease.zig");
 
 pub const querybatch_url = "https://api.osv.dev/v1/querybatch";
+
+/// Total attempts (including the first) `fetchWithRetry` makes for a single
+/// request before giving up on a retryable (429/5xx) status.
+const max_attempts = 3;
+/// Base backoff before the first retry; doubles on each subsequent attempt
+/// (`200ms * 2^attempt`), per FR-008.
+const base_backoff_ms: i64 = 200;
+
+/// Options that vary a `queryBatch` call away from its production defaults.
+pub const QueryOptions = struct {
+    /// The `querybatch` endpoint to POST to. Defaults to the real OSV.dev
+    /// host; tests override this with a loopback server URL so no test ever
+    /// reaches the network (Constitution Principle IV).
+    base_url: []const u8 = querybatch_url,
+};
 
 const Query = struct {
     package: struct {
@@ -12,6 +34,10 @@ const Query = struct {
         ecosystem: []const u8,
     },
     version: []const u8,
+    /// Set only on a pagination follow-up request, to continue a single
+    /// query past its first page. Omitted (not emitted as JSON `null`) on
+    /// every other request.
+    page_token: ?[]const u8 = null,
 };
 
 const Payload = struct { queries: []const Query };
@@ -28,58 +54,444 @@ const QueryResult = struct {
 
 const BatchResponse = struct { results: []const QueryResult };
 
-/// Queries OSV.dev for all `packages` in a single querybatch request and
-/// returns findings for packages with at least one known vulnerability.
+/// Queries OSV.dev for all `packages` in a batch request and returns
+/// findings for packages with at least one known vulnerability. Pagination
+/// is followed to completion before returning: any query whose result
+/// carries a `next_page_token` is re-queried (concurrently with every other
+/// still-paginating query) until no token remains.
+///
+/// When `os_release` is non-null, every query's ecosystem string is
+/// `os_release.?.osvEcosystem(arena)` (release-precise, e.g. `Alpine:v3.20`)
+/// instead of `pkg.ecosystem.osvName()` (the generic family name).
+///
 /// All results are allocated from `arena`. Threadsafe as long as each caller
 /// passes its own arena.
 pub fn queryBatch(
     arena: std.mem.Allocator,
     io: Io,
     packages: []const types.Package,
+    os_release: ?osrelease.OsRelease,
+    options: QueryOptions,
 ) ![]types.Finding {
     if (packages.len == 0) return &.{};
 
     const queries = try arena.alloc(Query, packages.len);
     for (packages, queries) |pkg, *q| {
+        const ecosystem = if (os_release) |rel|
+            try rel.osvEcosystem(arena)
+        else
+            pkg.ecosystem.osvName();
         q.* = .{
-            .package = .{ .name = pkg.name, .ecosystem = pkg.ecosystem.osvName() },
+            .package = .{ .name = pkg.name, .ecosystem = ecosystem },
             .version = pkg.version,
         };
     }
-    const body = try std.json.Stringify.valueAlloc(arena, Payload{ .queries = queries }, .{});
 
-    var client: std.http.Client = .{ .allocator = arena, .io = io };
-    defer client.deinit();
+    // Accumulates vulnerabilities per package across every page fetched.
+    const vulns = try arena.alloc(std.ArrayList(VulnRef), packages.len);
+    for (vulns) |*v| v.* = .empty;
 
-    var response: Io.Writer.Allocating = .init(arena);
-    const result = try client.fetch(.{
-        .location = .{ .url = querybatch_url },
-        .method = .POST,
-        .payload = body,
-        .headers = .{ .content_type = .{ .override = "application/json" } },
-        .response_writer = &response.writer,
+    {
+        const body = try std.json.Stringify.valueAlloc(arena, Payload{ .queries = queries }, .{
+            .emit_null_optional_fields = false,
+        });
+        var response: Io.Writer.Allocating = .init(arena);
+        const status = try fetchWithRetry(arena, io, options.base_url, body, &response);
+        if (status != .ok) {
+            std.log.err("OSV querybatch returned {d}: {s}", .{
+                @intFromEnum(status),
+                response.written(),
+            });
+            return error.OsvRequestFailed;
+        }
+
+        const parsed = try std.json.parseFromSliceLeaky(BatchResponse, arena, response.written(), .{
+            .ignore_unknown_fields = true,
+        });
+        if (parsed.results.len != packages.len) return error.OsvResultCountMismatch;
+
+        var pending: std.ArrayList(Pending) = .empty;
+        for (parsed.results, 0..) |res, i| {
+            if (res.vulns) |vs| try vulns[i].appendSlice(arena, vs);
+            if (res.next_page_token) |tok| try pending.append(arena, .{ .idx = i, .token = tok });
+        }
+        try followPagination(arena, io, options.base_url, queries, vulns, &pending);
+    }
+
+    var findings: std.ArrayList(types.Finding) = .empty;
+    for (packages, vulns) |pkg, list| {
+        if (list.items.len == 0) continue;
+        const out = try arena.alloc(types.Vulnerability, list.items.len);
+        for (list.items, out) |v, *o| o.* = .{ .id = v.id, .modified = v.modified };
+        try findings.append(arena, .{ .package = pkg, .vulns = out });
+    }
+    return findings.toOwnedSlice(arena);
+}
+
+const Pending = struct {
+    /// Index into `packages`/`queries`/`vulns`.
+    idx: usize,
+    token: []const u8,
+};
+
+/// One pagination follow-up's own slot: its own arena (per Principle II —
+/// exclusive-slot concurrency, the same pattern `scanner.zig`'s `LayerSlot`
+/// and `OsvSlot` use), so concurrent follow-up tasks never share mutable
+/// state.
+const PageSlot = struct {
+    arena: std.heap.ArenaAllocator,
+    vulns: []const VulnRef = &.{},
+    next_page_token: ?[]const u8 = null,
+    err: ?anyerror = null,
+};
+
+/// Spawns `function` concurrently when the Io implementation supports it,
+/// falling back to plain async (which may run eagerly inline) otherwise.
+/// Mirrors `scanner.zig`'s helper of the same name/shape.
+fn spawn(group: *Io.Group, io: Io, function: anytype, args: std.meta.ArgsTuple(@TypeOf(function))) void {
+    group.concurrent(io, function, args) catch group.async(io, function, args);
+}
+
+/// Follows OSV pagination to completion for `pending`. Each round fans out
+/// one concurrent follow-up request per still-paginating query (one
+/// `page_token` each) via `Io.Group`, with a private arena per task, exactly
+/// like `scanner.zig`'s `scanLayerTask`/`osvChunkTask` spawn+slot+merge
+/// pattern. Merged vulnerabilities are appended to `vulns[idx]`; a follow-up
+/// response that itself carries a `next_page_token` re-enters `pending` for
+/// the next round. Returns once no query has a token left.
+fn followPagination(
+    arena: std.mem.Allocator,
+    io: Io,
+    base_url: []const u8,
+    queries: []const Query,
+    vulns: []std.ArrayList(VulnRef),
+    pending: *std.ArrayList(Pending),
+) !void {
+    while (pending.items.len > 0) {
+        const round = try arena.dupe(Pending, pending.items);
+        pending.clearRetainingCapacity();
+
+        const slots = try arena.alloc(PageSlot, round.len);
+        for (slots) |*slot| slot.* = .{ .arena = .init(std.heap.smp_allocator) };
+        defer for (slots) |*slot| slot.arena.deinit();
+
+        var group: Io.Group = .init;
+        for (round, slots) |p, *slot| {
+            var query = queries[p.idx];
+            query.page_token = p.token;
+            spawn(&group, io, paginationTask, .{ io, base_url, query, slot });
+        }
+        try group.await(io);
+
+        for (round, slots) |p, *slot| {
+            if (slot.err) |err| return err;
+            if (slot.vulns.len > 0) {
+                const out = try arena.alloc(VulnRef, slot.vulns.len);
+                for (slot.vulns, out) |v, *o| o.* = .{
+                    .id = try arena.dupe(u8, v.id),
+                    .modified = try arena.dupe(u8, v.modified),
+                };
+                try vulns[p.idx].appendSlice(arena, out);
+            }
+            if (slot.next_page_token) |tok| {
+                try pending.append(arena, .{ .idx = p.idx, .token = try arena.dupe(u8, tok) });
+            }
+        }
+    }
+}
+
+/// Concurrent task: fetch one more page for a single still-paginating query.
+/// Writes only to `slot`.
+fn paginationTask(io: Io, base_url: []const u8, query: Query, slot: *PageSlot) void {
+    paginationTaskFallible(io, base_url, query, slot) catch |err| {
+        slot.err = err;
+    };
+}
+
+fn paginationTaskFallible(io: Io, base_url: []const u8, query: Query, slot: *PageSlot) !void {
+    const gpa = slot.arena.allocator();
+
+    const body = try std.json.Stringify.valueAlloc(gpa, Payload{ .queries = &.{query} }, .{
+        .emit_null_optional_fields = false,
     });
-    if (result.status != .ok) {
-        std.log.err("OSV querybatch returned {d}: {s}", .{
-            @intFromEnum(result.status),
+    var response: Io.Writer.Allocating = .init(gpa);
+    const status = try fetchWithRetry(gpa, io, base_url, body, &response);
+    if (status != .ok) {
+        std.log.err("OSV querybatch page request returned {d}: {s}", .{
+            @intFromEnum(status),
             response.written(),
         });
         return error.OsvRequestFailed;
     }
 
-    const parsed = try std.json.parseFromSliceLeaky(BatchResponse, arena, response.written(), .{
+    const parsed = try std.json.parseFromSliceLeaky(BatchResponse, gpa, response.written(), .{
         .ignore_unknown_fields = true,
     });
-    if (parsed.results.len != packages.len) return error.OsvResultCountMismatch;
+    if (parsed.results.len != 1) return error.OsvResultCountMismatch;
+    slot.vulns = parsed.results[0].vulns orelse &.{};
+    slot.next_page_token = parsed.results[0].next_page_token;
+}
 
-    var findings: std.ArrayList(types.Finding) = .empty;
-    for (packages, parsed.results) |pkg, res| {
-        const vulns = res.vulns orelse continue;
-        if (vulns.len == 0) continue;
-        // TODO: follow next_page_token for packages with many vulnerabilities.
-        const out = try arena.alloc(types.Vulnerability, vulns.len);
-        for (vulns, out) |v, *o| o.* = .{ .id = v.id, .modified = v.modified };
-        try findings.append(arena, .{ .package = pkg, .vulns = out });
+fn isRetryableStatus(status: std.http.Status) bool {
+    return status == .too_many_requests or
+        (@intFromEnum(status) >= 500 and @intFromEnum(status) < 600);
+}
+
+/// POSTs `body` as JSON to `url` (a fresh `std.http.Client` per attempt,
+/// allocated from `gpa`), retrying up to `max_attempts` attempts total when
+/// the response status is HTTP 429 or 5xx. Sleeps `200ms * 2^attempt` plus
+/// up to ±25% random jitter between attempts, via `io`'s clock/sleep
+/// capability (`Io.Clock.Duration.sleep`) — this codebase's `std.Io` idiom
+/// for timing, not a direct OS sleep. Non-retryable statuses (any 4xx other
+/// than 429) are returned immediately without retrying; callers are
+/// responsible for treating a non-`.ok` status as fatal. Exhausting all
+/// `max_attempts` on a retryable status returns `error.OsvRequestFailed`.
+///
+/// `response` is cleared before each attempt and holds the last attempt's
+/// body when this returns.
+fn fetchWithRetry(
+    gpa: std.mem.Allocator,
+    io: Io,
+    url: []const u8,
+    body: []const u8,
+    response: *Io.Writer.Allocating,
+) !std.http.Status {
+    var attempt: usize = 0;
+    while (true) : (attempt += 1) {
+        response.clearRetainingCapacity();
+
+        var client: std.http.Client = .{ .allocator = gpa, .io = io };
+        defer client.deinit();
+        const result = try client.fetch(.{
+            .location = .{ .url = url },
+            .method = .POST,
+            .payload = body,
+            .headers = .{ .content_type = .{ .override = "application/json" } },
+            .response_writer = &response.writer,
+        });
+        if (!isRetryableStatus(result.status)) return result.status;
+
+        if (attempt + 1 >= max_attempts) {
+            // Logged at `.warn`, not `.err`: this failure is also returned
+            // as `error.OsvRequestFailed`, so the caller (which decides
+            // whether it's fatal — see `queryBatch`'s doc comment) is the
+            // one that should log it at `.err` severity if it treats it as
+            // fatal, rather than this helper logging it twice.
+            std.log.warn("OSV querybatch failed after {d} attempts, last status {d}: {s}", .{
+                max_attempts,
+                @intFromEnum(result.status),
+                response.written(),
+            });
+            return error.OsvRequestFailed;
+        }
+
+        std.log.warn("OSV querybatch returned {d}, retrying (attempt {d}/{d})", .{
+            @intFromEnum(result.status),
+            attempt + 2,
+            max_attempts,
+        });
+        try backoffDelay(io, attempt).sleep(io);
     }
-    return findings.toOwnedSlice(arena);
+}
+
+/// `200ms * 2^attempt`, plus up to ±25% random jitter, as an `Io.Clock`
+/// duration ready to `.sleep(io)`.
+fn backoffDelay(io: Io, attempt: usize) Io.Clock.Duration {
+    const shift: u6 = @intCast(attempt);
+    const base_ns: i64 = (@as(i64, base_backoff_ms) * std.time.ns_per_ms) << shift;
+
+    // Seed from the Io-provided clock (this codebase has no other source of
+    // entropy/time — see research.md §7) mixed with the attempt number and
+    // thread id, so concurrent retries on different tasks don't line up.
+    const ts = Io.Clock.awake.now(io);
+    const seed: u64 = @as(u64, @truncate(@as(u128, @bitCast(@as(i128, ts.nanoseconds))))) ^
+        (@as(u64, attempt) *% 0x9E3779B97F4A7C15) ^
+        @as(u64, std.Thread.getCurrentId());
+    var prng = std.Random.DefaultPrng.init(seed);
+    const jitter_max = @divTrunc(base_ns, 4);
+    const jitter = prng.random().intRangeAtMost(i64, -jitter_max, jitter_max);
+
+    return .{ .raw = .fromNanoseconds(@as(i96, base_ns + jitter)), .clock = .awake };
+}
+
+const testing = std.testing;
+const net = Io.net;
+
+/// A single scripted HTTP response for the test loopback server below.
+const TestResponse = struct {
+    status: std.http.Status,
+    body: []const u8,
+};
+
+const ServerSlot = struct {
+    err: ?anyerror = null,
+};
+
+/// Test-only loopback HTTP server: serves exactly `responses.len` requests,
+/// one accepted connection per scripted response, then returns. Used so
+/// `queryBatch`'s pagination/retry tests never reach the real network
+/// (Constitution Principle IV).
+fn serveScriptedResponses(io: Io, server: *net.Server, responses: []const TestResponse, slot: *ServerSlot) void {
+    for (responses) |resp| {
+        serveOne(io, server, resp) catch |err| {
+            slot.err = err;
+            return;
+        };
+    }
+}
+
+fn serveOne(io: Io, server: *net.Server, resp: TestResponse) !void {
+    var stream = try server.accept(io);
+    defer stream.close(io);
+
+    var recv_buffer: [8192]u8 = undefined;
+    var send_buffer: [8192]u8 = undefined;
+    var conn_reader = stream.reader(io, &recv_buffer);
+    var conn_writer = stream.writer(io, &send_buffer);
+    var http_server: std.http.Server = .init(&conn_reader.interface, &conn_writer.interface);
+
+    var request = try http_server.receiveHead();
+    try request.respond(resp.body, .{
+        .status = resp.status,
+        .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }},
+    });
+}
+
+/// A loopback listener bound to an ephemeral port, with
+/// `serveScriptedResponses` already spawned against it via `group`.
+///
+/// `threaded`/`io` are deliberately *not* part of this struct: `Io.Threaded`
+/// captures its own address in the `Io` value returned by `.io()`, so it
+/// must stay pinned at the call site's address for as long as `io` (or
+/// anything derived from it) is used — a test creates its own `var
+/// threaded: Io.Threaded` and passes `io` in here, rather than this helper
+/// owning (and thus potentially relocating, by being returned by value)
+/// the `Threaded` instance itself.
+const TestServer = struct {
+    server: net.Server,
+    group: Io.Group,
+    slot: ServerSlot,
+    base_url: []const u8,
+
+    /// Binds a loopback listener and spawns `serveScriptedResponses`
+    /// against it, ready for a `queryBatch` call to point at `base_url`.
+    fn start(arena: std.mem.Allocator, io: Io) !TestServer {
+        var addr: net.IpAddress = .{ .ip4 = .loopback(0) };
+        const server = try addr.listen(io, .{ .reuse_address = true });
+        const base_url = try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}/v1/querybatch", .{
+            server.socket.address.getPort(),
+        });
+        return .{ .server = server, .group = .init, .slot = .{}, .base_url = base_url };
+    }
+
+    /// Spawns the scripted server task. Must be called after `self` has
+    /// reached its final address (i.e. not on a value about to be
+    /// returned/copied), since `group`/`slot` are passed to the task by
+    /// pointer.
+    fn serve(self: *TestServer, io: Io, responses: []const TestResponse) void {
+        spawn(&self.group, io, serveScriptedResponses, .{ io, &self.server, responses, &self.slot });
+    }
+
+    /// Waits for the scripted server to finish, then tears everything down.
+    /// Called after the `queryBatch` call under test has returned.
+    fn finish(self: *TestServer, io: Io) !void {
+        try self.group.await(io);
+        self.server.deinit(io);
+        if (self.slot.err) |err| return err;
+    }
+};
+
+test "queryBatch follows pagination to completion" {
+    var arena_instance: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // Fixtures mirror testdata/osv/page1.json and testdata/osv/page2.json.
+    const page1 =
+        \\{"results":[{"vulns":[{"id":"GHSA-aaaa-bbbb-cccc","modified":"2024-01-01T00:00:00Z"}],"next_page_token":"TOKEN1"}]}
+    ;
+    const page2 =
+        \\{"results":[{"vulns":[{"id":"GHSA-dddd-eeee-ffff","modified":"2024-02-01T00:00:00Z"}]}]}
+    ;
+    const responses = [_]TestResponse{
+        .{ .status = .ok, .body = page1 },
+        .{ .status = .ok, .body = page2 },
+    };
+
+    var srv = try TestServer.start(arena, io);
+    srv.serve(io, &responses);
+
+    const packages = [_]types.Package{
+        .{ .name = "libfoo", .version = "1.0.0", .ecosystem = .alpine },
+    };
+    const findings = try queryBatch(arena, io, &packages, null, .{ .base_url = srv.base_url });
+
+    try srv.finish(io);
+
+    try testing.expectEqual(@as(usize, 1), findings.len);
+    try testing.expectEqualStrings("libfoo", findings[0].package.name);
+    try testing.expectEqual(@as(usize, 2), findings[0].vulns.len);
+    try testing.expectEqualStrings("GHSA-aaaa-bbbb-cccc", findings[0].vulns[0].id);
+    try testing.expectEqualStrings("GHSA-dddd-eeee-ffff", findings[0].vulns[1].id);
+}
+
+test "queryBatch retries on 429 then succeeds" {
+    var arena_instance: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    const responses = [_]TestResponse{
+        .{ .status = .too_many_requests, .body = "" },
+        .{ .status = .too_many_requests, .body = "" },
+        .{ .status = .ok, .body = "{\"results\":[{}]}" },
+    };
+
+    var srv = try TestServer.start(arena, io);
+    srv.serve(io, &responses);
+
+    const packages = [_]types.Package{
+        .{ .name = "libbar", .version = "2.0.0", .ecosystem = .debian },
+    };
+    const findings = try queryBatch(arena, io, &packages, null, .{ .base_url = srv.base_url });
+
+    try srv.finish(io);
+
+    try testing.expectEqual(@as(usize, 0), findings.len);
+}
+
+test "queryBatch fails after exhausting retries" {
+    var arena_instance: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    const responses = [_]TestResponse{
+        .{ .status = .too_many_requests, .body = "" },
+        .{ .status = .too_many_requests, .body = "" },
+        .{ .status = .too_many_requests, .body = "" },
+    };
+
+    var srv = try TestServer.start(arena, io);
+    srv.serve(io, &responses);
+
+    const packages = [_]types.Package{
+        .{ .name = "libbaz", .version = "3.0.0", .ecosystem = .rpm },
+    };
+    try testing.expectError(
+        error.OsvRequestFailed,
+        queryBatch(arena, io, &packages, null, .{ .base_url = srv.base_url }),
+    );
+
+    try srv.finish(io);
 }

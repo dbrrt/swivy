@@ -71,6 +71,9 @@ just test
 Both must pass offline. `zig build test` should complete in well under 30s
 per spec SC-004, including all new fixtures.
 
+Observed 2026-09-24 on the implementation machine: 22 tests, 1.2s wall
+(cached compile), all fixtures included.
+
 ## Parity check (manual, needs Trivy + Docker/registry access — not part of
 `zig build test`)
 

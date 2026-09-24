@@ -183,7 +183,7 @@ pub fn scanImageTar(
         for (osv_slots, 0..) |*slot, i| {
             const start = i * chunk_size;
             const end = @min(start + chunk_size, packages.items.len);
-            spawn(&osv_group, io, osvChunkTask, .{ io, packages.items[start..end], slot });
+            spawn(&osv_group, io, osvChunkTask, .{ io, packages.items[start..end], os_release, slot });
         }
         try osv_group.await(io);
 
@@ -271,8 +271,8 @@ fn scanLayer(io: Io, tar_path: []const u8, layer_path: []const u8, layer_index: 
 }
 
 /// Concurrent task: query OSV.dev for one chunk of packages.
-fn osvChunkTask(io: Io, packages: []const types.Package, slot: *OsvSlot) void {
-    slot.findings = osv.queryBatch(slot.arena.allocator(), io, packages) catch |err| {
+fn osvChunkTask(io: Io, packages: []const types.Package, os_release: ?osrelease.OsRelease, slot: *OsvSlot) void {
+    slot.findings = osv.queryBatch(slot.arena.allocator(), io, packages, os_release, .{}) catch |err| {
         slot.err = err;
         return;
     };

@@ -266,13 +266,13 @@ failures with bounded exponential backoff plus jitter (research.md §7).
 from both pages; simulated 429s retry then succeed or fail after 3 attempts
 (quickstart.md Scenario 4).
 
-- [ ] T031 [US4] Add a `fetchWithRetry` helper in `src/osv.zig` that wraps
+- [x] T031 [US4] Add a `fetchWithRetry` helper in `src/osv.zig` that wraps
       the existing `client.fetch` call: on HTTP 429 or 5xx, retry up to 3
       attempts total, sleeping `200ms * 2^attempt` plus up to ±25% random
       jitter between attempts (FR-008, spec Clarifications 2026-09-24);
       non-retryable statuses (4xx other than 429) return immediately without
       retrying; exhausting retries returns `error.OsvRequestFailed`.
-- [ ] T032 [US4] Rewrite `queryBatch` in `src/osv.zig` to: (1) send the
+- [x] T032 [US4] Rewrite `queryBatch` in `src/osv.zig` to: (1) send the
       initial batch through `fetchWithRetry`; (2) collect every query whose
       `QueryResult.next_page_token` is non-null; (3) if any remain, issue
       concurrent follow-up `querybatch` requests (one per still-paginating
@@ -280,15 +280,15 @@ from both pages; simulated 429s retry then succeed or fail after 3 attempts
       merging returned `vulns` into the corresponding package's finding
       across pages, and repeating until no `next_page_token` remains
       (FR-007; contracts/module-functions.md "osv.zig" postcondition).
-- [ ] T033 [P] [US4] Add fixture files `testdata/osv/page1.json` and
+- [x] T033 [P] [US4] Add fixture files `testdata/osv/page1.json` and
       `testdata/osv/page2.json` (recorded-shape `BatchResponse` JSON, page 1
       carrying a `next_page_token` for one query, page 2 its continuation).
-- [ ] T034 [US4] Add `test "queryBatch follows pagination"` in `src/osv.zig`
+- [x] T034 [US4] Add `test "queryBatch follows pagination"` in `src/osv.zig`
       using a test-only HTTP transport (or a loopback `std.http.Server`
       fixture serving `testdata/osv/page1.json` then `page2.json`) asserting
       the merged finding list contains vulnerabilities from both pages, with
       no request reaching the real OSV.dev host.
-- [ ] T035 [P] [US4] Add `test "queryBatch retries transient failures"` in
+- [x] T035 [P] [US4] Add `test "queryBatch retries transient failures"` in
       `src/osv.zig` using the same test transport, serving two 429 responses
       followed by a 200, asserting the call succeeds; and a second case
       serving three consecutive 429s asserting `error.OsvRequestFailed`.
@@ -300,10 +300,10 @@ covered offline (User Story 4 Acceptance Scenarios 1-2).
 
 ## Phase 7: Polish & Cross-Cutting Concerns
 
-- [ ] T036 [P] Update `specs/ROADMAP.md`'s status table: mark wave 1's
+- [x] T036 [P] Update `specs/ROADMAP.md`'s status table: mark wave 1's
       Clarified/Plan/Tasks columns done.
-- [ ] T037 [P] Run `just fmt` and `just fmt-check` across all changed files.
-- [ ] T038 Run full `zig build test` and confirm it completes in well under
+- [x] T037 [P] Run `just fmt` and `just fmt-check` across all changed files.
+- [x] T038 Run full `zig build test` and confirm it completes in well under
       30s per spec SC-004; record the observed time in a short note in
       `specs/001-os-detection-layer-semantics/quickstart.md`'s "Full
       validation" section.
