@@ -26,6 +26,7 @@ const partition = @import("partition.zig");
 const scheme_mod = @import("version/scheme.zig");
 const Scheme = scheme_mod.Scheme;
 const Io = std.Io;
+const publish = @import("publish.zig");
 
 // ---------------------------------------------------------------------
 // §4.2 shard sizing
@@ -678,8 +679,8 @@ pub fn writeShard(opts: WriteShardOptions) !WriteShardResult {
         .bucket_lo = opts.plan.bucket_lo,
         .bucket_hi = opts.plan.bucket_hi,
         .hash_algo = format.hash_algo_xxhash3_64,
-        .name_norm_version = 1,
-        .encoders_version = 1,
+        .name_norm_version = format.current_name_norm_version,
+        .encoders_version = format.current_encoders_version,
         .default_scheme = @intFromEnum(opts.default_scheme),
         .name_norm = opts.name_norm,
         .flags = (if (has_raw_fallback) format.shard_flag_has_raw_fallback else 0) |
@@ -726,6 +727,7 @@ pub fn writeShard(opts: WriteShardOptions) !WriteShardResult {
     try atomic_file.file.writePositionalAll(opts.io, body.items, format.shard_body_off);
     try atomic_file.file.sync(opts.io);
     try atomic_file.link(opts.io);
+    try publish.checkFault(.after_shard_link);
 
     return .{ .row = shardRow(opts, header, opts.built_generation), .hard_linked = false };
 }

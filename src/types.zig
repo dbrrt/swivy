@@ -90,6 +90,21 @@ pub const Package = struct {
     /// this field gaining a default, so every existing `Package` literal
     /// keeps compiling unchanged and simply reads `path == ""`.
     path: []const u8 = "",
+    /// The OSV *source* package name (spec 004 FR-012), when it differs
+    /// from `name` and the installed package database recorded one:
+    /// dpkg's `Source:` field (Debian/Ubuntu binary packages are often
+    /// built from a differently-named source package OSV.dev indexes
+    /// advisories under) and apk's `o:` origin field. `null` when the
+    /// database has no such field (rpm today; a dpkg/apk record whose
+    /// source name equals its binary name) — every OSV.dev/db/match.zig
+    /// query then falls back to `name` itself, so this field's absence
+    /// never changes query behaviour, only widens it when present.
+    source_name: ?[]const u8 = null,
+    /// The source package's own version, when dpkg's `Source:` line
+    /// carried one in parentheses (`Source: name (version)`) — otherwise
+    /// `null`, meaning "use `version`" (apk's origin field never carries a
+    /// separate version; the origin and the binary package share one).
+    source_version: ?[]const u8 = null,
 };
 
 /// A vulnerability reference returned by OSV.dev.

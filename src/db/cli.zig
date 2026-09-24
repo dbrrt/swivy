@@ -1,0 +1,819 @@
+//! `z2 db update|status|verify|gc|rollback` — the CLI surface over
+//! `update.zig` (build/refresh), `publish.zig` (gc/rollback/locking) and
+//! `manifest.zig`/`current.zig` (status/verify) — spec 004 T026, FR-009,
+//! FR-016. `main.zig` dispatches `z2 db <subcommand> [args...]` straight to
+//! `run` below; every subcommand resolves its own `--db-dir` (default
+//! `resolveDbDir`'s `$XDG_CACHE_HOME/z2/db`, spec.md's Assumptions) rather
+//! than `main.zig` parsing one shared flag, so this file stays a
+//! self-contained, independently testable CLI module — the same shape
+//! `main.zig`'s own `scan` argument parsing already has.
+//!
+//! Exit codes (FR-016, and this file's own choices for the subcommands
+//! FR-016 doesn't cover): `update` is 0 when every ecosystem is fresh or
+//! unchanged, 1 when any was carried forward after a failure, 75 when
+//! another update holds `UPDATE.lock` (`--wait` blocks instead of failing
+//! immediately). `status`/`verify` are 0 when the database is present,
+//! fresh (`status`) or byte-clean (`verify`), 1 otherwise — including "no
+//! database at all", which is a reportable, non-zero-exit condition for a
+//! health-check-style command rather than a hard error. `gc`/`rollback`
+//! are 0 on success; a missing database is a no-op (0) for `gc` (nothing
+//! to reclaim) and a real error for `rollback` (nothing to roll back to).
+
+const std = @import("std");
+const Io = std.Io;
+const format = @import("format.zig");
+const current_mod = @import("current.zig");
+const manifest_mod = @import("manifest.zig");
+const publish = @import("publish.zig");
+const update = @import("update.zig");
+const fetch = @import("fetch.zig");
+const names_mod = @import("names.zig");
+
+pub const usage =
+    \\usage: z2 db update   [--db-dir <dir>] [--ecosystems <a,b,c>] [--base-url <url>]
+    \\                       [--parallel <n>] [--shard-bytes <n>] [--gc-grace <seconds>]
+    \\                       [--wait[=<seconds>]] [--timings]
+    \\       z2 db status   [--db-dir <dir>] [--db-max-age <seconds>] [--ecosystems]
+    \\       z2 db verify   [--db-dir <dir>]
+    \\       z2 db gc       [--db-dir <dir>] [--gc-grace <seconds>]
+    \\       z2 db rollback [--db-dir <dir>]
+    \\
+;
+
+/// The default database location (spec.md's Assumptions):
+/// `$XDG_CACHE_HOME/z2/db`, falling back to `$HOME/.cache/z2/db` — the
+/// exact convention `layercache.resolveLayersDir` already established for
+/// the layer-metadata cache, mirrored here so `--db-dir`'s absence behaves
+/// identically to `--no-cache`'s absence.
+pub fn resolveDbDir(arena: std.mem.Allocator, environ_map: *const std.process.Environ.Map) ![]const u8 {
+    if (environ_map.get("XDG_CACHE_HOME")) |xdg| {
+        if (xdg.len > 0) return std.fs.path.join(arena, &.{ xdg, "z2", "db" });
+    }
+    const home = environ_map.get("HOME") orelse return error.NoHomeDir;
+    return std.fs.path.join(arena, &.{ home, ".cache", "z2", "db" });
+}
+
+/// Default freshness threshold (FR-010's `--db-max-age`), shared by `scan`
+/// (`scanner.Options.db_max_age_ns`) and `db status`'s own freshness check.
+pub const default_max_age_ns: u64 = 7 * std.time.ns_per_day;
+
+/// Base ecosystems `db update` fetches when `--ecosystems` isn't given:
+/// every ecosystem string `types.Ecosystem.osvName()` can produce today
+/// (design.md §13 Q4's "default ecosystem scope" open question, resolved
+/// here as "everything z2 can already inventory" now that wave 5 landed
+/// every language-ecosystem analyzer this list needs).
+pub const default_ecosystems = [_][]const u8{
+    "Alpine", "Debian", "Red Hat", "npm", "PyPI", "Maven", "RubyGems", "Go", "crates.io",
+};
+
+/// Runs `z2 db <subcommand> [args...]`. `args` is the whole process
+/// argument vector (`args[0]` the program name, `args[1] == "db"`,
+/// `args[2]` the subcommand, `args[3..]` its own flags) — the same
+/// convention `main.zig`'s `scan` argument loop uses. Returns the process
+/// exit code; a usage/argument error is `error.Usage` after printing a
+/// message on stderr, exactly like `main.zig`'s own `fail`, so `main.zig`
+/// can `try` this call without any extra handling.
+pub fn run(
+    arena: std.mem.Allocator,
+    io: Io,
+    args: []const [:0]const u8,
+    environ_map: *const std.process.Environ.Map,
+    stdout: *Io.Writer,
+) !u8 {
+    if (args.len < 3) return fail(usage, .{});
+    const sub = args[2];
+    const rest = args[3..];
+    if (std.mem.eql(u8, sub, "update")) return runUpdate(arena, io, rest, environ_map, stdout);
+    if (std.mem.eql(u8, sub, "status")) return runStatus(arena, io, rest, environ_map, stdout);
+    if (std.mem.eql(u8, sub, "verify")) return runVerify(arena, io, rest, environ_map, stdout);
+    if (std.mem.eql(u8, sub, "gc")) return runGc(arena, io, rest, environ_map, stdout);
+    if (std.mem.eql(u8, sub, "rollback")) return runRollback(arena, io, rest, environ_map, stdout);
+    return fail("unknown db subcommand: {s}\n{s}", .{ sub, usage });
+}
+
+fn fail(comptime fmt: []const u8, fmt_args: anytype) error{Usage} {
+    std.debug.print(fmt, fmt_args);
+    return error.Usage;
+}
+
+fn nextArg(args: []const [:0]const u8, i: *usize) ![]const u8 {
+    i.* += 1;
+    if (i.* >= args.len) return fail("missing value for {s}\n", .{args[i.* - 1]});
+    return args[i.*];
+}
+
+/// Splits a comma-separated flag value into an arena-owned slice of
+/// non-empty entries, in argument order (mirrors `main.zig`'s
+/// `splitList`, kept as its own small copy the way this codebase's other
+/// per-file argument helpers already are — see `update.zig`'s `ecoSlug`
+/// versus `reader.zig`'s `slugAlloc` for the established precedent).
+fn splitCsv(arena: std.mem.Allocator, value: []const u8) ![]const []const u8 {
+    var list: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, value, ',');
+    while (it.next()) |tok| {
+        if (tok.len == 0) continue;
+        try list.append(arena, tok);
+    }
+    return list.toOwnedSlice(arena);
+}
+
+fn openOrCreateDbDir(io: Io, path: []const u8) !Io.Dir {
+    return Io.Dir.cwd().createDirPathOpen(io, path, .{ .open_options = .{ .iterate = true } });
+}
+
+/// Every gen-directory read in this file needs 8-byte alignment before
+/// `manifest_mod.parse`'s bounds/alignment-checked accessors touch it — a
+/// generic allocator has no reason to over-align a plain `[]u8` request
+/// (see `publish.zig`'s `readManifestBytes` doc comment for the full
+/// story of the real bug this once caused).
+fn readManifestBytes(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, generation: u64) ![]align(@alignOf(format.ManifestHeader)) u8 {
+    var name_buf: [current_mod.gen_dir_name_len]u8 = undefined;
+    const gen_name = current_mod.formatGenDir(&name_buf, generation);
+    var gen_dir = try db_dir.openDir(io, gen_name, .{});
+    defer gen_dir.close(io);
+    return gen_dir.readFileAllocOptions(io, "MANIFEST.z2m", gpa, .unlimited, .of(format.ManifestHeader), null);
+}
+
+fn ecoSlug(buf: []u8, name: []const u8) []const u8 {
+    for (name, 0..) |c, i| {
+        buf[i] = switch (c) {
+            ' ', ':', '/' => '_',
+            else => c,
+        };
+    }
+    return buf[0..name.len];
+}
+
+// ---------------------------------------------------------------------
+// `z2 db update`
+// ---------------------------------------------------------------------
+
+fn runUpdate(
+    arena: std.mem.Allocator,
+    io: Io,
+    args: []const [:0]const u8,
+    environ_map: *const std.process.Environ.Map,
+    stdout: *Io.Writer,
+) !u8 {
+    var db_dir_path: ?[]const u8 = null;
+    var ecosystems: []const []const u8 = &default_ecosystems;
+    var base_url: []const u8 = fetch.default_base_url;
+    var parallel: u32 = 4;
+    var shard_bytes: u64 = 16 * 1024 * 1024;
+    var gc_grace_ns: u64 = 10 * std.time.ns_per_min;
+    var timings = false;
+    var wait = false;
+    var wait_deadline: ?Io.Timestamp = null;
+
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "--db-dir")) {
+            db_dir_path = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--ecosystems")) {
+            ecosystems = try splitCsv(arena, try nextArg(args, &i));
+        } else if (std.mem.eql(u8, arg, "--base-url")) {
+            base_url = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--parallel")) {
+            parallel = std.fmt.parseInt(u32, try nextArg(args, &i), 10) catch return fail("invalid --parallel value\n", .{});
+        } else if (std.mem.eql(u8, arg, "--shard-bytes")) {
+            shard_bytes = std.fmt.parseInt(u64, try nextArg(args, &i), 10) catch return fail("invalid --shard-bytes value\n", .{});
+        } else if (std.mem.eql(u8, arg, "--gc-grace")) {
+            const secs = std.fmt.parseInt(u64, try nextArg(args, &i), 10) catch return fail("invalid --gc-grace value\n", .{});
+            gc_grace_ns = secs * std.time.ns_per_s;
+        } else if (std.mem.eql(u8, arg, "--timings")) {
+            timings = true;
+        } else if (std.mem.eql(u8, arg, "--wait")) {
+            wait = true;
+        } else if (std.mem.startsWith(u8, arg, "--wait=")) {
+            wait = true;
+            const secs = std.fmt.parseInt(u64, arg["--wait=".len..], 10) catch return fail("invalid --wait value\n", .{});
+            wait_deadline = Io.Clock.awake.now(io).addDuration(.fromSeconds(@intCast(secs)));
+        } else {
+            return fail("unknown option: {s}\n{s}", .{ arg, usage });
+        }
+    }
+
+    const dir_path = db_dir_path orelse try resolveDbDir(arena, environ_map);
+    var db_dir = try openOrCreateDbDir(io, dir_path);
+    defer db_dir.close(io);
+
+    const opts: update.Options = .{
+        .base_url = base_url,
+        .ecosystems = ecosystems,
+        .parallel = parallel,
+        .shard_bytes = shard_bytes,
+        .gc_grace_ns = gc_grace_ns,
+        .timings = timings,
+    };
+
+    // Thread-safe allocator for `runUpdate`'s own concurrent task arenas
+    // (mirrors `main.zig`'s `gpa` for the scan path).
+    const gpa = std.heap.smp_allocator;
+
+    // `--wait` is a CLI-level retry loop around `runUpdate` (its own doc
+    // comment: it acquires `UPDATE.lock` itself, non-blocking, and maps
+    // `error.AnotherUpdateRunning` to exit 75 when not waiting).
+    const poll_interval: Io.Clock.Duration = .{ .raw = .fromMilliseconds(500), .clock = .awake };
+    const result: update.Result = while (true) {
+        const r = update.runUpdate(gpa, io, db_dir, opts) catch |err| {
+            if (err != error.AnotherUpdateRunning) return err;
+            if (!wait) return 75;
+            if (wait_deadline) |dl| {
+                // `Io.Timestamp` has no `.order`/`.compare` method (only
+                // `Io.Clock.Timestamp`, a different type, does) — compare
+                // the raw nanosecond counts directly.
+                if (Io.Clock.awake.now(io).nanoseconds >= dl.nanoseconds) return 75;
+            }
+            try poll_interval.sleep(io);
+            continue;
+        };
+        break r;
+    };
+
+    try stdout.print("generation {d} (previous {d})\n", .{ result.generation, if (result.generation > 0) result.generation - 1 else 0 });
+    for (result.outcomes) |o| {
+        try stdout.print("  {s:<14} status={s:<28} shards={d:<4} advisories={d}", .{ o.name, @tagName(o.status), o.shard_count, o.advisory_count });
+        if (o.err_name) |name| try stdout.print(" error={s}", .{name});
+        try stdout.writeByte('\n');
+    }
+    if (result.timings) |t| {
+        try stdout.print(
+            "timings: fetch={d}ms partition/shard-build={d}ms publish={d}ms ecosystem_tasks={d} shard_tasks={d}\n",
+            .{
+                t.fetch_ns / std.time.ns_per_ms,
+                (t.partition_ns + t.shard_build_ns) / std.time.ns_per_ms,
+                t.publish_ns / std.time.ns_per_ms,
+                t.ecosystem_tasks,
+                t.shard_tasks,
+            },
+        );
+    }
+    try stdout.flush();
+    return if (result.any_failed) 1 else 0;
+}
+
+// ---------------------------------------------------------------------
+// `z2 db status`
+// ---------------------------------------------------------------------
+
+fn runStatus(
+    arena: std.mem.Allocator,
+    io: Io,
+    args: []const [:0]const u8,
+    environ_map: *const std.process.Environ.Map,
+    stdout: *Io.Writer,
+) !u8 {
+    var db_dir_path: ?[]const u8 = null;
+    var max_age_ns: u64 = default_max_age_ns;
+    var show_ecosystems = false;
+
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "--db-dir")) {
+            db_dir_path = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--db-max-age")) {
+            const secs = std.fmt.parseInt(u64, try nextArg(args, &i), 10) catch return fail("invalid --db-max-age value\n", .{});
+            max_age_ns = secs * std.time.ns_per_s;
+        } else if (std.mem.eql(u8, arg, "--ecosystems")) {
+            show_ecosystems = true;
+        } else {
+            return fail("unknown option: {s}\n{s}", .{ arg, usage });
+        }
+    }
+
+    const dir_path = db_dir_path orelse try resolveDbDir(arena, environ_map);
+    var db_dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return noDatabase(stdout, dir_path),
+        else => |e| return e,
+    };
+    defer db_dir.close(io);
+
+    const current = current_mod.read(io, db_dir) catch |err| switch (err) {
+        error.NoDatabase => return noDatabase(stdout, dir_path),
+        error.CorruptDb => {
+            try stdout.print("CURRENT is corrupt at {s} - try `z2 db rollback`, or rebuild with `z2 db update`\n", .{dir_path});
+            try stdout.flush();
+            return 1;
+        },
+        else => |e| return e,
+    };
+
+    const bytes = try readManifestBytes(arena, io, db_dir, current.generation);
+    const m = manifest_mod.parse(bytes) catch {
+        try stdout.print("MANIFEST.z2m for generation {d} is corrupt - try `z2 db rollback`\n", .{current.generation});
+        try stdout.flush();
+        return 1;
+    };
+
+    const now_ns: u64 = @intCast(Io.Clock.real.now(io).nanoseconds);
+    const age_ns = now_ns -| m.header.built_unix_ns;
+    const fresh = age_ns <= max_age_ns;
+
+    var age_buf: [32]u8 = undefined;
+    try stdout.print("generation:  {d}\n", .{m.header.generation});
+    try stdout.print("previous:    {d}\n", .{m.header.previous_generation});
+    try stdout.print("age:         {s} ago{s}\n", .{ formatAge(&age_buf, age_ns), if (fresh) "" else " (STALE)" });
+    try stdout.print("ecosystems:\n", .{});
+    for (m.base_ecos) |row| {
+        const name = try m.name(row.name_off);
+        const status_name: []const u8 = if (format.baseEcoStatusOf(row.status)) |s| @tagName(s) else |_| "unknown";
+        try stdout.print(
+            "  {s:<14} status={s:<28} shards={d:<4} advisories={d:<6} packages={d:<7} ranges={d:<7} dropped_git_ranges={d:<4} raw_fallback_rows={d}\n",
+            .{ name, status_name, row.shard_count, row.advisory_count, row.package_count, row.range_count, row.dropped_git_ranges, row.raw_fallback_rows },
+        );
+    }
+    if (show_ecosystems) {
+        try stdout.print("exact ecosystems:\n", .{});
+        for (m.ecos) |eco| {
+            const name = try m.name(eco.name_off);
+            try stdout.print("  {s} (advisories={d})\n", .{ name, eco.advisory_count });
+        }
+    }
+    try stdout.flush();
+    return if (fresh) 0 else 1;
+}
+
+fn noDatabase(stdout: *Io.Writer, dir_path: []const u8) !u8 {
+    try stdout.print("no database at {s} - run `z2 db update`\n", .{dir_path});
+    try stdout.flush();
+    return 1;
+}
+
+/// Renders `ns` as a compact "‹n›d‹n›h" / "‹n›h‹n›m" / "‹n›m" / "‹n›s"
+/// duration, coarsest non-zero unit first plus the next-finer one — just
+/// enough precision for a human glancing at `db status`, not a general
+/// duration formatter.
+fn formatAge(buf: []u8, ns: u64) []const u8 {
+    const secs = ns / std.time.ns_per_s;
+    const days = secs / 86400;
+    const hours = (secs % 86400) / 3600;
+    const mins = (secs % 3600) / 60;
+    const out = if (days > 0)
+        std.fmt.bufPrint(buf, "{d}d{d}h", .{ days, hours })
+    else if (hours > 0)
+        std.fmt.bufPrint(buf, "{d}h{d}m", .{ hours, mins })
+    else if (mins > 0)
+        std.fmt.bufPrint(buf, "{d}m", .{mins})
+    else
+        std.fmt.bufPrint(buf, "{d}s", .{secs});
+    return out catch "?";
+}
+
+// ---------------------------------------------------------------------
+// `z2 db verify`
+// ---------------------------------------------------------------------
+
+fn runVerify(
+    arena: std.mem.Allocator,
+    io: Io,
+    args: []const [:0]const u8,
+    environ_map: *const std.process.Environ.Map,
+    stdout: *Io.Writer,
+) !u8 {
+    var db_dir_path: ?[]const u8 = null;
+
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "--db-dir")) {
+            db_dir_path = try nextArg(args, &i);
+        } else {
+            return fail("unknown option: {s}\n{s}", .{ arg, usage });
+        }
+    }
+
+    const dir_path = db_dir_path orelse try resolveDbDir(arena, environ_map);
+    var db_dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return noDatabase(stdout, dir_path),
+        else => |e| return e,
+    };
+    defer db_dir.close(io);
+
+    const current = current_mod.read(io, db_dir) catch |err| switch (err) {
+        error.NoDatabase => return noDatabase(stdout, dir_path),
+        error.CorruptDb => {
+            try stdout.print("CURRENT is corrupt at {s}\n", .{dir_path});
+            try stdout.flush();
+            return 1;
+        },
+        else => |e| return e,
+    };
+
+    var name_buf: [current_mod.gen_dir_name_len]u8 = undefined;
+    const gen_name = current_mod.formatGenDir(&name_buf, current.generation);
+    var gen_dir = try db_dir.openDir(io, gen_name, .{});
+    defer gen_dir.close(io);
+
+    const bytes = gen_dir.readFileAllocOptions(io, "MANIFEST.z2m", arena, .unlimited, .of(format.ManifestHeader), null) catch {
+        try stdout.print("MANIFEST.z2m for generation {d} is unreadable\n", .{current.generation});
+        try stdout.flush();
+        return 1;
+    };
+    // `CURRENT`'s own binding: length and whole-file BLAKE3 (design.md
+    // §5.1 step 3), independent of the manifest's own trailer check below.
+    if (bytes.len != current.manifest_len or !format.verifyBlake3(bytes, current.manifest_blake3)) {
+        try stdout.print("MANIFEST.z2m for generation {d} does not match CURRENT's recorded length/BLAKE3\n", .{current.generation});
+        try stdout.flush();
+        return 1;
+    }
+    // `manifest_mod.parse` itself recomputes `header_crc32c` and the
+    // trailing whole-body BLAKE3 (its own doc comment) — every call is a
+    // real verification, not a cached/lazy one.
+    const m = manifest_mod.parse(bytes) catch {
+        try stdout.print("MANIFEST.z2m for generation {d} is corrupt\n", .{current.generation});
+        try stdout.flush();
+        return 1;
+    };
+
+    var checked: usize = 0;
+    var bad: usize = 0;
+    for (m.shards) |row| {
+        checked += 1;
+        var base_name: []const u8 = "?";
+        for (m.base_ecos) |b| {
+            if (b.base_eco_id == row.base_eco_id) {
+                base_name = m.name(b.name_off) catch "?";
+                break;
+            }
+        }
+        const ok = verifyShard(arena, io, gen_dir, base_name, row) catch false;
+        if (!ok) {
+            bad += 1;
+            try stdout.print("CORRUPT shard {s}/s{d:0>3}.z2s\n", .{ base_name, row.shard_index });
+        }
+    }
+    try stdout.print("generation {d}: {d} shard(s) checked, {d} corrupt\n", .{ current.generation, checked, bad });
+    try stdout.flush();
+    return if (bad == 0) 0 else 1;
+}
+
+/// Recomputes every hash/CRC a normal `reader.zig` open trusts without
+/// rehashing (design.md §5.1 step 4's "no rehash" note on `body_blake3`)
+/// or checks only lazily on touch (`match.zig`'s `verifyPage`): the header
+/// CRC, the body BLAKE3 over the *whole* body, the PAGE_CRC section's own
+/// CRC, and every individual page's CRC-32C against its PAGE_CRC entry —
+/// FR-009's "`z2 db verify` recomputes every body hash and page CRC".
+fn verifyShard(arena: std.mem.Allocator, io: Io, gen_dir: Io.Dir, base_name: []const u8, row: format.ShardRow) !bool {
+    if (base_name.len > names_mod.max_name_len) return false;
+    var slug_buf: [names_mod.max_name_len]u8 = undefined;
+    const slug = ecoSlug(slug_buf[0..base_name.len], base_name);
+    var eco_dir = gen_dir.openDir(io, slug, .{}) catch return false;
+    defer eco_dir.close(io);
+
+    var file_buf: [16]u8 = undefined;
+    const file_name = std.fmt.bufPrint(&file_buf, "s{d:0>3}.z2s", .{row.shard_index}) catch return false;
+    const bytes = eco_dir.readFileAllocOptions(io, file_name, arena, .unlimited, .of(format.ShardHeader), null) catch return false;
+
+    if (bytes.len < @sizeOf(format.ShardHeader)) return false;
+    const header = std.mem.bytesToValue(format.ShardHeader, bytes[0..@sizeOf(format.ShardHeader)]);
+    if (!std.mem.eql(u8, header.magic[0..3], "Z2S") or header.magic[3] != format.format_major) return false;
+    if (header.header_len != @sizeOf(format.ShardHeader)) return false;
+    if (header.byte_order != format.byte_order_marker) return false;
+    if (!format.verifyCrc32c(bytes[0..160], header.header_crc32c)) return false;
+    if (header.base_eco_id != row.base_eco_id or header.shard_index != row.shard_index) return false;
+    if (header.file_len != bytes.len or header.file_len != row.file_len) return false;
+    if (header.built_generation != row.built_generation) return false;
+    if (!std.mem.eql(u8, &header.body_blake3, &row.body_blake3)) return false;
+    if (header.page_crc_crc32c != row.page_crc_crc32c) return false;
+
+    // The real rehash: recompute BLAKE3 over the whole body and compare —
+    // unlike `reader.zig`'s open path, which only compares the header's
+    // and the manifest row's *stored* copies of this hash to each other.
+    if (!format.verifyBlake3(bytes[format.shard_body_off..], header.body_blake3)) return false;
+
+    const section_table = std.mem.bytesToValue(
+        [format.shard_section_count]format.SectionEntry,
+        bytes[format.shard_section_table_off..][0 .. format.shard_section_count * @sizeOf(format.SectionEntry)],
+    );
+    const pc_entry = section_table[@intFromEnum(format.Section.page_crc)];
+    const pc_off = std.math.cast(usize, pc_entry.off) orelse return false;
+    const pc_len = std.math.cast(usize, pc_entry.len) orelse return false;
+    if (pc_off > bytes.len or pc_len > bytes.len - pc_off) return false;
+    const page_crc_bytes = bytes[pc_off .. pc_off + pc_len];
+    if (!format.verifyCrc32c(page_crc_bytes, header.page_crc_crc32c)) return false;
+
+    var p: u32 = 0;
+    while (p < header.page_count) : (p += 1) {
+        const start = format.shard_body_off + @as(u64, p) * format.shard_page_size;
+        const end = start + format.shard_page_size;
+        if (end > bytes.len) return false;
+        const want_off = pc_off + @as(usize, p) * 4;
+        if (want_off + 4 > bytes.len) return false;
+        const want = std.mem.readInt(u32, bytes[want_off..][0..4], .little);
+        const got = format.crc32c(bytes[@intCast(start)..@intCast(end)]);
+        if (got != want) return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------
+// `z2 db gc` / `z2 db rollback`
+// ---------------------------------------------------------------------
+
+fn runGc(
+    arena: std.mem.Allocator,
+    io: Io,
+    args: []const [:0]const u8,
+    environ_map: *const std.process.Environ.Map,
+    stdout: *Io.Writer,
+) !u8 {
+    var db_dir_path: ?[]const u8 = null;
+    var grace_ns: u64 = 10 * std.time.ns_per_min;
+
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "--db-dir")) {
+            db_dir_path = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--gc-grace")) {
+            const secs = std.fmt.parseInt(u64, try nextArg(args, &i), 10) catch return fail("invalid --gc-grace value\n", .{});
+            grace_ns = secs * std.time.ns_per_s;
+        } else {
+            return fail("unknown option: {s}\n{s}", .{ arg, usage });
+        }
+    }
+
+    const dir_path = db_dir_path orelse try resolveDbDir(arena, environ_map);
+    var db_dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => {
+            try stdout.print("no database at {s}: nothing to reclaim\n", .{dir_path});
+            try stdout.flush();
+            return 0;
+        },
+        else => |e| return e,
+    };
+    defer db_dir.close(io);
+
+    try publish.gc(std.heap.smp_allocator, io, db_dir, .{ .grace_ns = grace_ns });
+    try stdout.print("gc complete\n", .{});
+    try stdout.flush();
+    return 0;
+}
+
+fn runRollback(
+    arena: std.mem.Allocator,
+    io: Io,
+    args: []const [:0]const u8,
+    environ_map: *const std.process.Environ.Map,
+    stdout: *Io.Writer,
+) !u8 {
+    var db_dir_path: ?[]const u8 = null;
+
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "--db-dir")) {
+            db_dir_path = try nextArg(args, &i);
+        } else {
+            return fail("unknown option: {s}\n{s}", .{ arg, usage });
+        }
+    }
+
+    const dir_path = db_dir_path orelse try resolveDbDir(arena, environ_map);
+    var db_dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return noDatabase(stdout, dir_path),
+        else => |e| return e,
+    };
+    defer db_dir.close(io);
+
+    publish.rollback(std.heap.smp_allocator, io, db_dir) catch |err| switch (err) {
+        error.NoPreviousGeneration => {
+            try stdout.print("no previous generation to roll back to\n", .{});
+            try stdout.flush();
+            return 1;
+        },
+        else => |e| return e,
+    };
+    try stdout.print("rolled back to the previous generation\n", .{});
+    try stdout.flush();
+    return 0;
+}
+
+// --- tests ---------------------------------------------------------------
+
+const testing = std.testing;
+const testutil = @import("testutil.zig");
+
+fn testEnviron(pairs: []const [2][]const u8) !std.process.Environ.Map {
+    var map: std.process.Environ.Map = .init(testing.allocator);
+    for (pairs) |p| try map.put(p[0], p[1]);
+    return map;
+}
+
+// --- `run(["db","update",...])` against a loopback fixture server ---------
+//
+// Exercises this file's own argument parsing / exit code / printed output
+// for `update`, not just `update.zig`'s `runUpdate` directly (that's what
+// `scanner.zig`'s T029 end-to-end tests already cover) — a tiny loopback
+// server serving one ecosystem's `all.zip` built from the shared
+// `testdata/osv-corpus/` fixtures, duplicated in miniature per this
+// codebase's "every file keeps its own small test-only copy" convention
+// (see `update.zig`'s own `TestServer`/`buildEcoZip`).
+
+const zipcd = @import("zipcd.zig");
+
+fn buildDebianZipFixture(gpa: std.mem.Allocator, io: Io) ![]u8 {
+    const names_ = [_][]const u8{"DSA-1234-1.json"};
+    const entries = try gpa.alloc(zipcd.ZipEntrySource, names_.len);
+    defer gpa.free(entries);
+    defer for (entries) |e| gpa.free(e.data);
+    var path_buf: [256]u8 = undefined;
+    for (entries, names_) |*e, n| {
+        const path = try std.fmt.bufPrint(&path_buf, "testdata/osv-corpus/Debian/{s}", .{n});
+        e.* = .{ .name = n, .data = try Io.Dir.cwd().readFileAlloc(io, path, gpa, .unlimited) };
+    }
+    return zipcd.buildZip(gpa, entries);
+}
+
+const UpdateServerSlot = struct { err: ?anyerror = null };
+
+fn serveOneDebianZip(io: Io, server: *Io.net.Server, zip: []const u8, slot: *UpdateServerSlot) void {
+    serveOneDebianZipFallible(io, server, zip) catch |err| {
+        slot.err = err;
+    };
+}
+
+fn serveOneDebianZipFallible(io: Io, server: *Io.net.Server, zip: []const u8) !void {
+    var stream = try server.accept(io);
+    defer stream.close(io);
+    var recv_buffer: [8192]u8 = undefined;
+    var send_buffer: [8192]u8 = undefined;
+    var conn_reader = stream.reader(io, &recv_buffer);
+    var conn_writer = stream.writer(io, &send_buffer);
+    var http_server: std.http.Server = .init(&conn_reader.interface, &conn_writer.interface);
+    var request = try http_server.receiveHead();
+    try request.respond(zip, .{ .status = .ok, .extra_headers = &.{.{ .name = "ETag", .value = "\"v1\"" }} });
+}
+
+test "run: db update against a loopback fixture server builds a fresh generation (exit 0, printed status)" {
+    const gpa = testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const zip = try buildDebianZipFixture(gpa, io);
+    defer gpa.free(zip);
+
+    var addr: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var server = try addr.listen(io, .{ .reuse_address = true });
+    var base_url_buf: [64]u8 = undefined;
+    const base_url = try std.fmt.bufPrintZ(&base_url_buf, "http://127.0.0.1:{d}", .{server.socket.address.getPort()});
+
+    var slot: UpdateServerSlot = .{};
+    var group: Io.Group = .init;
+    group.concurrent(io, serveOneDebianZip, .{ io, &server, zip, &slot }) catch
+        group.async(io, serveOneDebianZip, .{ io, &server, zip, &slot });
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var db_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const db_path = try std.fmt.bufPrintZ(&db_path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+
+    var map: std.process.Environ.Map = .init(testing.allocator);
+    defer map.deinit();
+
+    var out_buf: [8192]u8 = undefined;
+    var out: Io.Writer = .fixed(&out_buf);
+    const args = [_][:0]const u8{
+        "z2",       "db",         "update",
+        "--db-dir", db_path,      "--ecosystems",
+        "Debian",   "--base-url", base_url,
+    };
+    const code = try run(arena, io, &args, &map, &out);
+    try group.await(io);
+    server.deinit(io);
+    if (slot.err) |err| return err;
+
+    try testing.expectEqual(@as(u8, 0), code);
+    try testing.expect(std.mem.indexOf(u8, out.buffered(), "generation 1") != null);
+    try testing.expect(std.mem.indexOf(u8, out.buffered(), "Debian") != null);
+    try testing.expect(std.mem.indexOf(u8, out.buffered(), "status=fresh") != null);
+}
+
+test "resolveDbDir: XDG_CACHE_HOME takes precedence over HOME" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var map = try testEnviron(&.{ .{ "XDG_CACHE_HOME", "/xdg" }, .{ "HOME", "/home/x" } });
+    defer map.deinit();
+    const dir = try resolveDbDir(arena, &map);
+    try testing.expectEqualStrings("/xdg/z2/db", dir);
+}
+
+test "resolveDbDir: falls back to HOME/.cache when XDG_CACHE_HOME is unset" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var map = try testEnviron(&.{.{ "HOME", "/home/x" }});
+    defer map.deinit();
+    const dir = try resolveDbDir(arena, &map);
+    try testing.expectEqualStrings("/home/x/.cache/z2/db", dir);
+}
+
+test "run: db status against a missing database prints a hint and exits 1" {
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const db_dir_path = try std.fmt.bufPrintZ(&path_buf, ".zig-cache/tmp/{s}/does-not-exist", .{tmp.sub_path});
+
+    var out_buf: [4096]u8 = undefined;
+    var out: Io.Writer = .fixed(&out_buf);
+
+    var map: std.process.Environ.Map = .init(testing.allocator);
+    defer map.deinit();
+
+    const args = [_][:0]const u8{ "z2", "db", "status", "--db-dir", db_dir_path };
+    const code = try run(arena, io, &args, &map, &out);
+    try testing.expectEqual(@as(u8, 1), code);
+    try testing.expect(std.mem.indexOf(u8, out.buffered(), "no database") != null);
+}
+
+test "run: db update then db status/verify against a real fixture db built via runUpdate" {
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const db_dir_path = try std.fmt.bufPrintZ(&path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+
+    var db_dir = try tmp.dir.openDir(io, ".", .{ .iterate = true });
+    defer db_dir.close(io);
+    _ = try testutil.buildFixtureDb(testing.allocator, io, tmp.dir, .{
+        .generation = 1,
+        .base_ecos = &.{.{
+            .name = "Debian",
+            .default_scheme = .dpkg,
+            .ecos = &.{.{ .name = "Debian:12", .scheme = .dpkg }},
+            .packages = &.{.{
+                .name = "openssl",
+                .runs = &.{.{ .eco_id = 0, .scheme = .dpkg, .ranges = &.{.{ .advisory = 0, .bound = .{ .fixed = "1.1.1n-1" }, .scheme = .dpkg }} }},
+            }},
+            .advisories = &.{.{ .id = "DSA-1111-1" }},
+        }},
+    });
+
+    var map: std.process.Environ.Map = .init(testing.allocator);
+    defer map.deinit();
+
+    {
+        var out_buf: [8192]u8 = undefined;
+        var out: Io.Writer = .fixed(&out_buf);
+        // The fixture db's `built_unix_ns` is 0 (`testutil`'s default), so
+        // a real-world `--db-max-age` would always report it stale; a huge
+        // override here isolates this test to the printing/parsing this
+        // subcommand is actually responsible for.
+        const args = [_][:0]const u8{ "z2", "db", "status", "--db-dir", db_dir_path, "--db-max-age", "10000000000" };
+        const code = try run(arena, io, &args, &map, &out);
+        try testing.expectEqual(@as(u8, 0), code);
+        try testing.expect(std.mem.indexOf(u8, out.buffered(), "generation:  1") != null);
+        try testing.expect(std.mem.indexOf(u8, out.buffered(), "Debian") != null);
+    }
+    {
+        var out_buf: [8192]u8 = undefined;
+        var out: Io.Writer = .fixed(&out_buf);
+        const args = [_][:0]const u8{ "z2", "db", "verify", "--db-dir", db_dir_path };
+        const code = try run(arena, io, &args, &map, &out);
+        try testing.expectEqual(@as(u8, 0), code);
+        try testing.expect(std.mem.indexOf(u8, out.buffered(), "0 corrupt") != null);
+    }
+}
+
+test "run: unknown db subcommand is error.Usage" {
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var out_buf: [512]u8 = undefined;
+    var out: Io.Writer = .fixed(&out_buf);
+    var map: std.process.Environ.Map = .init(testing.allocator);
+    defer map.deinit();
+
+    const args = [_][:0]const u8{ "z2", "db", "bogus" };
+    try testing.expectError(error.Usage, run(arena, io, &args, &map, &out));
+}

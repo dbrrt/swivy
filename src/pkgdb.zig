@@ -38,34 +38,50 @@ pub fn parse(gpa: std.mem.Allocator, kind: DbKind, data: []const u8) ![]types.Pa
 }
 
 /// Parses Alpine's /lib/apk/db/installed format: records separated by blank
-/// lines, with single-letter keys ("P:" = name, "V:" = version).
+/// lines, with single-letter keys ("P:" = name, "V:" = version, "o:" =
+/// origin). The origin field (spec 004 FR-012) is apk's own notion of
+/// "source package": several binary sub-packages built from one apkbuild
+/// (e.g. musl's `-dev`/`-dbg` variants) share one origin, and OSV.dev
+/// indexes Alpine advisories under that origin name, not always under
+/// every binary name — `db/match.zig` queries `source_name orelse name`.
 pub fn parseApkInstalled(gpa: std.mem.Allocator, data: []const u8) ![]types.Package {
     var packages: std.ArrayList(types.Package) = .empty;
     errdefer packages.deinit(gpa);
 
     var name: ?[]const u8 = null;
     var version: ?[]const u8 = null;
+    var origin: ?[]const u8 = null;
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
         if (line.len == 0) {
             if (name != null and version != null) {
-                try packages.append(gpa, .{ .name = name.?, .version = version.?, .ecosystem = .alpine });
+                try packages.append(gpa, .{ .name = name.?, .version = version.?, .ecosystem = .alpine, .source_name = origin });
             }
             name = null;
             version = null;
+            origin = null;
             continue;
         }
         if (std.mem.startsWith(u8, line, "P:")) name = line[2..];
         if (std.mem.startsWith(u8, line, "V:")) version = line[2..];
+        if (std.mem.startsWith(u8, line, "o:")) origin = line[2..];
     }
     if (name != null and version != null) {
-        try packages.append(gpa, .{ .name = name.?, .version = version.?, .ecosystem = .alpine });
+        try packages.append(gpa, .{ .name = name.?, .version = version.?, .ecosystem = .alpine, .source_name = origin });
     }
     return packages.toOwnedSlice(gpa);
 }
 
 /// Parses Debian's /var/lib/dpkg/status format: RFC-822-style paragraphs.
-/// Only packages whose Status contains "installed" are returned.
+/// Only packages whose Status contains "installed" are returned. The
+/// `Source:` field (spec 004 FR-012), when present, is dpkg's own record of
+/// which source package this binary package was built from — often a
+/// different name (e.g. binary `libssl3` from source `openssl`), and
+/// optionally that source package's own version in parentheses
+/// (`Source: name (version)`) when it differs from `Version:`. OSV.dev
+/// indexes Debian/Ubuntu advisories under the source name, so
+/// `db/match.zig` queries `source_name orelse name` /
+/// `source_version orelse version`.
 pub fn parseDpkgStatus(gpa: std.mem.Allocator, data: []const u8) ![]types.Package {
     var packages: std.ArrayList(types.Package) = .empty;
     errdefer packages.deinit(gpa);
@@ -73,15 +89,25 @@ pub fn parseDpkgStatus(gpa: std.mem.Allocator, data: []const u8) ![]types.Packag
     var name: ?[]const u8 = null;
     var version: ?[]const u8 = null;
     var installed = false;
+    var source_name: ?[]const u8 = null;
+    var source_version: ?[]const u8 = null;
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
         if (line.len == 0) {
             if (name != null and version != null and installed) {
-                try packages.append(gpa, .{ .name = name.?, .version = version.?, .ecosystem = .debian });
+                try packages.append(gpa, .{
+                    .name = name.?,
+                    .version = version.?,
+                    .ecosystem = .debian,
+                    .source_name = source_name,
+                    .source_version = source_version,
+                });
             }
             name = null;
             version = null;
             installed = false;
+            source_name = null;
+            source_version = null;
             continue;
         }
         if (std.mem.startsWith(u8, line, "Package: ")) name = line["Package: ".len..];
@@ -89,11 +115,35 @@ pub fn parseDpkgStatus(gpa: std.mem.Allocator, data: []const u8) ![]types.Packag
         if (std.mem.startsWith(u8, line, "Status: ")) {
             installed = std.mem.indexOf(u8, line, " installed") != null;
         }
+        if (std.mem.startsWith(u8, line, "Source: ")) {
+            const parsed = parseDpkgSource(line["Source: ".len..]);
+            source_name = parsed.name;
+            source_version = parsed.version;
+        }
     }
     if (name != null and version != null and installed) {
-        try packages.append(gpa, .{ .name = name.?, .version = version.?, .ecosystem = .debian });
+        try packages.append(gpa, .{
+            .name = name.?,
+            .version = version.?,
+            .ecosystem = .debian,
+            .source_name = source_name,
+            .source_version = source_version,
+        });
     }
     return packages.toOwnedSlice(gpa);
+}
+
+const DpkgSource = struct { name: []const u8, version: ?[]const u8 };
+
+/// Parses a dpkg `Source:` field value: `"name"` or `"name (version)"`.
+/// Slices borrow from `value` (itself borrowed from the caller's `data`
+/// buffer), exactly like every other field this parser extracts.
+fn parseDpkgSource(value: []const u8) DpkgSource {
+    const open = std.mem.indexOfScalar(u8, value, '(') orelse return .{ .name = value, .version = null };
+    const name = std.mem.trimEnd(u8, value[0..open], " ");
+    const close = std.mem.lastIndexOfScalar(u8, value, ')') orelse return .{ .name = name, .version = null };
+    if (close <= open) return .{ .name = name, .version = null };
+    return .{ .name = name, .version = value[open + 1 .. close] };
 }
 
 /// Parses a distroless-style `var/lib/dpkg/status.d/<pkg>` single-package
@@ -145,7 +195,23 @@ test parseApkInstalled {
     try std.testing.expectEqual(@as(usize, 2), pkgs.len);
     try std.testing.expectEqualStrings("musl", pkgs[0].name);
     try std.testing.expectEqualStrings("1.2.5-r0", pkgs[0].version);
+    try std.testing.expectEqual(@as(?[]const u8, null), pkgs[0].source_name);
     try std.testing.expectEqualStrings("zlib", pkgs[1].name);
+}
+
+test "parseApkInstalled: an o: origin line is extracted as source_name (FR-012)" {
+    const data =
+        \\P:musl-dbg
+        \\V:1.2.5-r0
+        \\o:musl
+        \\
+    ;
+    const pkgs = try parseApkInstalled(std.testing.allocator, data);
+    defer std.testing.allocator.free(pkgs);
+    try std.testing.expectEqual(@as(usize, 1), pkgs.len);
+    try std.testing.expectEqualStrings("musl-dbg", pkgs[0].name);
+    try std.testing.expectEqualStrings("musl", pkgs[0].source_name.?);
+    try std.testing.expectEqual(@as(?[]const u8, null), pkgs[0].source_version);
 }
 
 test parseDpkgStatus {
@@ -164,6 +230,39 @@ test parseDpkgStatus {
     try std.testing.expectEqual(@as(usize, 1), pkgs.len);
     try std.testing.expectEqualStrings("libssl3", pkgs[0].name);
     try std.testing.expectEqual(types.Ecosystem.debian, pkgs[0].ecosystem);
+    try std.testing.expectEqual(@as(?[]const u8, null), pkgs[0].source_name);
+}
+
+test "parseDpkgStatus: a Source: line differing from Package:, with a version, is extracted (FR-012)" {
+    const data =
+        \\Package: libssl3
+        \\Status: install ok installed
+        \\Source: openssl (3.0.11-1~deb12u2)
+        \\Version: 3.0.11-1~deb12u2+b1
+        \\
+    ;
+    const pkgs = try parseDpkgStatus(std.testing.allocator, data);
+    defer std.testing.allocator.free(pkgs);
+    try std.testing.expectEqual(@as(usize, 1), pkgs.len);
+    try std.testing.expectEqualStrings("libssl3", pkgs[0].name);
+    try std.testing.expectEqualStrings("3.0.11-1~deb12u2+b1", pkgs[0].version);
+    try std.testing.expectEqualStrings("openssl", pkgs[0].source_name.?);
+    try std.testing.expectEqualStrings("3.0.11-1~deb12u2", pkgs[0].source_version.?);
+}
+
+test "parseDpkgStatus: a Source: line with no version in parentheses leaves source_version null" {
+    const data =
+        \\Package: libssl3
+        \\Status: install ok installed
+        \\Source: openssl
+        \\Version: 3.0.11-1~deb12u2
+        \\
+    ;
+    const pkgs = try parseDpkgStatus(std.testing.allocator, data);
+    defer std.testing.allocator.free(pkgs);
+    try std.testing.expectEqual(@as(usize, 1), pkgs.len);
+    try std.testing.expectEqualStrings("openssl", pkgs[0].source_name.?);
+    try std.testing.expectEqual(@as(?[]const u8, null), pkgs[0].source_version);
 }
 
 test classify {

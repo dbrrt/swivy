@@ -67,6 +67,19 @@ pub const hash_algo_xxhash3_64: u32 = 1;
 /// when `hash_algo == hash_algo_xxhash3_64` (design.md §4.1).
 pub const hash_seed: u64 = 0x5A32_0001;
 
+/// The name-normalisation and version-encoder ruleset this build of z2
+/// produces, the other two legs of the "encoding identity triple"
+/// (design.md §3.2, alongside `hash_algo_xxhash3_64` above). Every shard
+/// `shard_writer.zig` writes stamps these into its header, and
+/// `update.zig`'s carry-forward gate (design.md §7.2: "the previous
+/// shard's header is read and its ... must equal the running builder's;
+/// otherwise carry-forward is refused and the ecosystem is rebuilt")
+/// compares a previous generation's manifest against these same constants
+/// before reusing (hard-linking) any of its shards. Bumping either forces
+/// a full rebuild of every base ecosystem.
+pub const current_name_norm_version: u32 = 1;
+pub const current_encoders_version: u32 = 1;
+
 /// `[4]u8` magic + `format_major` fields (offset 0 of every top-level
 /// file) are four bytes: three ASCII magic bytes followed by
 /// `format_major`, so a major-version bump is visible in the same

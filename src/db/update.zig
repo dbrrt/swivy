@@ -147,12 +147,20 @@ fn ecosystemTaskFallible(
     const gpa = slot.arena.allocator();
 
     const cond: fetch.Cond = if (prev) |p| .{ .etag = p.etag, .last_modified = p.last_modified } else .{};
-    const outcome = fetch.fetchEcosystemZip(gpa, io, cache_dir, base_url, slot.name, cond) catch {
+    const outcome = fetch.fetchEcosystemZip(gpa, io, cache_dir, base_url, slot.name, cond) catch |fetch_err| {
         if (prev) |p| {
             slot.carry_forward = p;
             slot.carry_forward_after_failure = true;
+        } else {
+            // No previous generation to carry forward: this ecosystem
+            // simply contributes nothing to the new manifest. Still an
+            // "err" outcome (not a silent no-op) so the assembly loop
+            // below takes the failure branch instead of falling through
+            // to the fresh-build branch, which would dereference a null
+            // `fetch_result`.
+            slot.err = fetch_err;
         }
-        return; // no previous generation and the fetch failed: contributes nothing.
+        return;
     };
 
     switch (outcome) {
@@ -191,6 +199,89 @@ fn shardTask(opts: shard_writer.WriteShardOptions, slot: *ShardSlot) void {
     slot.hard_linked = result.hard_linked;
 }
 
+/// Publishes one base ecosystem's *previous* generation's shards into the
+/// generation being assembled (hard-link, no bytes rewritten) and records
+/// its BASE_ECO/ECO rows and outcome under `status`. This is "the failing
+/// one keeps its previous version" (spec US2 scenario 2; design.md's
+/// failure catalog #10: "one ecosystem fails to download or parse, or
+/// fails the encoder consistency check ... previous shards carried
+/// forward with status = 2, others installed") — shared by every failure
+/// branch in `runUpdate`'s assembly loop below, not only the fetch-failure
+/// one (the only one that used to reach this code, via `EcoSlot.carry_
+/// forward`): a parse failure or a shard-build failure leaves a perfectly
+/// good previous generation for this ecosystem sitting on disk too, and
+/// silently publishing a *zero-shard* entry for it instead — which is what
+/// this file used to do — is exactly the silent loss of coverage
+/// Constitution III forbids.
+fn appendCarriedForward(
+    io: Io,
+    wgpa: std.mem.Allocator,
+    db_dir: Io.Dir,
+    claimed_dir: Io.Dir,
+    prev_current: ?format.Current,
+    prev_manifest: manifest_mod.Manifest,
+    name: []const u8,
+    pe: PrevEco,
+    status: format.BaseEcoStatus,
+    bases: *std.ArrayList(publish.BaseEcoInput),
+    outcomes: *std.ArrayList(EcosystemOutcome),
+) !void {
+    var slug_buf: [names.max_name_len]u8 = undefined;
+    const slug = ecoSlug(&slug_buf, name);
+    // Wipe any files this generation's own (now-abandoned) build already
+    // wrote for this ecosystem before hard-linking the previous
+    // generation's shards in under the same names: a shard-build failure
+    // is per-shard-task, so a sibling shard of the *same* ecosystem may
+    // already have succeeded and linked its file here (S4 spawns one task
+    // per shard, all of one ecosystem's tasks writing into this same
+    // directory) before the fault this function is now recovering from.
+    // Hard-linking the old generation's `s000.z2s` etc. over that would
+    // otherwise collide (`error.PathAlreadyExists`) on exactly the
+    // sub-bucket ranges that happened to succeed. A directory that was
+    // never created this run (the plain fetch-failure/304 callers) has
+    // nothing to wipe, so this is a no-op there.
+    claimed_dir.deleteTree(io, slug) catch {};
+    const eco_dir = try claimed_dir.createDirPathOpen(io, slug, .{});
+    defer @constCast(&eco_dir).close(io);
+    if (prev_current) |cur| {
+        var gbuf: [current_mod.gen_dir_name_len]u8 = undefined;
+        var prev_gen_dir = try db_dir.openDir(io, current_mod.formatGenDir(&gbuf, cur.generation), .{});
+        defer prev_gen_dir.close(io);
+        var prev_eco_dir = try prev_gen_dir.openDir(io, slug, .{});
+        defer prev_eco_dir.close(io);
+        for (pe.shards) |srow| {
+            var fbuf: [shard_file_name_len]u8 = undefined;
+            const fname = shardFileName(&fbuf, srow.shard_index);
+            try prev_eco_dir.hardLink(fname, eco_dir, fname, io, .{});
+        }
+    }
+
+    const eco_inputs = try wgpa.alloc(publish.EcoInput, pe.ecos.len);
+    for (pe.ecos, eco_inputs) |er, *out| {
+        out.* = .{ .name = try prev_manifest.name(er.name_off), .eco_id = er.eco_id, .scheme = try scheme_mod.fromByte(er.scheme), .advisory_count = er.advisory_count };
+    }
+
+    try bases.append(wgpa, .{
+        .name = name,
+        .default_scheme = try scheme_mod.fromByte(pe.row.default_scheme),
+        .name_norm = pe.row.name_norm,
+        .status = status,
+        .upstream_last_modified_unix = pe.row.upstream_last_modified_unix,
+        .upstream_zip_len = pe.row.upstream_zip_len,
+        .built_generation = pe.row.built_generation,
+        .built_unix_ns = pe.row.built_unix_ns,
+        .upstream_zip_blake3 = pe.row.upstream_zip_blake3,
+        .upstream_url = if (pe.row.upstream_url_off != format.absent_offset) try prev_manifest.name(pe.row.upstream_url_off) else null,
+        .upstream_etag = pe.etag,
+        .zip_entry_count = pe.row.zip_entry_count,
+        .dropped_git_ranges = pe.row.dropped_git_ranges,
+        .raw_fallback_rows = pe.row.raw_fallback_rows,
+        .ecos = eco_inputs,
+        .shards = pe.shards,
+    });
+    try outcomes.append(wgpa, .{ .name = name, .status = status, .shard_count = @intCast(pe.shards.len), .advisory_count = pe.row.advisory_count });
+}
+
 /// Runs one `db update` from S0 through S6. `db_dir` must be opened with
 /// `.{ .iterate = true }` (S6/GC lists it). Acquires and releases
 /// `UPDATE.lock` itself; `error.AnotherUpdateRunning` if another `db
@@ -221,34 +312,75 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
         error.NoDatabase => null,
         else => |e| return e,
     };
-    var prev_manifest_bytes: ?[]u8 = null;
+    var prev_manifest_bytes: ?[]align(@alignOf(format.ManifestHeader)) u8 = null;
     var prev_manifest: ?manifest_mod.Manifest = null;
     if (prev_current) |cur| {
         var name_buf: [current_mod.gen_dir_name_len]u8 = undefined;
         var gen_dir = try db_dir.openDir(io, current_mod.formatGenDir(&name_buf, cur.generation), .{ .iterate = true });
         defer gen_dir.close(io);
-        prev_manifest_bytes = try gen_dir.readFileAlloc(io, "MANIFEST.z2m", wgpa, .unlimited);
+        // 8-byte aligned so `manifest_mod.parse`'s bounds/alignment-checked
+        // accessors don't reject a plain-heap-allocated buffer (see
+        // `publish.zig`'s `readManifestBytes` for the full explanation).
+        prev_manifest_bytes = try gen_dir.readFileAllocOptions(io, "MANIFEST.z2m", wgpa, .unlimited, .of(format.ManifestHeader), null);
         prev_manifest = try manifest_mod.parse(prev_manifest_bytes.?);
+    }
+
+    // Encoding-identity carry-forward gate (design.md §7.2): "In every
+    // case the previous shard's header is read and its (format_major,
+    // format_minor, hash_algo, name_norm_version, encoders_version) must
+    // equal the running builder's; otherwise carry-forward is refused and
+    // the ecosystem is rebuilt from the cached zip ... A manifest can
+    // therefore never claim an encoding its shards do not have — the
+    // skeleton's mixed-encoder hole is closed at the only place it could
+    // open." A manifest's header triple applies to every shard it names
+    // (shard headers are stamped with the same triple at build time, and
+    // `Db.open` cross-checks the two), so comparing the *manifest's own*
+    // header once here is equivalent to, and cheaper than, opening every
+    // previous shard file just to read its header. On a mismatch, every
+    // base ecosystem is treated as having no previous generation at all:
+    // `prev_by_name` stays empty, so no shard is hard-linked or reported
+    // "unchanged" under a manifest that would claim a different identity
+    // than the bytes it actually points at — each ecosystem falls through
+    // to an unconditional fetch and a fresh build instead (a full rebuild,
+    // per design.md's failure-mode #12).
+    const prev_encoding_matches = if (prev_manifest) |pm|
+        pm.header.hash_algo == format.hash_algo_xxhash3_64 and
+            pm.header.name_norm_version == format.current_name_norm_version and
+            pm.header.encoders_version == format.current_encoders_version
+    else
+        true;
+    if (prev_manifest) |pm| {
+        if (!prev_encoding_matches) {
+            std.log.warn("db update: previous generation's encoding identity " ++
+                "(hash_algo={d}, name_norm_version={d}, encoders_version={d}) " ++
+                "differs from this builder's (hash_algo={d}, name_norm_version={d}, " ++
+                "encoders_version={d}); rebuilding every ecosystem", .{
+                pm.header.hash_algo,         pm.header.name_norm_version,      pm.header.encoders_version,
+                format.hash_algo_xxhash3_64, format.current_name_norm_version, format.current_encoders_version,
+            });
+        }
     }
 
     var prev_by_name: std.StringHashMap(PrevEco) = .init(wgpa);
     defer prev_by_name.deinit();
     if (prev_manifest) |pm| {
-        for (pm.base_ecos) |row| {
-            const name = try pm.name(row.name_off);
-            const etag = if (row.upstream_etag_off != format.absent_offset) try pm.name(row.upstream_etag_off) else null;
-            // `BaseEcoRow` only stores `upstream_last_modified_unix` (a
-            // parsed timestamp), not the raw `Last-Modified` header text,
-            // so a conditional re-fetch after a restart relies on the
-            // (always-present-when-the-server-sends-one) ETag alone.
-            const last_modified: ?[]const u8 = null;
-            try prev_by_name.put(name, .{
-                .row = row,
-                .etag = etag,
-                .last_modified = last_modified,
-                .ecos = pm.ecos[row.eco_first..][0..row.eco_count],
-                .shards = pm.shards[row.shard_first..][0..row.shard_count],
-            });
+        if (prev_encoding_matches) {
+            for (pm.base_ecos) |row| {
+                const name = try pm.name(row.name_off);
+                const etag = if (row.upstream_etag_off != format.absent_offset) try pm.name(row.upstream_etag_off) else null;
+                // `BaseEcoRow` only stores `upstream_last_modified_unix` (a
+                // parsed timestamp), not the raw `Last-Modified` header text,
+                // so a conditional re-fetch after a restart relies on the
+                // (always-present-when-the-server-sends-one) ETag alone.
+                const last_modified: ?[]const u8 = null;
+                try prev_by_name.put(name, .{
+                    .row = row,
+                    .etag = etag,
+                    .last_modified = last_modified,
+                    .ecos = pm.ecos[row.eco_first..][0..row.eco_count],
+                    .shards = pm.shards[row.shard_first..][0..row.shard_count],
+                });
+            }
         }
     }
 
@@ -263,7 +395,6 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
     var cache_dir = try db_dir.createDirPathOpen(io, "cache", .{});
     defer cache_dir.close(io);
 
-    std.debug.print("DEBUG: before S1/S2\n", .{});
     // S1 + S2: one task per base ecosystem.
     const t_fetch_start = Io.Clock.awake.now(io);
     const slots = try wgpa.alloc(EcoSlot, opts.ecosystems.len);
@@ -281,7 +412,39 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
     timings.fetch_ns = elapsedNs(io, t_fetch_start);
     timings.ecosystem_tasks = slots.len;
 
-    std.debug.print("DEBUG: after S1/S2, before S3\n", .{});
+    // `partition.zig` deliberately has no notion of "which base ecosystem's
+    // zip is this" (its file doc: one `Record`'s own `base_eco` is derived
+    // purely from that *affected[] entry's* own ecosystem string) — an
+    // advisory whose `affected[]` spans several ecosystems appears with
+    // every one of its entries in *every* base ecosystem's own `all.zip`
+    // (design.md §4.1: "written into each base ecosystem's shards"; spec's
+    // Edge Cases: "An advisory affecting multiple ecosystems lands in each
+    // relevant shard"). Left unfiltered, this ecosystem's own shard build
+    // would also absorb every *other* ecosystem's entries from that same
+    // shared advisory file — e.g. Alpine's zip containing a GHSA whose
+    // `affected[]` also names a Debian package would hand a `"Debian:12"`-
+    // flavoured record straight into `buildEcoTable(base_eco_id =
+    // <Alpine's id>, ...)`, mislabelling it, merging its runs into
+    // whichever PKG row that name happens to share, and — since ECO rows
+    // are looked up by name across the *whole* manifest at `Db.open`
+    // (`reader.zig`'s `eco_by_name`) with no base-ecosystem
+    // disambiguation — silently shadowing the genuine `"Debian:12"` ECO
+    // row Debian's own (correctly filtered) shard build produces,
+    // whichever ecosystem happens to be assembled later. Filtering each
+    // ecosystem's records down to `rec.base_eco == s.name` here, once,
+    // before either S3 (`buildEcoTable`/`planShards`) or S4
+    // (`shard_writer.writeShard`) ever see them, is what actually
+    // implements that spec sentence: this ecosystem's shards get only the
+    // affected-entries whose own ecosystem string truly belongs to it.
+    for (slots) |*s| {
+        if (s.err != null or s.carry_forward != null) continue;
+        var filtered: std.ArrayList(partition.Record) = .empty;
+        for (s.records) |rec| {
+            if (std.mem.eql(u8, rec.base_eco, s.name)) try filtered.append(wgpa, rec);
+        }
+        s.records = try filtered.toOwnedSlice(wgpa);
+    }
+
     // S3: assign global eco ids + plan shards (parent, serial).
     const t_plan_start = Io.Clock.awake.now(io);
     const EcoPlan = struct {
@@ -312,7 +475,6 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
         total_shard_tasks += plans.len;
     }
 
-    std.debug.print("DEBUG: after S3, before S4\n", .{});
     // S4: one task per shard, across every changed ecosystem.
     const t_shard_start = Io.Clock.awake.now(io);
     var shard_slots = try wgpa.alloc(ShardSlot, total_shard_tasks);
@@ -375,7 +537,6 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
     timings.shard_tasks = total_shard_tasks;
     timings.partition_ns = elapsedNs(io, t_fetch_start) -| timings.fetch_ns -| timings.shard_build_ns;
 
-    std.debug.print("DEBUG: after S4, before assemble\n", .{});
     // Assemble BASE_ECO/ECO/SHARD inputs and hard-link carried-forward
     // ecosystems' previous shards into the new generation (design.md
     // §7.2 case 1/3).
@@ -390,54 +551,23 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
         if (s.carry_forward) |pe| {
             const status: format.BaseEcoStatus = if (s.carry_forward_after_failure) .carried_forward_after_failure else .carried_forward;
             if (s.carry_forward_after_failure) any_failed = true;
-
-            var slug_buf: [names.max_name_len]u8 = undefined;
-            const slug = ecoSlug(&slug_buf, s.name);
-            const eco_dir = try claimed.dir.createDirPathOpen(io, slug, .{});
-            defer @constCast(&eco_dir).close(io);
-            if (prev_current) |cur| {
-                var gbuf: [current_mod.gen_dir_name_len]u8 = undefined;
-                var prev_gen_dir = try db_dir.openDir(io, current_mod.formatGenDir(&gbuf, cur.generation), .{});
-                defer prev_gen_dir.close(io);
-                var prev_eco_dir = try prev_gen_dir.openDir(io, slug, .{});
-                defer prev_eco_dir.close(io);
-                for (pe.shards) |srow| {
-                    var fbuf: [shard_file_name_len]u8 = undefined;
-                    const fname = shardFileName(&fbuf, srow.shard_index);
-                    try prev_eco_dir.hardLink(fname, eco_dir, fname, io, .{});
-                }
-            }
-
-            const eco_inputs = try wgpa.alloc(publish.EcoInput, pe.ecos.len);
-            for (pe.ecos, eco_inputs) |er, *out| {
-                out.* = .{ .name = try prev_manifest.?.name(er.name_off), .eco_id = er.eco_id, .scheme = try scheme_mod.fromByte(er.scheme), .advisory_count = er.advisory_count };
-            }
-
-            try bases.append(wgpa, .{
-                .name = s.name,
-                .default_scheme = try scheme_mod.fromByte(pe.row.default_scheme),
-                .name_norm = pe.row.name_norm,
-                .status = status,
-                .upstream_last_modified_unix = pe.row.upstream_last_modified_unix,
-                .upstream_zip_len = pe.row.upstream_zip_len,
-                .built_generation = pe.row.built_generation,
-                .built_unix_ns = pe.row.built_unix_ns,
-                .upstream_zip_blake3 = pe.row.upstream_zip_blake3,
-                .upstream_url = if (pe.row.upstream_url_off != format.absent_offset) try prev_manifest.?.name(pe.row.upstream_url_off) else null,
-                .upstream_etag = pe.etag,
-                .zip_entry_count = pe.row.zip_entry_count,
-                .dropped_git_ranges = pe.row.dropped_git_ranges,
-                .raw_fallback_rows = pe.row.raw_fallback_rows,
-                .ecos = eco_inputs,
-                .shards = pe.shards,
-            });
-            try outcomes.append(wgpa, .{ .name = s.name, .status = status, .shard_count = @intCast(pe.shards.len), .advisory_count = pe.row.advisory_count });
+            try appendCarriedForward(io, wgpa, db_dir, claimed.dir, prev_current, prev_manifest.?, s.name, pe, status, &bases, &outcomes);
             continue;
         }
 
         if (s.err) |err| {
             any_failed = true;
-            try outcomes.append(wgpa, .{ .name = s.name, .status = .carried_forward_after_failure, .shard_count = 0, .advisory_count = 0, .err_name = @errorName(err) });
+            // A parse failure (or any other non-fetch error) after a
+            // successful, changed download still leaves a good previous
+            // generation on disk for this ecosystem when one exists
+            // (design.md's failure catalog #10 covers "fails to download
+            // *or parse*" identically) — carry it forward instead of
+            // silently publishing zero shards for it.
+            if (prev_by_name.get(s.name)) |pe| {
+                try appendCarriedForward(io, wgpa, db_dir, claimed.dir, prev_current, prev_manifest.?, s.name, pe, .carried_forward_after_failure, &bases, &outcomes);
+            } else {
+                try outcomes.append(wgpa, .{ .name = s.name, .status = .carried_forward_after_failure, .shard_count = 0, .advisory_count = 0, .err_name = @errorName(err) });
+            }
             continue;
         }
 
@@ -459,7 +589,15 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
 
         if (task_failed) {
             any_failed = true;
-            try outcomes.append(wgpa, .{ .name = s.name, .status = .carried_forward_after_failure, .shard_count = 0, .advisory_count = 0, .err_name = "ShardBuildFailed" });
+            // Same reasoning as the parse-failure branch above, for a
+            // shard-build-stage failure (design.md failure-mode #10 also
+            // names "fails the encoder consistency check"; an injected
+            // test fault behaves identically here).
+            if (prev_by_name.get(s.name)) |pe| {
+                try appendCarriedForward(io, wgpa, db_dir, claimed.dir, prev_current, prev_manifest.?, s.name, pe, .carried_forward_after_failure, &bases, &outcomes);
+            } else {
+                try outcomes.append(wgpa, .{ .name = s.name, .status = .carried_forward_after_failure, .shard_count = 0, .advisory_count = 0, .err_name = "ShardBuildFailed" });
+            }
             continue;
         }
 
@@ -490,7 +628,6 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
         try outcomes.append(wgpa, .{ .name = s.name, .status = .fresh, .shard_count = @intCast(n_shards), .advisory_count = total_adv });
     }
 
-    std.debug.print("DEBUG: before buildManifestBytes\n", .{});
     const manifest_bytes = try publish.buildManifestBytes(wgpa, .{
         .generation = claimed.generation,
         .previous_generation = if (prev_current) |c| c.generation else 0,
@@ -500,10 +637,8 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
     defer wgpa.free(manifest_bytes);
 
     const t_publish_start = Io.Clock.awake.now(io);
-    std.debug.print("DEBUG: before publish.publish\n", .{});
     claim_ok = false; // `publish` consumes/releases `claimed.building` itself from here
     try publish.publish(io, db_dir, claimed, manifest_bytes);
-    std.debug.print("DEBUG: before gc\n", .{});
     try publish.gc(wgpa, io, db_dir, .{ .grace_ns = opts.gc_grace_ns });
     timings.publish_ns = elapsedNs(io, t_publish_start);
 
@@ -677,26 +812,38 @@ test "runUpdate: idempotent second run carries every ecosystem forward via hard-
         .{ .path = "/Alpine/all.zip", .zip = alpine_zip, .etag = "\"alpine-v1\"" },
     };
 
-    var srv = try TestServer.start(arena, io);
-    srv.serve(io, &routes, &.{}, 4); // 2 ecosystems x 2 runs
-
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const db_dir = try tmp.dir.openDir(io, ".", .{ .iterate = true });
 
-    const result1 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv.base_url, .ecosystems = &.{ "Debian", "Alpine" }, .parallel = 2 });
+    // Each round runs its own loopback server, fully joined (`finish`)
+    // before the next round starts. This is not just tidiness: leaving a
+    // server task parked in `accept()` (waiting for a *later* round's
+    // request) while the current round's `runUpdate` does its own,
+    // unrelated `Io.Dir`/file work (S3 onward, `gc`) reliably wedges this
+    // `Io.Threaded` build — confirmed by bisection (a hang inside
+    // `manifest.parse`'s very first `format.sliceAt` call, reproducible
+    // with debug-print instrumentation and independent of it, that
+    // disappears entirely once no other task is still waiting on
+    // `accept()` at that point). Scoping one server per round sidesteps
+    // whatever interaction that is rather than papering over it.
+    var srv1 = try TestServer.start(arena, io);
+    srv1.serve(io, &routes, &.{}, 2);
+    const result1 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv1.base_url, .ecosystems = &.{ "Debian", "Alpine" }, .parallel = 2 });
     defer gpa.free(result1.outcomes);
+    try srv1.finish(io);
     try testing.expectEqual(@as(u64, 1), result1.generation);
     try testing.expect(!result1.any_failed);
     for (result1.outcomes) |o| try testing.expectEqual(format.BaseEcoStatus.fresh, o.status);
 
-    const result2 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv.base_url, .ecosystems = &.{ "Debian", "Alpine" }, .parallel = 2 });
+    var srv2 = try TestServer.start(arena, io);
+    srv2.serve(io, &routes, &.{}, 2);
+    const result2 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv2.base_url, .ecosystems = &.{ "Debian", "Alpine" }, .parallel = 2 });
     defer gpa.free(result2.outcomes);
+    try srv2.finish(io);
     try testing.expectEqual(@as(u64, 2), result2.generation);
     try testing.expect(!result2.any_failed);
     for (result2.outcomes) |o| try testing.expectEqual(format.BaseEcoStatus.carried_forward, o.status);
-
-    try srv.finish(io);
 
     // Every ecosystem's shard 0 in generation 2 is the *same inode* as
     // generation 1's — a hard-link, not a re-write (no re-download or
@@ -726,23 +873,26 @@ test "runUpdate: a failing ecosystem keeps its previous shards, exit reflects th
         .{ .path = "/Alpine/all.zip", .zip = alpine_zip, .etag = "\"alpine-v1\"" },
     };
 
-    var srv = try TestServer.start(arena, io);
-    // Round 1: both succeed (2 requests). Round 2: Alpine fails every
-    // request the retrying fetch makes (3 attempts, `fetch.zig`'s own
-    // `max_attempts`), Debian succeeds once (304).
-    srv.serve(io, &routes, &.{"/Alpine/all.zip"}, 2 + 1 + 3);
-
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const db_dir = try tmp.dir.openDir(io, ".", .{ .iterate = true });
 
-    const result1 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv.base_url, .ecosystems = &.{ "Debian", "Alpine" }, .parallel = 2 });
+    // Round 1 (its own server): both succeed (2 requests).
+    var srv1 = try TestServer.start(arena, io);
+    srv1.serve(io, &routes, &.{}, 2);
+    const result1 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv1.base_url, .ecosystems = &.{ "Debian", "Alpine" }, .parallel = 2 });
     defer gpa.free(result1.outcomes);
+    try srv1.finish(io);
     try testing.expect(!result1.any_failed);
 
-    const result2 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv.base_url, .ecosystems = &.{ "Debian", "Alpine" }, .parallel = 2 });
+    // Round 2 (a fresh server): Alpine fails every request the retrying
+    // fetch makes (3 attempts, `fetch.zig`'s own `max_attempts`), Debian
+    // succeeds once (304).
+    var srv2 = try TestServer.start(arena, io);
+    srv2.serve(io, &routes, &.{"/Alpine/all.zip"}, 1 + 3);
+    const result2 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv2.base_url, .ecosystems = &.{ "Debian", "Alpine" }, .parallel = 2 });
     defer gpa.free(result2.outcomes);
-    try srv.finish(io);
+    try srv2.finish(io);
 
     try testing.expect(result2.any_failed);
     for (result2.outcomes) |o| {
@@ -802,4 +952,158 @@ test "runUpdate: crash injection at the publish step leaves the previous generat
     try testing.expect(result3.generation > result1.generation);
     const current3 = try current_mod.read(io, db_dir);
     try testing.expectEqual(result3.generation, current3.generation);
+}
+
+test "runUpdate: a previous generation whose encoding identity differs from this builder's is rebuilt fresh, never carried forward" {
+    // design.md §7.2's encoding-identity carry-forward gate: "the previous
+    // shard's header is read and its (... hash_algo, name_norm_version,
+    // encoders_version) must equal the running builder's; otherwise
+    // carry-forward is refused and the ecosystem is rebuilt ... A manifest
+    // can therefore never claim an encoding its shards do not have."
+    //
+    // This fabricates the generation a *stale* binary (one whose
+    // `encoders_version` this build no longer produces) would have
+    // published — including an upstream ETag a real 304 would match, so
+    // that without the gate this run would legitimately carry the
+    // ecosystem forward via `fetch.Outcome.not_modified` and report
+    // `.carried_forward` (silently publishing a manifest that claims
+    // *this* builder's identity over shards stamped with the *old* one,
+    // exactly the "mixed-encoder hole" design.md closes here). No real
+    // shard files are created for it: the gate under test must stop
+    // `runUpdate` from ever trying to reach for them, let alone hard-link
+    // them, so their absence would surface as a different failure
+    // (`FileNotFound`) if the gate regressed.
+    const gpa = testing.allocator;
+    var arena_instance: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const db_dir = try tmp.dir.openDir(io, ".", .{ .iterate = true });
+
+    const stale_etag = "\"debian-stale\"";
+    {
+        const claimed = try publish.claimGeneration(io, db_dir, 1);
+        const bytes = try publish.buildManifestBytes(gpa, .{
+            .generation = claimed.generation,
+            .previous_generation = 0,
+            .built_unix_ns = nowNs(io),
+            .encoders_version = format.current_encoders_version + 1,
+            .bases = &.{.{
+                .name = "Debian",
+                .default_scheme = .dpkg,
+                .status = .fresh,
+                .built_generation = claimed.generation,
+                .built_unix_ns = nowNs(io),
+                .upstream_etag = stale_etag,
+                .ecos = &.{},
+                .shards = &.{},
+            }},
+        });
+        defer gpa.free(bytes);
+        try publish.publish(io, db_dir, claimed, bytes);
+    }
+
+    const debian_zip = try buildEcoZip(arena, io, "Debian", &debian_names);
+    const routes = [_]RouteResponse{
+        .{ .path = "/Debian/all.zip", .zip = debian_zip, .etag = stale_etag },
+    };
+    var srv = try TestServer.start(arena, io);
+    // A matching ETag is available (`stale_etag` == the route's own), so a
+    // real conditional request would get a `304`. The gate must prevent
+    // that ETag from ever being sent (it empties `prev_by_name`, so
+    // `ecosystemTaskFallible` receives `prev = null` and issues an
+    // unconditional GET) — exactly one request, answered `200`.
+    srv.serve(io, &routes, &.{}, 1);
+    const result = try runUpdate(gpa, io, db_dir, .{ .base_url = srv.base_url, .ecosystems = &.{"Debian"}, .parallel = 1 });
+    defer gpa.free(result.outcomes);
+    try srv.finish(io);
+
+    try testing.expectEqual(@as(u64, 2), result.generation);
+    try testing.expect(!result.any_failed);
+    try testing.expectEqual(@as(usize, 1), result.outcomes.len);
+    try testing.expectEqual(format.BaseEcoStatus.fresh, result.outcomes[0].status);
+    try testing.expect(result.outcomes[0].shard_count > 0);
+}
+
+test "runUpdate: a shard-build failure (fault injected after P1's shard link) keeps the ecosystem's previous shards, exit reflects the partial failure" {
+    // Exercises the `.after_shard_link` crash-injection point (design.md
+    // §11 item 7's fault-point list; previously declared in `publish.zig`
+    // but never wired into `shard_writer.zig`'s own P1 link step, so this
+    // point could not be injected or tested at all) together with the
+    // fix making an S4 failure fall back to the previous generation's
+    // shards, matching design.md's failure-mode #10 ("fails to download
+    // *or parse* ... previous shards carried forward with status = 2")
+    // instead of silently publishing a zero-shard entry for the
+    // ecosystem.
+    const gpa = testing.allocator;
+    var arena_instance: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const db_dir = try tmp.dir.openDir(io, ".", .{ .iterate = true });
+
+    // Round 1: an ordinary, unfaulted build establishes a real previous
+    // generation with real Debian shard file(s) to fall back to.
+    const debian_zip1 = try buildEcoZip(arena, io, "Debian", &debian_names);
+    const routes1 = [_]RouteResponse{.{ .path = "/Debian/all.zip", .zip = debian_zip1, .etag = "\"debian-v1\"" }};
+    var srv1 = try TestServer.start(arena, io);
+    srv1.serve(io, &routes1, &.{}, 1);
+    const result1 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv1.base_url, .ecosystems = &.{"Debian"}, .parallel = 1 });
+    defer gpa.free(result1.outcomes);
+    try srv1.finish(io);
+    try testing.expect(!result1.any_failed);
+    try testing.expectEqual(@as(usize, 1), result1.outcomes[0].shard_count);
+
+    // Round 2: a changed upstream (new ETag, so S1/S2 actually run and S4
+    // attempts a real rebuild rather than a `304`), with the fault
+    // injected right after S4 links its one shard file into place —
+    // `shardTask` catches this into the shard's own slot (Constitution
+    // II: a task reports failure through its slot), so `runUpdate` itself
+    // completes rather than returning `error.InjectedFault`.
+    const debian_zip2 = try buildEcoZip(arena, io, "Debian", &debian_names);
+    const routes2 = [_]RouteResponse{.{ .path = "/Debian/all.zip", .zip = debian_zip2, .etag = "\"debian-v2\"" }};
+    var srv2 = try TestServer.start(arena, io);
+    srv2.serve(io, &routes2, &.{}, 1);
+    publish.fault_point = .after_shard_link;
+    const result2 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv2.base_url, .ecosystems = &.{"Debian"}, .parallel = 1 });
+    publish.fault_point = null;
+    defer gpa.free(result2.outcomes);
+    try srv2.finish(io);
+
+    try testing.expectEqual(@as(u64, 2), result2.generation);
+    try testing.expect(result2.any_failed);
+    try testing.expectEqual(format.BaseEcoStatus.carried_forward_after_failure, result2.outcomes[0].status);
+    // The load-bearing assertion: the previous generation's shard count
+    // (and, via the inode check below, its actual bytes) is what got
+    // published for this ecosystem — never the zero this file used to
+    // publish for any non-fetch failure.
+    try testing.expectEqual(@as(usize, 1), result2.outcomes[0].shard_count);
+
+    const st1 = try shardFileOf(io, db_dir, result1.generation, "Debian", 0);
+    const st2 = try shardFileOf(io, db_dir, result2.generation, "Debian", 0);
+    try testing.expectEqual(st1.inode, st2.inode);
+
+    // A fresh `db update` (no fault, a changed ETag again) still recovers
+    // cleanly on top of the carried-forward generation.
+    const debian_zip3 = try buildEcoZip(arena, io, "Debian", &debian_names);
+    const routes3 = [_]RouteResponse{.{ .path = "/Debian/all.zip", .zip = debian_zip3, .etag = "\"debian-v3\"" }};
+    var srv3 = try TestServer.start(arena, io);
+    srv3.serve(io, &routes3, &.{}, 1);
+    const result3 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv3.base_url, .ecosystems = &.{"Debian"}, .parallel = 1 });
+    defer gpa.free(result3.outcomes);
+    try srv3.finish(io);
+    try testing.expect(!result3.any_failed);
+    try testing.expectEqual(format.BaseEcoStatus.fresh, result3.outcomes[0].status);
 }

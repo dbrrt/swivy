@@ -145,25 +145,25 @@ riskiest body of code; do not shortcut the reference-vector gate)
 
 ## Phase 5: CLI and scanner integration (US1, US4)
 
-- [ ] T026 `src/db/cli.zig` + `src/main.zig`: `z2 db update|status|verify|
+- [x] T026 `src/db/cli.zig` + `src/main.zig`: `z2 db update|status|verify|
       gc|rollback` subcommands (design.md §14's FR-009/FR-016 exit codes:
       0 fresh/unchanged, 1 carried-forward-after-failure, 75 lock busy);
       `z2 db status` prints generation, per-ecosystem freshness/status/
       data-quality counters (dropped_git_ranges, raw_fallback_rows);
       `z2 db verify` recomputes every hash/CRC.
-- [ ] T027 `src/types.zig`, `src/pkgdb.zig`: add `source_name`/
+- [x] T027 `src/types.zig`, `src/pkgdb.zig`: add `source_name`/
       `source_version` to `Package`; dpkg `Source:` (+ version when
       present) and apk `o:` origin extraction (FR-012). Tests: a dpkg
       status fixture with a `Source:` line differing from `Package:`; an
       apk fixture with an `o:` origin.
-- [ ] T028 `src/scanner.zig`: Stage 3 calls `db/match.zig` when a local
+- [x] T028 `src/scanner.zig`: Stage 3 calls `db/match.zig` when a local
       database is present and fresh (`--db-max-age`, default 7 days,
       FR-010); `--db-only` fails clearly with no database; `--online`
       forces the wave-1/3 OSV.dev path; otherwise prefer local, fall back
       online with a `z2 db update` hint on miss. `--timings` reports which
       base ecosystems fell back online and unresolved-ecosystem/version
       counts (FR-010).
-- [ ] T029 [P] Tests: US1 acceptance scenarios 1–3 end-to-end against the
+- [x] T029 [P] Tests: US1 acceptance scenarios 1–3 end-to-end against the
       fixture database (offline, findings match a recorded expectation; no
       database → online fallback with the hint; `--db-only` with no
       database → clear error).

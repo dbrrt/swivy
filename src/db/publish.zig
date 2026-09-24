@@ -74,7 +74,12 @@ pub fn acquireUpdateLockWait(io: Io, db_dir: Io.Dir, deadline: ?Io.Timestamp) !I
     while (true) {
         if (try file.tryLock(io, .exclusive)) return file;
         if (deadline) |dl| {
-            if (Io.Clock.awake.now(io).order(dl) != .lt) return error.AnotherUpdateRunning;
+            // `Io.Timestamp` (what `Clock.now` returns) has no `.order`/
+            // `.compare` method in Zig 0.16's `std.Io` — only the
+            // distinct `Clock.Timestamp` wrapper does — so compare the
+            // raw nanosecond counts directly, exactly as `db/cli.zig`'s
+            // own `--wait=<duration>` loop already does.
+            if (Io.Clock.awake.now(io).nanoseconds >= dl.nanoseconds) return error.AnotherUpdateRunning;
         }
         try poll_interval.sleep(io);
     }
@@ -176,8 +181,8 @@ pub const ManifestInputs = struct {
     generation: u64,
     previous_generation: u64 = 0,
     built_unix_ns: u64,
-    name_norm_version: u32 = 1,
-    encoders_version: u32 = 1,
+    name_norm_version: u32 = format.current_name_norm_version,
+    encoders_version: u32 = format.current_encoders_version,
     bases: []const BaseEcoInput,
 };
 
@@ -344,12 +349,21 @@ pub const GcOptions = struct {
     grace_ns: u64 = 10 * std.time.ns_per_min,
 };
 
-fn readManifestBytes(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, generation: u64) ![]u8 {
+fn readManifestBytes(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, generation: u64) ![]align(@alignOf(format.ManifestHeader)) u8 {
     var name_buf: [current_mod.gen_dir_name_len]u8 = undefined;
     const gen_name = current_mod.formatGenDir(&name_buf, generation);
     var gen_dir = try db_dir.openDir(io, gen_name, .{});
     defer gen_dir.close(io);
-    return gen_dir.readFileAlloc(io, "MANIFEST.z2m", gpa, .unlimited);
+    // `.of(format.ManifestHeader)` (8-byte, its widest field is `u64`):
+    // `format.sliceAt`'s alignment check (design.md §3.2's "alignment-
+    // checked before `@alignCast`") means a plain `[]u8` read — which a
+    // generic allocator may hand back 1-aligned — is correctly rejected
+    // as `error.CorruptShard` by `manifest.parse`'s very first field
+    // access unless the buffer is at least header-aligned. A real mmap
+    // (the read path's own way of getting these bytes) is always at
+    // least page-aligned; this is this file's equivalent guarantee for a
+    // plain heap read.
+    return gen_dir.readFileAllocOptions(io, "MANIFEST.z2m", gpa, .unlimited, .of(format.ManifestHeader), null);
 }
 
 const BuildingState = enum { none, dead, alive };
@@ -406,29 +420,22 @@ fn supersededAt(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, g: u64, current_
 /// cache pruning, so this is a scope cut, not a correctness gap; a
 /// follow-up can add it without touching this function's signature.
 pub fn gc(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: GcOptions) !void {
-    std.debug.print("DEBUG gc: enter\n", .{});
     const current = current_mod.read(io, db_dir) catch |err| switch (err) {
         error.NoDatabase => return,
         else => |e| return e,
     };
-    std.debug.print("DEBUG gc: read current, gen={d}\n", .{current.generation});
     const cur_bytes = try readManifestBytes(gpa, io, db_dir, current.generation);
-    std.debug.print("DEBUG gc: read manifest bytes, len={d}\n", .{cur_bytes.len});
     defer gpa.free(cur_bytes);
     const cur_manifest = try manifest.parse(cur_bytes);
-    std.debug.print("DEBUG gc: parsed manifest\n", .{});
     const retain_previous = cur_manifest.header.previous_generation;
     const now: u64 = @intCast(Io.Clock.real.now(io).nanoseconds);
 
-    std.debug.print("DEBUG gc: before iterate, current.generation={d} retain_previous={d}\n", .{ current.generation, retain_previous });
     var it = db_dir.iterate();
     while (try it.next(io)) |entry| {
-        std.debug.print("DEBUG gc: entry name={s} kind={t}\n", .{ entry.name, entry.kind });
         if (entry.kind != .directory) continue;
         const seq = current_mod.parseGenDir(entry.name) orelse continue;
         if (seq == current.generation or (retain_previous != 0 and seq == retain_previous)) continue;
 
-        std.debug.print("DEBUG gc: considering seq={d}\n", .{seq});
         var gen_dir = try db_dir.openDir(io, entry.name, .{ .iterate = true });
         var closed = false;
         defer if (!closed) gen_dir.close(io);
@@ -575,6 +582,30 @@ test "acquireUpdateLock: second caller sees AnotherUpdateRunning" {
 
     const third = try acquireUpdateLock(io, db_dir);
     releaseUpdateLock(io, third);
+}
+
+test "acquireUpdateLockWait: gives up once the deadline passes, and still exists as callable code" {
+    // This is also the only call site that forces Zig to actually
+    // type-check `acquireUpdateLockWait`'s body: it is otherwise dead
+    // code (no production caller — `db/cli.zig`'s own `--wait` loop
+    // polls `acquireUpdateLock` directly instead), so a lazily-analysed
+    // type error here would stay invisible until *someone* called it.
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const db_dir = try openDbDir(&tmp, io);
+
+    const holder = try acquireUpdateLock(io, db_dir);
+    defer releaseUpdateLock(io, holder);
+
+    // A deadline already in the past: the very first `tryLock` fails
+    // (the lock is still held above) and the deadline check must then
+    // fire immediately rather than sleeping.
+    const past_deadline: Io.Timestamp = .{ .nanoseconds = 0 };
+    try testing.expectError(error.AnotherUpdateRunning, acquireUpdateLockWait(io, db_dir, past_deadline));
 }
 
 test "publish then rollback: CURRENT points back at the previous generation" {

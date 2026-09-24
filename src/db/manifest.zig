@@ -46,50 +46,38 @@ pub const Manifest = struct {
 /// the *whole* file (header through trailer inclusive) once it has read a
 /// `CURRENT` record to compare against.
 pub fn parse(bytes: []const u8) format.Error!Manifest {
-    std.debug.print("DEBUG manifest.parse: enter, bytes.len={d}\n", .{bytes.len});
     if (bytes.len < @sizeOf(format.ManifestHeader)) return error.CorruptShard;
     const header = (try format.sliceAt(format.ManifestHeader, bytes, 0, 1))[0];
-    std.debug.print("DEBUG manifest.parse: got header, gen={d}\n", .{header.generation});
 
     if (!std.mem.eql(u8, header.magic[0..3], "Z2M") or header.magic[3] != format.format_major) {
         return error.CorruptShard;
     }
-    std.debug.print("DEBUG manifest.parse: magic ok\n", .{});
     if (header.header_len != @sizeOf(format.ManifestHeader)) return error.CorruptShard;
     if (header.byte_order != format.byte_order_marker) return error.CorruptShard;
-    std.debug.print("DEBUG manifest.parse: about to verify header crc\n", .{});
     if (!format.verifyCrc32c(bytes[0..124], header.header_crc32c)) return error.CorruptShard;
-    std.debug.print("DEBUG manifest.parse: header crc ok\n", .{});
 
     const base_eco_off = std.math.cast(usize, header.base_eco_table_off) orelse return error.CorruptShard;
     const base_ecos = try format.sliceAt(format.BaseEcoRow, bytes, base_eco_off, header.base_eco_count);
-    std.debug.print("DEBUG manifest.parse: base_ecos ok, count={d}\n", .{header.base_eco_count});
 
     const eco_off = std.math.cast(usize, header.eco_table_off) orelse return error.CorruptShard;
     const ecos = try format.sliceAt(format.EcoRow, bytes, eco_off, header.eco_count);
-    std.debug.print("DEBUG manifest.parse: ecos ok, count={d}\n", .{header.eco_count});
 
     const shard_off = std.math.cast(usize, header.shard_table_off) orelse return error.CorruptShard;
     const shards = try format.sliceAt(format.ShardRow, bytes, shard_off, header.shard_count);
-    std.debug.print("DEBUG manifest.parse: shards ok, count={d}\n", .{header.shard_count});
 
     const str_off = std.math.cast(usize, header.string_blob_off) orelse return error.CorruptShard;
     const str_len = std.math.cast(usize, header.string_blob_len) orelse return error.CorruptShard;
     const str_end = std.math.add(usize, str_off, str_len) catch return error.CorruptShard;
     if (str_end > bytes.len) return error.CorruptShard;
     const strings = bytes[str_off..str_end];
-    std.debug.print("DEBUG manifest.parse: strings ok, len={d}\n", .{strings.len});
 
     // Trailer: exactly 32 bytes must follow the STRINGS blob, nothing more.
     if (bytes.len != str_end + 32) return error.CorruptShard;
     const trailer_off = str_end;
     var expected: [32]u8 = undefined;
     @memcpy(&expected, bytes[trailer_off..][0..32]);
-    std.debug.print("DEBUG manifest.parse: about to verify blake3, trailer_off={d}\n", .{trailer_off});
     if (!format.verifyBlake3(bytes[0..trailer_off], expected)) return error.CorruptShard;
-    std.debug.print("DEBUG manifest.parse: blake3 ok\n", .{});
 
-    std.debug.print("DEBUG manifest.parse: about to return\n", .{});
     return .{ .header = header, .base_ecos = base_ecos, .ecos = ecos, .shards = shards, .strings = strings };
 }
 

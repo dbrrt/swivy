@@ -117,7 +117,7 @@ fn routeTaskFallible(db: *const reader.Db, packages: []const types.Package, lo: 
         const base_name = db.base_names.get(res.base_eco_id) orelse return error.CorruptDb;
 
         var buf: [names_mod.max_name_len]u8 = undefined;
-        const norm = names_mod.normalise(base_name, pkg.name, &buf) catch {
+        const norm = names_mod.normalise(base_name, pkg.source_name orelse pkg.name, &buf) catch {
             slot.unresolved += 1;
             continue;
         };
@@ -420,7 +420,7 @@ fn matchTaskFallible(db: *const reader.Db, all_entries: []const RouteEntry, pack
         const pkg = packages[entry.pkg_index];
         const shard = db.shardView(entry.shard_row_idx) orelse return error.CorruptDb;
         const bits = try getBitmap(task_arena, &bitmaps, shard, entry.shard_row_idx);
-        try matchOnePackage(task_arena, shard, bits, entry, pkg.version, &key_cache, &seen_adv, slot);
+        try matchOnePackage(task_arena, shard, bits, entry, pkg.source_version orelse pkg.version, &key_cache, &seen_adv, slot);
     }
 }
 

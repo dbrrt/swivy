@@ -36,6 +36,13 @@ pub const db_version_pep440 = @import("db/version/pep440.zig");
 pub const db_version_maven = @import("db/version/maven.zig");
 pub const db_version_gem = @import("db/version/gem.zig");
 pub const db_version_gomod = @import("db/version/gomod.zig");
+pub const db_fetch = @import("db/fetch.zig");
+pub const db_zipcd = @import("db/zipcd.zig");
+pub const db_partition = @import("db/partition.zig");
+pub const db_shard_writer = @import("db/shard_writer.zig");
+pub const db_publish = @import("db/publish.zig");
+pub const db_update = @import("db/update.zig");
+pub const db_cli = @import("db/cli.zig");
 
 // Language ecosystem analyzers (spec 005). Flat top-level imports for the
 // same reason as db_* above: `std.testing.refAllDecls` below only reaches

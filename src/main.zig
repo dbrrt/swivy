@@ -5,6 +5,10 @@
 //!   z2 scan <image-ref> --from docker     export via `docker save`, then scan
 //!   z2 scan --tar <path> [options]        scan an existing `docker save` tarball
 //!   z2 scan --oci-layout <dir> [options]  scan an OCI image layout directory
+//!   z2 db update|status|verify|gc|rollback [options]
+//!                                         manage the local vulnerability
+//!                                         database (spec 004) — see
+//!                                         `db/cli.zig`'s own `usage` string
 //!
 //! Exactly one of `<image-ref>`, `--tar <path>`, `--oci-layout <dir>` may be
 //! given.
@@ -37,6 +41,14 @@
 //!                         language-ecosystem analyzers never look under
 //!   --skip-files <list>   comma-separated file paths/names
 //!                         language-ecosystem analyzers never look at
+//!   --db-dir <dir>        local vulnerability database directory (spec 004
+//!                         FR-010; default `$XDG_CACHE_HOME/z2/db`)
+//!   --db-max-age <secs>   how old the local database's generation may be
+//!                         and still count as "fresh" (default 7 days)
+//!   --db-only             require the local database; fail clearly (no
+//!                         online fallback) when it's missing/stale/corrupt
+//!   --online              always match against OSV.dev online, even when
+//!                         a fresh local database is present
 //!
 //! Environment:
 //!   Z2_REGISTRY_TOKEN     bearer token for a registry pull, used as-is (no
@@ -56,6 +68,8 @@ const usage =
     \\                [--format table|json] [--chunk <n>] [--offline] [--timings]
     \\                [--no-cache] [--parallel <n>] [--scanners os|<list>]
     \\                [--skip-dirs <list>] [--skip-files <list>]
+    \\                [--db-dir <dir>] [--db-max-age <secs>] [--db-only] [--online]
+    \\       z2 db update|status|verify|gc|rollback [options]
     \\
 ;
 
@@ -82,6 +96,16 @@ pub fn main(init: std.process.Init) !void {
     var options: z2.scanner.Options = .{};
     var no_cache = false;
     var parallel: ?usize = null;
+    var db_dir_flag: ?[]const u8 = null;
+
+    // `z2 db <subcommand>` (spec 004 T026) is a separate command tree from
+    // `scan`, dispatched straight to `db/cli.zig` before `scan`'s own
+    // argument loop below even looks at `args[1]`.
+    if (args.len >= 2 and std.mem.eql(u8, args[1], "db")) {
+        const code = try z2.db_cli.run(arena, io, args, init.environ_map, stdout);
+        try stdout.flush();
+        std.process.exit(code);
+    }
 
     if (args.len < 2 or !std.mem.eql(u8, args[1], "scan")) return fail(usage, .{});
     var i: usize = 2;
@@ -123,6 +147,16 @@ pub fn main(init: std.process.Init) !void {
             options.skip_dirs = try splitList(arena, try nextArg(args, &i));
         } else if (std.mem.eql(u8, arg, "--skip-files")) {
             options.skip_files = try splitList(arena, try nextArg(args, &i));
+        } else if (std.mem.eql(u8, arg, "--db-dir")) {
+            db_dir_flag = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--db-max-age")) {
+            const secs = std.fmt.parseInt(u64, try nextArg(args, &i), 10) catch
+                return fail("invalid --db-max-age value\n", .{});
+            options.db_max_age_ns = secs * std.time.ns_per_s;
+        } else if (std.mem.eql(u8, arg, "--db-only")) {
+            options.db_only = true;
+        } else if (std.mem.eql(u8, arg, "--online")) {
+            options.online = true;
         } else if (std.mem.startsWith(u8, arg, "--")) {
             return fail("unknown option: {s}\n{s}", .{ arg, usage });
         } else {
@@ -136,6 +170,19 @@ pub fn main(init: std.process.Init) !void {
     if (source_count != 1) return fail("exactly one of <image-ref>, --tar, --oci-layout is required\n{s}", .{usage});
     if (from_docker and (tar_path != null or oci_layout_dir != null))
         return fail("--from docker requires an image reference, not --tar/--oci-layout\n{s}", .{usage});
+    if (options.db_only and options.online)
+        return fail("--db-only and --online are mutually exclusive\n", .{});
+
+    // spec 004 FR-010: resolve the local database directory the same way
+    // `cache_dir` above resolves the layer-metadata cache — an explicit
+    // `--db-dir` wins, otherwise `$XDG_CACHE_HOME/z2/db` (or `$HOME/.cache/
+    // z2/db`); a resolution failure just means Stage 3 always falls back
+    // online (or, under `--db-only`, fails clearly there), never a scan
+    // failure here.
+    options.db_dir = db_dir_flag orelse z2.db_cli.resolveDbDir(arena, init.environ_map) catch |err| blk: {
+        std.log.warn("local database disabled: could not resolve a database directory: {t}", .{err});
+        break :blk null;
+    };
 
     const platform = parsePlatform(platform_str) orelse return fail("invalid --platform (want os/arch): {s}\n", .{platform_str});
     // Both flags are required together: a username without a password (or

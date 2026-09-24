@@ -18,6 +18,8 @@ const osv = @import("osv.zig");
 const metadatasink = @import("metadatasink.zig");
 const layercache = @import("layercache.zig");
 const lang_dispatch = @import("lang/dispatch.zig");
+const db_reader = @import("db/reader.zig");
+const db_match = @import("db/match.zig");
 
 pub const Options = struct {
     /// Number of packages per OSV querybatch request.
@@ -46,6 +48,35 @@ pub const Options = struct {
     /// File paths/names language-manifest classification ignores entirely
     /// (`--skip-files`, spec 005 T003/FR-007).
     skip_files: []const []const u8 = &.{},
+    /// Local vulnerability database directory (spec 004 FR-010), already
+    /// resolved by the caller (`main.zig`'s `db.cli.resolveDbDir`, or a
+    /// fixed path in a test) — mirrors `cache_dir`'s convention. `null`
+    /// disables the local-db path entirely: Stage 3 always goes straight
+    /// to OSV.dev online (subject to `offline`/`db_only`).
+    db_dir: ?[]const u8 = null,
+    /// "Fresh" threshold for the local database's generation
+    /// (`--db-max-age`, default 7 days — FR-010's spec amendment). Ignored
+    /// when `db_dir` is `null` or `online` is set.
+    db_max_age_ns: u64 = 7 * std.time.ns_per_day,
+    /// `--db-only`: require a fresh local database; on any failure to open
+    /// or match it, propagate the specific error instead of ever falling
+    /// back to OSV.dev online (US1 acceptance scenario 3). Mutually
+    /// exclusive with `online` — the caller (`main.zig`) rejects both set.
+    db_only: bool = false,
+    /// `--online`: force the OSV.dev path unconditionally, even when a
+    /// fresh local database is present. The wave-1/3 default before this
+    /// wave, kept as an explicit opt-in.
+    online: bool = false,
+    /// Concurrency for the local database's route+match phases
+    /// (`db/match.zig`'s `MatchOptions.parallel`); 0 (default) uses the CPU
+    /// count. Ignored when the local-db path isn't taken.
+    db_parallel: usize = 0,
+    /// The OSV.dev `querybatch` endpoint Stage 3's online path POSTs to —
+    /// mirrors `osv.zig`'s own `QueryOptions.base_url`, threaded through
+    /// here so a test can point Stage 3's online fallback at a loopback
+    /// server instead of the real OSV.dev host (Constitution IV: no test
+    /// ever reaches the network). Defaults to the real host.
+    osv_base_url: []const u8 = osv.querybatch_url,
 };
 
 /// Per-stage instrumentation of one `scanImageTar` call, populated only when
@@ -68,8 +99,26 @@ pub const Timings = struct {
     match_ns: u64 = 0,
     /// Number of layer tasks spawned (one per manifest layer).
     layer_tasks: usize = 0,
-    /// Number of OSV chunk tasks spawned (zero when offline).
+    /// Number of OSV chunk tasks spawned (zero when offline, or when the
+    /// local database served the whole scan).
     osv_tasks: usize = 0,
+    /// `true` when Stage 3 matched against the local database instead of
+    /// OSV.dev online (spec 004 FR-010).
+    db_used: bool = false,
+    /// Packages whose ecosystem string had no match in the local database
+    /// (FR-013) — only meaningful when `db_used` is true.
+    db_unresolved_ecosystems: usize = 0,
+    /// Packages that met at least one encoded database row whose scheme
+    /// couldn't represent the installed version — only meaningful when
+    /// `db_used` is true.
+    db_unresolved_versions: usize = 0,
+    /// Distinct OSV ecosystem strings that fell back to OSV.dev online
+    /// instead of the local database (FR-010); empty when `db_used` is
+    /// true or the local-db path wasn't taken at all. This file's fallback
+    /// is all-or-nothing (see `mergeAndScan`'s Stage 3 doc comment), so a
+    /// non-empty list here always names every base ecosystem the scan's
+    /// packages carry, not a per-ecosystem subset.
+    db_online_fallback_ecosystems: []const []const u8 = &.{},
     /// Total bytes of package-database and os-release content the layer
     /// tasks pulled out of the layers, summed by the parent after await.
     bytes_extracted: u64 = 0,
@@ -425,39 +474,61 @@ pub fn mergeAndScan(
     }
     if (timings) |*t| t.inventory_ns = lap(io, &last);
 
-    // Stage 3: fan out OSV.dev queries, one concurrent task per chunk.
+    // Stage 3 (spec 004 FR-010): the local vulnerability database when
+    // `Options.db_dir` names one and it opens fresh, otherwise OSV.dev
+    // online — honouring `--db-only` (never fall back; propagate the
+    // specific open/match error) and `--online` (always OSV.dev,
+    // unconditionally). This file's local-db fallback is deliberately
+    // all-or-nothing: a corrupt shard or a stale/missing generation falls
+    // the *whole* batch back online, not just the affected base
+    // ecosystem(s) — design.md §9.1 item 4 describes a finer-grained
+    // per-ecosystem fallback (one corrupt shard's base ecosystem goes
+    // online, the rest stay local), which would need `db/match.zig` to
+    // report *which* routed packages hit the failure rather than aborting
+    // the whole call; that's `db/match.zig`'s file territory (Phase 3,
+    // already closed out), not this wave's. `Timings.db_online_fallback_ecosystems`
+    // is documented with this same limitation.
     var findings: std.ArrayList(types.Finding) = .empty;
+    var db_fallback_ecosystems: []const []const u8 = &.{};
     if (!options.offline and packages.items.len > 0) {
-        const chunk_size = @max(options.osv_chunk_size, 1);
-        const chunk_count = std.math.divCeil(usize, packages.items.len, chunk_size) catch unreachable;
-        const osv_slots = try arena.alloc(OsvSlot, chunk_count);
-        for (osv_slots) |*slot| slot.* = .{ .arena = .init(gpa) };
-        defer for (osv_slots) |*slot| slot.arena.deinit();
-
-        var osv_group: Io.Group = .init;
-        for (osv_slots, 0..) |*slot, i| {
-            const start = i * chunk_size;
-            const end = @min(start + chunk_size, packages.items.len);
-            spawn(&osv_group, io, osvChunkTask, .{ io, packages.items[start..end], os_release, slot });
-            if (timings) |*t| t.osv_tasks += 1;
-        }
-        try osv_group.await(io);
-
-        for (osv_slots) |*slot| {
-            if (slot.err) |err| return err;
-            for (slot.findings) |finding| {
-                const vulns = try arena.alloc(types.Vulnerability, finding.vulns.len);
-                for (finding.vulns, vulns) |v, *out| {
-                    out.* = .{
-                        .id = try arena.dupe(u8, v.id),
-                        .modified = try arena.dupe(u8, v.modified),
-                    };
+        if (options.online or options.db_dir == null) {
+            if (options.db_only) return error.NoLocalDatabase;
+            try matchOnline(arena, gpa, io, packages.items, os_release, options, &timings, &last, &findings);
+        } else {
+            const dir = options.db_dir.?;
+            var used_local = false;
+            var db_err: anyerror = error.NoDatabase;
+            open_db: {
+                var db = db_reader.open(gpa, io, dir, .{ .max_age_ns = options.db_max_age_ns }) catch |err| {
+                    db_err = err;
+                    break :open_db;
+                };
+                defer db.close();
+                const mr = db_match.match(arena, gpa, io, &db, packages.items, os_release, .{ .parallel = options.db_parallel }) catch |err| {
+                    db_err = err;
+                    break :open_db;
+                };
+                for (mr.findings) |f| try findings.append(arena, f);
+                used_local = true;
+                if (timings) |*t| {
+                    t.db_used = true;
+                    t.db_unresolved_ecosystems = mr.stats.unresolved_ecosystems;
+                    t.db_unresolved_versions = mr.stats.unparseable_versions;
+                    t.match_ns = lap(io, &last);
                 }
-                try findings.append(arena, .{ .package = finding.package, .vulns = vulns });
+            }
+            if (!used_local) {
+                if (options.db_only) return db_err;
+                std.log.warn(
+                    "no usable local vulnerability database at \"{s}\" ({t}); scanning online instead - run `z2 db update` to build one",
+                    .{ dir, db_err },
+                );
+                db_fallback_ecosystems = try collectEcosystemStrings(arena, packages.items, os_release);
+                try matchOnline(arena, gpa, io, packages.items, os_release, options, &timings, &last, &findings);
             }
         }
-        if (timings) |*t| t.match_ns = lap(io, &last);
     }
+    if (timings) |*t| t.db_online_fallback_ecosystems = db_fallback_ecosystems;
 
     return .{
         .packages = packages.items,
@@ -684,11 +755,79 @@ fn readOciBlob(arena: std.mem.Allocator, io: Io, dir_path: []const u8, digest: [
 }
 
 /// Concurrent task: query OSV.dev for one chunk of packages.
-fn osvChunkTask(io: Io, packages: []const types.Package, os_release: ?osrelease.OsRelease, slot: *OsvSlot) void {
-    slot.findings = osv.queryBatch(slot.arena.allocator(), io, packages, os_release, .{}) catch |err| {
+fn osvChunkTask(io: Io, base_url: []const u8, packages: []const types.Package, os_release: ?osrelease.OsRelease, slot: *OsvSlot) void {
+    slot.findings = osv.queryBatch(slot.arena.allocator(), io, packages, os_release, .{ .base_url = base_url }) catch |err| {
         slot.err = err;
         return;
     };
+}
+
+/// Fans `packages` out to OSV.dev online, one concurrent task per chunk —
+/// the original (wave 1/3) Stage 3 path, factored out so `mergeAndScan`'s
+/// local-database branch (spec 004 FR-010) can call it both as the
+/// `--online` path and as the local-db-unavailable fallback path without
+/// duplicating the chunk/spawn/merge logic. Appends every finding into
+/// `findings` (`arena`-owned copies, matching the original inline code);
+/// updates `timings.osv_tasks`/`match_ns` when timings are on.
+fn matchOnline(
+    arena: std.mem.Allocator,
+    gpa: std.mem.Allocator,
+    io: Io,
+    packages: []const types.Package,
+    os_release: ?osrelease.OsRelease,
+    options: Options,
+    timings: *?Timings,
+    last: *Io.Timestamp,
+    findings: *std.ArrayList(types.Finding),
+) !void {
+    const chunk_size = @max(options.osv_chunk_size, 1);
+    const chunk_count = std.math.divCeil(usize, packages.len, chunk_size) catch unreachable;
+    const osv_slots = try arena.alloc(OsvSlot, chunk_count);
+    for (osv_slots) |*slot| slot.* = .{ .arena = .init(gpa) };
+    defer for (osv_slots) |*slot| slot.arena.deinit();
+
+    var osv_group: Io.Group = .init;
+    for (osv_slots, 0..) |*slot, i| {
+        const start = i * chunk_size;
+        const end = @min(start + chunk_size, packages.len);
+        spawn(&osv_group, io, osvChunkTask, .{ io, options.osv_base_url, packages[start..end], os_release, slot });
+        if (timings.*) |*t| t.osv_tasks += 1;
+    }
+    try osv_group.await(io);
+
+    for (osv_slots) |*slot| {
+        if (slot.err) |err| return err;
+        for (slot.findings) |finding| {
+            const vulns = try arena.alloc(types.Vulnerability, finding.vulns.len);
+            for (finding.vulns, vulns) |v, *out| {
+                out.* = .{
+                    .id = try arena.dupe(u8, v.id),
+                    .modified = try arena.dupe(u8, v.modified),
+                };
+            }
+            try findings.append(arena, .{ .package = finding.package, .vulns = vulns });
+        }
+    }
+    if (timings.*) |*t| t.match_ns = lap(io, last);
+}
+
+/// Distinct OSV ecosystem query strings across `packages` (design.md
+/// §4.3's query string, computed exactly like `db/match.zig`'s private
+/// `queryEcosystemString`) — used only to fill
+/// `Timings.db_online_fallback_ecosystems` when the local-db path falls
+/// back to online for the whole batch (see `mergeAndScan`'s Stage 3 doc
+/// comment for why this is all-or-nothing rather than a true per-ecosystem
+/// subset).
+fn collectEcosystemStrings(arena: std.mem.Allocator, packages: []const types.Package, os_release: ?osrelease.OsRelease) ![]const []const u8 {
+    var seen: std.StringArrayHashMapUnmanaged(void) = .empty;
+    for (packages) |pkg| {
+        const s = if (os_release) |rel| blk: {
+            if (pkg.ecosystem.isOsFamily()) break :blk try rel.osvEcosystem(arena);
+            break :blk pkg.ecosystem.osvName();
+        } else pkg.ecosystem.osvName();
+        _ = try seen.getOrPut(arena, s);
+    }
+    return seen.keys();
 }
 
 test "scanImageTar threads Options.scanners/skip_dirs into MetadataSink without affecting OS packages" {
@@ -1274,4 +1413,268 @@ test "layer cache: --scanners/--skip-dirs get their own cache entry, not the def
         .skip_files = &.{"package-lock.json"},
     });
     try std.testing.expectEqual(@as(usize, 1), skipped_result.packages.len);
+}
+
+// --- spec 004 T029: local-database Stage 3 end-to-end -------------------
+//
+// US1 acceptance scenarios 1-3, offline throughout (Constitution IV): a
+// real database generation is built by `db/update.zig`'s own `runUpdate`
+// against the shared `testdata/osv-corpus/` fixtures (over a loopback
+// server, exactly like `update.zig`'s own tests, duplicated here in
+// miniature per this codebase's "every file keeps its own small
+// test-only copy" convention — see `ecoSlug`/`slugAlloc` for the
+// precedent), then a synthetic image is scanned against it.
+
+const db_update = @import("db/update.zig");
+const db_zipcd = @import("db/zipcd.zig");
+
+fn dbTmpDirPath(buf: []u8, tmp: *std.testing.TmpDir) ![]const u8 {
+    return std.fmt.bufPrint(buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+}
+
+fn buildDbEcoZip(gpa: std.mem.Allocator, io: Io, eco_dir: []const u8, names_: []const []const u8) ![]u8 {
+    const entries = try gpa.alloc(db_zipcd.ZipEntrySource, names_.len);
+    defer gpa.free(entries);
+    defer for (entries) |e| gpa.free(e.data);
+    var path_buf: [256]u8 = undefined;
+    for (entries, names_) |*e, n| {
+        const path = try std.fmt.bufPrint(&path_buf, "testdata/osv-corpus/{s}/{s}", .{ eco_dir, n });
+        e.* = .{ .name = n, .data = try Io.Dir.cwd().readFileAlloc(io, path, gpa, .unlimited) };
+    }
+    return db_zipcd.buildZip(gpa, entries);
+}
+
+const DbRoute = struct { path: []const u8, zip: []const u8, etag: []const u8 };
+const MockServerSlot = struct { err: ?anyerror = null };
+
+fn serveDbUpdateRoutes(io: Io, server: *Io.net.Server, routes: []const DbRoute, total_requests: usize, slot: *MockServerSlot) void {
+    var served: usize = 0;
+    while (served < total_requests) : (served += 1) {
+        serveOneDbUpdateRoute(io, server, routes) catch |err| {
+            slot.err = err;
+            return;
+        };
+    }
+}
+
+fn serveOneDbUpdateRoute(io: Io, server: *Io.net.Server, routes: []const DbRoute) !void {
+    var stream = try server.accept(io);
+    defer stream.close(io);
+    var recv_buffer: [8192]u8 = undefined;
+    var send_buffer: [8192]u8 = undefined;
+    var conn_reader = stream.reader(io, &recv_buffer);
+    var conn_writer = stream.writer(io, &send_buffer);
+    var http_server: std.http.Server = .init(&conn_reader.interface, &conn_writer.interface);
+    var request = try http_server.receiveHead();
+    for (routes) |r| {
+        if (!std.mem.eql(u8, request.head.target, r.path)) continue;
+        try request.respond(r.zip, .{ .status = .ok, .extra_headers = &.{.{ .name = "ETag", .value = r.etag }} });
+        return;
+    }
+    try request.respond("", .{ .status = .not_found });
+}
+
+/// A minimal loopback stand-in for OSV.dev's `querybatch` endpoint: always
+/// answers one request with an empty result set (matching whatever number
+/// of queries the request carries would need `results.len ==
+/// packages.len` per `osv.zig`'s own check — every test using this serves
+/// exactly one package, so one empty result object is always correct).
+/// Proves only that the fallback path really reaches the network client,
+/// never a live host.
+fn serveEmptyOsvBatch(io: Io, server: *Io.net.Server, slot: *MockServerSlot) void {
+    serveEmptyOsvBatchOnce(io, server) catch |err| {
+        slot.err = err;
+    };
+}
+
+fn serveEmptyOsvBatchOnce(io: Io, server: *Io.net.Server) !void {
+    var stream = try server.accept(io);
+    defer stream.close(io);
+    var recv_buffer: [8192]u8 = undefined;
+    var send_buffer: [8192]u8 = undefined;
+    var conn_reader = stream.reader(io, &recv_buffer);
+    var conn_writer = stream.writer(io, &send_buffer);
+    var http_server: std.http.Server = .init(&conn_reader.interface, &conn_writer.interface);
+    var request = try http_server.receiveHead();
+    try request.respond("{\"results\":[{}]}", .{ .status = .ok });
+}
+
+test "scanImageTar Stage 3 matches against a real local database built by db/update.zig's runUpdate, offline (T029, US1 scenario 1)" {
+    const gpa = std.testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // --- build a real db generation from the shared osv-corpus fixtures --
+    const debian_zip = try buildDbEcoZip(gpa, io, "Debian", &.{ "DSA-1234-1.json", "DSA-9999-1.json", "GHSA-multi-eco.json" });
+    defer gpa.free(debian_zip);
+    const alpine_zip = try buildDbEcoZip(gpa, io, "Alpine", &.{ "GHSA-multi-eco.json", "GHSA-alpine-multi.json", "GHSA-alpine-last.json" });
+    defer gpa.free(alpine_zip);
+
+    var db_tmp = std.testing.tmpDir(.{});
+    defer db_tmp.cleanup();
+    var db_dir = try db_tmp.dir.openDir(io, ".", .{ .iterate = true });
+    defer db_dir.close(io);
+
+    var addr: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var server = try addr.listen(io, .{ .reuse_address = true });
+    const base_url = try std.fmt.allocPrint(gpa, "http://127.0.0.1:{d}", .{server.socket.address.getPort()});
+    defer gpa.free(base_url);
+
+    const routes = [_]DbRoute{
+        .{ .path = "/Debian/all.zip", .zip = debian_zip, .etag = "\"debian-v1\"" },
+        .{ .path = "/Alpine/all.zip", .zip = alpine_zip, .etag = "\"alpine-v1\"" },
+    };
+    var slot: MockServerSlot = .{};
+    var group: Io.Group = .init;
+    spawn(&group, io, serveDbUpdateRoutes, .{ io, &server, &routes, @as(usize, 2), &slot });
+
+    const update_result = try db_update.runUpdate(gpa, io, db_dir, .{
+        .base_url = base_url,
+        .ecosystems = &.{ "Debian", "Alpine" },
+        .parallel = 2,
+    });
+    defer gpa.free(update_result.outcomes);
+    try group.await(io);
+    server.deinit(io);
+    if (slot.err) |err| return err;
+    try std.testing.expect(!update_result.any_failed);
+
+    var db_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const db_path = try dbTmpDirPath(&db_path_buf, &db_tmp);
+
+    // --- a synthetic Debian image: two vulnerable dpkg packages, one not -
+    const write = struct {
+        fn write(tw: *std.tar.Writer) !void {
+            try tw.writeFileBytes("etc/os-release", "ID=debian\nVERSION_ID=\"12\"\n", .{ .mode = 0o644 });
+            try tw.writeFileBytes("var/lib/dpkg/status",
+                \\Package: openssl
+                \\Status: install ok installed
+                \\Version: 3.0.9-1
+                \\
+                \\Package: curl
+                \\Status: install ok installed
+                \\Version: 7.80.0-1
+                \\
+                \\Package: bash
+                \\Status: install ok installed
+                \\Version: 5.2.15-2+b7
+                \\
+            , .{ .mode = 0o644 });
+        }
+    }.write;
+
+    var img_tmp = std.testing.tmpDir(.{});
+    defer img_tmp.cleanup();
+    const tar_path = try buildLangImage(gpa, io, &img_tmp, write);
+    defer gpa.free(tar_path);
+
+    const result = try scanImageTar(arena, gpa, io, tar_path, .{
+        .db_dir = db_path,
+        .timings = true,
+    });
+
+    try std.testing.expect(result.timings.?.db_used);
+    try std.testing.expectEqual(@as(usize, 0), result.timings.?.osv_tasks);
+    try std.testing.expectEqual(@as(usize, 2), result.findings.len);
+
+    var seen = std.StringHashMap([]const u8).init(gpa);
+    defer seen.deinit();
+    for (result.findings) |f| {
+        try std.testing.expectEqual(@as(usize, 1), f.vulns.len);
+        try seen.put(f.package.name, f.vulns[0].id);
+    }
+    try std.testing.expectEqualStrings("DSA-1234-1", seen.get("openssl").?);
+    try std.testing.expectEqualStrings("GHSA-multi-eco", seen.get("curl").?);
+}
+
+test "scanImageTar Stage 3 falls back to OSV.dev online (mocked, loopback-only) when no local database exists, with a hint logged (T029, US1 scenario 2)" {
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var addr: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var server = try addr.listen(io, .{ .reuse_address = true });
+    const base_url = try std.fmt.allocPrint(gpa, "http://127.0.0.1:{d}", .{server.socket.address.getPort()});
+    defer gpa.free(base_url);
+
+    var slot: MockServerSlot = .{};
+    var group: Io.Group = .init;
+    spawn(&group, io, serveEmptyOsvBatch, .{ io, &server, &slot });
+
+    const write = struct {
+        fn write(tw: *std.tar.Writer) !void {
+            try tw.writeFileBytes("etc/os-release", "ID=alpine\nVERSION_ID=3.20.3\n", .{ .mode = 0o644 });
+            try tw.writeFileBytes("lib/apk/db/installed", "P:musl\nV:1.2.5-r0\n\n", .{ .mode = 0o644 });
+        }
+    }.write;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tar_path = try buildLangImage(gpa, io, &tmp, write);
+    defer gpa.free(tar_path);
+
+    var no_db_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const no_db_path = try std.fmt.bufPrint(&no_db_buf, ".zig-cache/tmp/{s}-no-such-db", .{tmp.sub_path});
+
+    const result = try scanImageTar(arena, gpa, io, tar_path, .{
+        .db_dir = no_db_path,
+        .osv_base_url = base_url,
+        .timings = true,
+    });
+    try group.await(io);
+    server.deinit(io);
+    if (slot.err) |err| return err;
+
+    // The fallback path was really taken (not the local db): `db_used` is
+    // false, the online chunk task ran, and every base ecosystem the
+    // packages carry is reported as having fallen back. `std.log.warn`
+    // (checked by inspection, not capture — this codebase has no log-
+    // capture harness) carries the "run `z2 db update`" hint at this same
+    // call site (`mergeAndScan`'s Stage 3).
+    try std.testing.expect(!result.timings.?.db_used);
+    try std.testing.expectEqual(@as(usize, 1), result.timings.?.db_online_fallback_ecosystems.len);
+    try std.testing.expectEqualStrings("Alpine:v3.20", result.timings.?.db_online_fallback_ecosystems[0]);
+    try std.testing.expect(result.timings.?.osv_tasks > 0);
+    try std.testing.expectEqual(@as(usize, 0), result.findings.len);
+}
+
+test "scanImageTar Stage 3: --db-only with no database is a clear, named error, never a silent online fallback (T029, US1 scenario 3)" {
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    const write = struct {
+        fn write(tw: *std.tar.Writer) !void {
+            try tw.writeFileBytes("etc/os-release", "ID=alpine\nVERSION_ID=3.20.3\n", .{ .mode = 0o644 });
+            try tw.writeFileBytes("lib/apk/db/installed", "P:musl\nV:1.2.5-r0\n\n", .{ .mode = 0o644 });
+        }
+    }.write;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tar_path = try buildLangImage(gpa, io, &tmp, write);
+    defer gpa.free(tar_path);
+
+    var no_db_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const no_db_path = try std.fmt.bufPrint(&no_db_buf, ".zig-cache/tmp/{s}-no-such-db", .{tmp.sub_path});
+
+    try std.testing.expectError(error.NoDatabase, scanImageTar(arena, gpa, io, tar_path, .{
+        .db_dir = no_db_path,
+        .db_only = true,
+    }));
 }
