@@ -15,8 +15,9 @@ touches disk, and `pull_stream.pullStream` as a library entry point) so z2 can
 import it as the `zocker` module. z2 then contributes only its
 `MetadataSink` (package databases, os-release, whiteouts) and the tarball /
 OCI-layout sources. Dependency form: `.path = "../zocker"` in
-`build.zig.zon` for development; CI must check out zocker beside z2 with a
-read token (open question for the owner). Constitution V justification: the
+`build.zig.zon` (approved by the owner 2026-09-24). The GitHub CI workflow is
+disabled on GitHub (`gh workflow disable CI`) until zocker checkout in CI is
+sorted; `just ci` remains the local gate. Constitution V justification: the
 dependency is the same author's stdlib-only Zig code, already benchmarked and
 guarded by its own `bench-check`, and replaces ~1.5k lines z2 would otherwise
 duplicate.
