@@ -315,10 +315,28 @@ const CvssInfo = struct {
     source: format.SeveritySource = .none,
 };
 
-/// Prefers CVSS v3 over v4 over `database_specific.severity` (design.md
-/// §13 Q10 is explicitly left open for wave 6; either row stores enough
-/// — `severity_source` — to change precedence later without a rebuild of
-/// this logic's callers).
+/// Maps OSV's `database_specific.severity` free-text string to a severity
+/// bucket, `null` when it doesn't match a known value. Kept in sync with
+/// `osv.zig`'s `severityClassFromString` (the online path's equivalent).
+fn severityClassFromString(sev: []const u8) ?format.SeverityClass {
+    if (std.ascii.eqlIgnoreCase(sev, "low")) return .low;
+    if (std.ascii.eqlIgnoreCase(sev, "medium") or std.ascii.eqlIgnoreCase(sev, "moderate")) return .medium;
+    if (std.ascii.eqlIgnoreCase(sev, "high")) return .high;
+    if (std.ascii.eqlIgnoreCase(sev, "critical")) return .critical;
+    return null;
+}
+
+/// Picks the CVSS vector/score to store (v3 preferred over v4 when both are
+/// present and parse), then decides the severity *class*/`severity_source`
+/// separately: `database_specific.severity` wins over the CVSS-derived
+/// class whenever it's present and maps to a known bucket, falling back to
+/// the CVSS-derived class otherwise (spec 006 clarification — this now
+/// matches `osv.zig`'s `buildVulnerability` online-path precedence exactly;
+/// see docs/report-schema.md for the shard-rebuild note this flip implies).
+/// The stored CVSS vector/score always reflect the best available CVSS
+/// data regardless of which source wins the class, mirroring `osv.zig`
+/// keeping `cvss_vector`/`cvss_score` independent of `severity_class`'s
+/// winner.
 fn pickCvss(advisory: OsvAdvisory) CvssInfo {
     var v3_vector: ?[]const u8 = null;
     var v4_vector: ?[]const u8 = null;
@@ -326,32 +344,29 @@ fn pickCvss(advisory: OsvAdvisory) CvssInfo {
         if (std.mem.eql(u8, s.type, "CVSS_V3") and v3_vector == null) v3_vector = s.score;
         if (std.mem.eql(u8, s.type, "CVSS_V4") and v4_vector == null) v4_vector = s.score;
     }
+
+    var result: CvssInfo = .{};
     if (v3_vector) |v| {
         if (cvss.baseScore(v)) |score| {
-            return .{ .vector = v, .x10 = cvss.scoreX10(score), .class = cvss.severityClass(score), .source = .cvss_v3 };
+            result = .{ .vector = v, .x10 = cvss.scoreX10(score), .class = cvss.severityClass(score), .source = .cvss_v3 };
         } else |_| {}
     }
-    if (v4_vector) |v| {
-        if (cvss.baseScore(v)) |score| {
-            return .{ .vector = v, .x10 = cvss.scoreX10(score), .class = cvss.severityClass(score), .source = .cvss_v4 };
-        } else |_| {}
-    }
-    if (advisory.database_specific) |ds| {
-        if (ds.severity) |sev| {
-            const class: ?format.SeverityClass = if (std.ascii.eqlIgnoreCase(sev, "low"))
-                .low
-            else if (std.ascii.eqlIgnoreCase(sev, "medium") or std.ascii.eqlIgnoreCase(sev, "moderate"))
-                .medium
-            else if (std.ascii.eqlIgnoreCase(sev, "high"))
-                .high
-            else if (std.ascii.eqlIgnoreCase(sev, "critical"))
-                .critical
-            else
-                null;
-            if (class) |c| return .{ .class = c, .source = .database_specific };
+    if (result.vector == null) {
+        if (v4_vector) |v| {
+            if (cvss.baseScore(v)) |score| {
+                result = .{ .vector = v, .x10 = cvss.scoreX10(score), .class = cvss.severityClass(score), .source = .cvss_v4 };
+            } else |_| {}
         }
     }
-    return .{};
+
+    if (advisory.database_specific) |ds| {
+        if (ds.severity) |sev| {
+            if (severityClassFromString(sev)) |c| {
+                return .{ .vector = result.vector, .x10 = result.x10, .class = c, .source = .database_specific };
+            }
+        }
+    }
+    return result;
 }
 
 // ---------------------------------------------------------------------
@@ -664,6 +679,44 @@ test "partitionEntries: withdrawn advisory is excluded entirely" {
         }
     };
     try withZip(gpa, io, &.{.{ .name = "DSA-3.json", .data = adv }}, Cb.run);
+}
+
+test "partitionEntries (spec 006 T017): database_specific.severity wins over a co-present CVSS-derived class" {
+    const gpa = testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H scores 9.8 (critical) on
+    // its own — `database_specific.severity: "MEDIUM"` must now win (this
+    // used to prefer the CVSS-derived `.critical` class; osv.zig's online
+    // path already preferred `database_specific.severity`, see its
+    // "database_specific.severity wins over a co-present CVSS-derived
+    // class" test — this mirrors it for the local-db build path).
+    const adv =
+        \\{"id":"GHSA-3","modified":"2024-01-01T00:00:00Z","severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],"database_specific":{"severity":"MEDIUM"},"affected":[{"package":{"ecosystem":"PyPI","name":"libbaz"},"versions":["1.0"]}]}
+    ;
+    const Cb = struct {
+        fn run(gpa2: std.mem.Allocator, fr: *Io.File.Reader, entries: []const zipcd.Entry) !void {
+            var out: std.ArrayList(Record) = .empty;
+            defer out.deinit(gpa2);
+            var stats: Stats = .{};
+            try partitionEntries(gpa2, gpa2, fr, entries, &out, &stats);
+            try testing.expectEqual(@as(usize, 1), out.items.len);
+            const rec = out.items[0];
+            try testing.expectEqual(format.SeverityClass.medium, rec.severity_class);
+            try testing.expectEqual(format.SeveritySource.database_specific, rec.severity_source);
+            // The CVSS vector/score are still surfaced even though
+            // `database_specific` won the class (mirrors osv.zig keeping
+            // `cvss_vector`/`cvss_score` independent of the class winner).
+            try testing.expectEqualStrings(
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                rec.cvss_vector.?,
+            );
+            try testing.expectEqual(@as(u16, 98), rec.cvss_x10);
+        }
+    };
+    try withZip(gpa, io, &.{.{ .name = "GHSA-3.json", .data = adv }}, Cb.run);
 }
 
 test "partitionEntries: GIT range is dropped and counted" {

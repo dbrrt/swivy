@@ -12,6 +12,9 @@ const types = @import("types.zig");
 const osrelease = @import("osrelease.zig");
 const cvss = @import("db/cvss.zig");
 const db_format = @import("db/format.zig");
+const db_partition = @import("db/partition.zig");
+const scheme_mod = @import("db/version/scheme.zig");
+const policy = @import("policy.zig");
 
 pub const querybatch_url = "https://api.osv.dev/v1/querybatch";
 
@@ -66,6 +69,40 @@ const Reference = struct {
     url: []const u8 = "",
 };
 
+/// One `affected[].ranges[].events[]` entry (T018): `introduced` opens an
+/// interval, `fixed`/`last_affected`/`limit` closes it — design.md §6.1's
+/// event shape, requested here from OSV's online response for the first
+/// time (previously `VulnRef` didn't ask for `affected[]` at all, so
+/// `fixed_version` had nothing to compute from).
+const RangeEvent = struct {
+    introduced: ?[]const u8 = null,
+    fixed: ?[]const u8 = null,
+    last_affected: ?[]const u8 = null,
+    limit: ?[]const u8 = null,
+};
+
+/// One `affected[].ranges[]` entry: `type` is `"ECOSYSTEM"`, `"SEMVER"` or
+/// `"GIT"` (GIT ranges carry no version ordering z2 can compare against and
+/// are skipped, same as `db/partition.zig`'s `dropped_git_ranges`).
+const AffectedRange = struct {
+    type: []const u8 = "",
+    events: []const RangeEvent = &.{},
+};
+
+const AffectedPackage = struct {
+    ecosystem: []const u8 = "",
+    name: []const u8 = "",
+};
+
+/// One `affected[]` entry. A single advisory can affect several packages
+/// (sometimes across several ecosystems); `fixedVersionForAffected` below
+/// filters down to the entries that actually describe the package/
+/// ecosystem this finding is for.
+const Affected = struct {
+    package: AffectedPackage = .{},
+    ranges: []const AffectedRange = &.{},
+};
+
 const VulnRef = struct {
     id: []const u8 = "",
     modified: []const u8 = "",
@@ -74,6 +111,7 @@ const VulnRef = struct {
     database_specific: ?DatabaseSpecific = null,
     references: []const Reference = &.{},
     aliases: []const []const u8 = &.{},
+    affected: []const Affected = &.{},
 };
 
 const QueryResult = struct {
@@ -149,10 +187,10 @@ pub fn queryBatch(
     }
 
     var findings: std.ArrayList(types.Finding) = .empty;
-    for (packages, vulns) |pkg, list| {
+    for (packages, vulns, queries) |pkg, list, q| {
         if (list.items.len == 0) continue;
         const out = try arena.alloc(types.Vulnerability, list.items.len);
-        for (list.items, out) |v, *o| o.* = try buildVulnerability(arena, v);
+        for (list.items, out) |v, *o| o.* = try buildVulnerability(arena, v, pkg.name, q.package.ecosystem, pkg.version);
         try findings.append(arena, .{ .package = pkg, .vulns = out });
     }
     return findings.toOwnedSlice(arena);
@@ -233,17 +271,19 @@ fn severityClassFromString(s: []const u8) ?@FieldType(types.Vulnerability, "seve
 /// path outside this file's/`db/match.zig`'s scope to change; see this
 /// task's final report), and the CVE-preferred primary id.
 ///
-/// `fixed_version` is always `null`: a known parity gap against the
-/// local-db path, not a shortcut. OSV's online response carries a fix
-/// only buried in `affected[].ranges[].events[].fixed`, which needs
-/// exactly the interval-sweep-and-pick-the-lowest-fix logic
-/// `db/partition.zig` already implements for the local-db build path
-/// (`sweepRange`) — reimplementing that here, against a differently-
-/// shaped JSON payload, for one field, would either duplicate that
-/// algorithm or produce a shortcut that's wrong on any advisory with more
-/// than one affected range. Documented here rather than guessed at,
-/// per this task's instructions.
-fn buildVulnerability(arena: std.mem.Allocator, v: VulnRef) !types.Vulnerability {
+/// `fixed_version` (spec 006 T018) comes from `fixedVersionForAffected`,
+/// which sweeps `v.affected[].ranges[].events[]` for the entries that
+/// describe `pkg_name`/`query_ecosystem` and evaluates them against
+/// `version` — see that function's doc comment for the algorithm and its
+/// deliberate divergences from `db/partition.zig`'s build-time
+/// `sweepRange`.
+fn buildVulnerability(
+    arena: std.mem.Allocator,
+    v: VulnRef,
+    pkg_name: []const u8,
+    query_ecosystem: []const u8,
+    version: []const u8,
+) !types.Vulnerability {
     var cvss_vector: []const u8 = "";
     var cvss_score: ?f32 = null;
     if (pickSeverityVector(v.severity)) |vec| {
@@ -275,6 +315,8 @@ fn buildVulnerability(arena: std.mem.Allocator, v: VulnRef) !types.Vulnerability
     const references = try arena.alloc([]const u8, v.references.len);
     for (v.references, references) |r, *o| o.* = r.url;
 
+    const fixed_version = try fixedVersionForAffected(arena, v.affected, pkg_name, query_ecosystem, version);
+
     return .{
         .id = picked.id,
         .modified = v.modified,
@@ -282,9 +324,226 @@ fn buildVulnerability(arena: std.mem.Allocator, v: VulnRef) !types.Vulnerability
         .severity_class = severity_class,
         .cvss_score = cvss_score,
         .cvss_vector = cvss_vector,
-        .fixed_version = null,
+        .fixed_version = fixed_version,
         .summary = v.summary,
         .references = references,
+    };
+}
+
+// ---------------------------------------------------------------------
+// spec 006 T018: fixed_version on the online path
+// ---------------------------------------------------------------------
+//
+// `db/partition.zig` already implements design.md §6.1's interval sweep
+// (`sweepRange`/`flattenEvents`/`stableSortEvents`) for the local-db build
+// path, against `OsvRange`/`OsvEvent` structs it parses from the same OSV
+// advisory JSON shape. The functions below are a deliberate *duplicate* of
+// that algorithm, not a shared call into `db/partition.zig`, for two
+// reasons:
+//
+//  1. Concurrency: another agent is fixing an unrelated bug in
+//     `db/partition.zig` at the same time as this task, in the same
+//     review wave. This task was explicitly scoped to avoid touching that
+//     file's logic at all (not even a call-site change to route through a
+//     new shared helper), to give that concurrent edit zero surface to
+//     conflict with.
+//  2. Shape mismatch even if it weren't for (1): `db/partition.zig`'s
+//     `sweepRange` builds `Row`s carrying *order-preserving encoded keys*
+//     (`scheme_mod.encode`) for on-disk shard storage — that's the whole
+//     point of the local-db build path. This online path never persists
+//     anything; it only needs a yes/no "does this interval contain
+//     `version`" answer, which is answered directly with the scheme's
+//     native `compare` (exactly what `db/match.zig`'s own raw-fallback
+//     path already does for un-encodable bounds). Sharing `sweepRange`
+//     itself would mean either forcing this path through the encode step
+//     for no reason, or splitting `sweepRange` into an encode-free core
+//     anyway — at which point the "shared" function is this one.
+//
+// What *is* reused, not duplicated: `db/partition.zig`'s
+// `nativeSchemeForBase` (design.md §6.1's ecosystem→scheme table) is a
+// pure, already-`pub`, already-exported function with no build-time-only
+// dependency — reimplementing that table here would be the kind of
+// "shortcut that's wrong on any advisory this table doesn't cover
+// identically" this task's original doc comment warned against, not a
+// legitimate duplication. It's called directly below.
+
+/// Determines `Vulnerability.fixed_version` for one package from OSV's raw
+/// `affected[]` entries.
+///
+/// Considers only `affected[]` entries whose `package.ecosystem` exactly
+/// matches `query_ecosystem` (the same string this package was queried
+/// under — release-qualified for OS families, e.g. `"Alpine:v3.20"`, or
+/// generic when no OS release was detected) and whose `package.name`
+/// matches `pkg_name` case-insensitively (OSV normalises some ecosystems'
+/// names, e.g. PyPI's PEP 503 casefold); every other `affected[]` entry
+/// describes a different package, or the same package under a different
+/// (e.g. differently-release-qualified) ecosystem string the same
+/// advisory also affects, and is irrelevant to this finding.
+///
+/// Within those entries, sweeps every `ranges[]` block into open/closed
+/// intervals (design.md §6.1: `introduced` opens, the next
+/// `fixed`/`last_affected`/`limit` closes it, a trailing unclosed
+/// `introduced` is open-above) and evaluates each interval against
+/// `version`. A `.fixed`/`.limit`-closed interval that contains `version`
+/// contributes its closing value as a candidate fix; a `.last_affected`-
+/// closed or open-above containing interval contributes none — exactly
+/// `db/match.zig`'s own `RangeRow.kind` handling (only `.fixed`/`.limit`
+/// ever populate `fixed_version`; see that file's `matchOnePackage`).
+///
+/// When more than one interval contains `version` — an advisory with more
+/// than one disjoint affected range, or more than one matching
+/// `affected[]` entry, both allowed by the schema though rare in
+/// practice — the *smallest* candidate fix wins, matching
+/// `types.Vulnerability.fixed_version`'s own doc comment ("the smallest
+/// fixed version above the installed version, across all affected
+/// ranges"). Comparing candidates that came from intervals of *different*
+/// schemes (only possible when one `ranges[]` block is `SEMVER`-typed and
+/// another is the base ecosystem's differently-schemed native type within
+/// the same advisory) has no well-defined single comparator to rank them
+/// with; documented simplification, same spirit as this codebase's other
+/// "documented gap, not a shortcut" notes: the first such candidate found
+/// (JSON array order) wins rather than guessing which scheme should take
+/// precedence.
+fn fixedVersionForAffected(
+    sa: std.mem.Allocator,
+    affected: []const Affected,
+    pkg_name: []const u8,
+    query_ecosystem: []const u8,
+    version: []const u8,
+) !?[]const u8 {
+    var best: ?[]const u8 = null;
+    var best_scheme: scheme_mod.Scheme = .none;
+
+    for (affected) |aff| {
+        if (!std.mem.eql(u8, aff.package.ecosystem, query_ecosystem)) continue;
+        if (!std.ascii.eqlIgnoreCase(aff.package.name, pkg_name)) continue;
+
+        const base_eco = baseEcoOf(aff.package.ecosystem);
+        for (aff.ranges) |range| {
+            // GIT ranges carry commit hashes, not orderable versions — no
+            // scheme can compare them, same as `db/partition.zig`'s
+            // `dropped_git_ranges`.
+            if (std.mem.eql(u8, range.type, "GIT")) continue;
+
+            const scheme: scheme_mod.Scheme = if (std.mem.eql(u8, range.type, "SEMVER"))
+                .semver
+            else
+                db_partition.nativeSchemeForBase(base_eco);
+            // §6.1: a base ecosystem with no native ordering (e.g. NuGet)
+            // and an `ECOSYSTEM`-typed range carries no comparable bound —
+            // same as the local-db path, which stores no RANGE row for it.
+            if (scheme == .none) continue;
+
+            const candidate = try sweepFixedCandidate(sa, scheme, range.events, version) orelse continue;
+            if (best) |b| {
+                if (best_scheme == scheme and scheme_mod.compare(scheme, candidate, b) == .lt) {
+                    best = candidate;
+                }
+                // Else: either the same scheme but not smaller, or a
+                // different scheme than the current best — see the
+                // "documented simplification" above.
+            } else {
+                best = candidate;
+                best_scheme = scheme;
+            }
+        }
+    }
+    return best;
+}
+
+fn baseEcoOf(eco_string: []const u8) []const u8 {
+    const i = std.mem.indexOfScalar(u8, eco_string, ':') orelse return eco_string;
+    return eco_string[0..i];
+}
+
+const RangeEventKind = enum { introduced, fixed, last_affected, limit };
+const FlatRangeEvent = struct { kind: RangeEventKind, value: []const u8 };
+
+fn flattenRangeEvents(sa: std.mem.Allocator, raw: []const RangeEvent) ![]FlatRangeEvent {
+    var out: std.ArrayList(FlatRangeEvent) = .empty;
+    for (raw) |e| {
+        if (e.introduced) |v| try out.append(sa, .{ .kind = .introduced, .value = v });
+        if (e.fixed) |v| try out.append(sa, .{ .kind = .fixed, .value = v });
+        if (e.last_affected) |v| try out.append(sa, .{ .kind = .last_affected, .value = v });
+        if (e.limit) |v| try out.append(sa, .{ .kind = .limit, .value = v });
+    }
+    return out.toOwnedSlice(sa);
+}
+
+/// Stable insertion sort by the scheme's native `compare` — same shape and
+/// same rationale as `db/partition.zig`'s `stableSortEvents` (event counts
+/// per range are tiny, and stability preserves OSV's already-mostly-sorted
+/// file order on ties).
+fn stableSortRangeEvents(scheme: scheme_mod.Scheme, events: []FlatRangeEvent) void {
+    var i: usize = 1;
+    while (i < events.len) : (i += 1) {
+        const key = events[i];
+        var j = i;
+        while (j > 0 and scheme_mod.compare(scheme, events[j - 1].value, key.value) == .gt) : (j -= 1) {
+            events[j] = events[j - 1];
+        }
+        events[j] = key;
+    }
+}
+
+/// Sweeps one `ranges[].events[]` block (design.md §6.1) and returns the
+/// closing `fixed`/`limit` value of the interval that contains `version`,
+/// or `null` when `version` isn't covered by a `.fixed`/`.limit`-closed
+/// interval at all (unaffected entirely, covered only by a
+/// `.last_affected`-closed interval, or covered by a trailing open-above
+/// interval).
+fn sweepFixedCandidate(
+    sa: std.mem.Allocator,
+    scheme: scheme_mod.Scheme,
+    raw_events: []const RangeEvent,
+    version: []const u8,
+) !?[]const u8 {
+    const events = try flattenRangeEvents(sa, raw_events);
+    stableSortRangeEvents(scheme, events);
+
+    var pending: std.ArrayList([]const u8) = .empty;
+    defer pending.deinit(sa);
+
+    for (events) |ev| {
+        switch (ev.kind) {
+            .introduced => try pending.append(sa, ev.value),
+            .fixed, .last_affected, .limit => {
+                if (pending.items.len == 0) {
+                    if (intervalContainsVersion(scheme, null, ev.kind, ev.value, version) and
+                        (ev.kind == .fixed or ev.kind == .limit)) return ev.value;
+                } else {
+                    for (pending.items) |lo| {
+                        if (intervalContainsVersion(scheme, lo, ev.kind, ev.value, version) and
+                            (ev.kind == .fixed or ev.kind == .limit)) return ev.value;
+                    }
+                }
+                pending.clearRetainingCapacity();
+            },
+        }
+    }
+    // Trailing unclosed `introduced`(s): open-above, never a candidate fix
+    // — design.md §6.1's `.open` kind, which `db/match.zig` never sets
+    // `fixed_version` from either.
+    return null;
+}
+
+/// True when `version` falls within `[lo, hi)`/`[lo, hi]` depending on
+/// `kind` (`.fixed`/`.limit` exclusive of `hi`, `.last_affected` inclusive
+/// — design.md §6.1/`db/match.zig`'s own `kind` switch), `lo == null` or
+/// `"0"` meaning unbounded below.
+fn intervalContainsVersion(
+    scheme: scheme_mod.Scheme,
+    lo: ?[]const u8,
+    kind: RangeEventKind,
+    hi: []const u8,
+    version: []const u8,
+) bool {
+    const lo_unbounded = lo == null or std.mem.eql(u8, lo.?, "0");
+    if (!lo_unbounded and scheme_mod.compare(scheme, version, lo.?) == .lt) return false;
+    return switch (kind) {
+        .fixed, .limit => scheme_mod.compare(scheme, version, hi) == .lt,
+        .last_affected => scheme_mod.compare(scheme, version, hi) != .gt,
+        .introduced => unreachable,
     };
 }
 
@@ -314,6 +573,28 @@ fn dupeVulnRef(arena: std.mem.Allocator, v: VulnRef) !VulnRef {
     const aliases = try arena.alloc([]const u8, v.aliases.len);
     for (v.aliases, aliases) |a, *o| o.* = try arena.dupe(u8, a);
 
+    const affected = try arena.alloc(Affected, v.affected.len);
+    for (v.affected, affected) |aff, *ao| {
+        const ranges = try arena.alloc(AffectedRange, aff.ranges.len);
+        for (aff.ranges, ranges) |r, *ro| {
+            const events = try arena.alloc(RangeEvent, r.events.len);
+            for (r.events, events) |e, *eo| eo.* = .{
+                .introduced = if (e.introduced) |x| try arena.dupe(u8, x) else null,
+                .fixed = if (e.fixed) |x| try arena.dupe(u8, x) else null,
+                .last_affected = if (e.last_affected) |x| try arena.dupe(u8, x) else null,
+                .limit = if (e.limit) |x| try arena.dupe(u8, x) else null,
+            };
+            ro.* = .{ .type = try arena.dupe(u8, r.type), .events = events };
+        }
+        ao.* = .{
+            .package = .{
+                .ecosystem = try arena.dupe(u8, aff.package.ecosystem),
+                .name = try arena.dupe(u8, aff.package.name),
+            },
+            .ranges = ranges,
+        };
+    }
+
     return .{
         .id = try arena.dupe(u8, v.id),
         .modified = try arena.dupe(u8, v.modified),
@@ -322,6 +603,7 @@ fn dupeVulnRef(arena: std.mem.Allocator, v: VulnRef) !VulnRef {
         .database_specific = database_specific,
         .references = references,
         .aliases = aliases,
+        .affected = affected,
     };
 }
 
@@ -786,8 +1068,10 @@ test "queryBatch (spec 006 T004/T005): database_specific.severity wins over a co
     try testing.expectEqualStrings("https://example.com/advisory", v.references[0]);
     try testing.expectEqualStrings("https://example.com/patch", v.references[1]);
 
-    // Known parity gap (this task's final report): the online path never
-    // fills `fixed_version` (see `buildVulnerability`'s doc comment).
+    // This fixture carries no `affected[]` at all, so there is nothing for
+    // `fixedVersionForAffected` to match against — `null` here just means
+    // "no range data", not the (now fixed) T018 parity gap. See the
+    // `fixed_version` tests below for the populated cases.
     try testing.expect(v.fixed_version == null);
 }
 
@@ -844,4 +1128,317 @@ test "queryBatch: severity/database_specific/references/aliases survive a pagina
     try testing.expectEqualStrings("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N", v.cvss_vector);
     try testing.expectEqual(@as(usize, 1), v.references.len);
     try testing.expectEqualStrings("https://example.com/p2", v.references[0]);
+}
+
+test "queryBatch (spec 006 T018): a single fixed-closed range yields fixed_version" {
+    var arena_instance: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // [0, 2.5.0) fixed at 2.5.0; the queried version 2.2.0 is inside it.
+    const body =
+        \\{"results":[{"vulns":[{
+        \\  "id":"GHSA-t018-fix1-0001",
+        \\  "modified":"2024-01-01T00:00:00Z",
+        \\  "affected":[{
+        \\    "package":{"ecosystem":"npm","name":"libfoo"},
+        \\    "ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"2.5.0"}]}]
+        \\  }]
+        \\}]}]}
+    ;
+    const responses = [_]TestResponse{.{ .status = .ok, .body = body }};
+
+    var srv = try TestServer.start(arena, io);
+    srv.serve(io, &responses);
+
+    const packages = [_]types.Package{.{ .name = "libfoo", .version = "2.2.0", .ecosystem = .npm }};
+    const findings = try queryBatch(arena, io, &packages, null, .{ .base_url = srv.base_url });
+    try srv.finish(io);
+
+    try testing.expectEqual(@as(usize, 1), findings.len);
+    try testing.expectEqual(@as(usize, 1), findings[0].vulns.len);
+    const v = findings[0].vulns[0];
+    try testing.expect(v.fixed_version != null);
+    try testing.expectEqualStrings("2.5.0", v.fixed_version.?);
+}
+
+test "queryBatch (spec 006 T018): a last_affected-only range yields no fixed_version" {
+    var arena_instance: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // [0, 2.9.0] last_affected — never fixed; the queried version 2.2.0 is
+    // inside it, but `last_affected` must never populate `fixed_version`
+    // (design.md §6.1 / `db/match.zig`'s own `RangeRow.kind` handling).
+    const body =
+        \\{"results":[{"vulns":[{
+        \\  "id":"GHSA-t018-lafx-0002",
+        \\  "modified":"2024-01-01T00:00:00Z",
+        \\  "affected":[{
+        \\    "package":{"ecosystem":"npm","name":"libfoo"},
+        \\    "ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"last_affected":"2.9.0"}]}]
+        \\  }]
+        \\}]}]}
+    ;
+    const responses = [_]TestResponse{.{ .status = .ok, .body = body }};
+
+    var srv = try TestServer.start(arena, io);
+    srv.serve(io, &responses);
+
+    const packages = [_]types.Package{.{ .name = "libfoo", .version = "2.2.0", .ecosystem = .npm }};
+    const findings = try queryBatch(arena, io, &packages, null, .{ .base_url = srv.base_url });
+    try srv.finish(io);
+
+    try testing.expectEqual(@as(usize, 1), findings.len);
+    try testing.expectEqual(@as(usize, 1), findings[0].vulns.len);
+    try testing.expect(findings[0].vulns[0].fixed_version == null);
+}
+
+test "queryBatch (spec 006 T018): multiple disjoint ranges pick the fix for the installed version's own interval, not the first range" {
+    var arena_instance: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // Two disjoint vulnerable spans on the same advisory: [0, 1.0.0) fixed
+    // at 1.0.0, and [2.0.0, 3.0.0) fixed at 3.0.0. A naive "grab the first
+    // range's fixed event" implementation would answer "1.0.0" for every
+    // match; the queried version (2.5.0) is only inside the *second*
+    // interval, so the correct answer is "3.0.0".
+    const body =
+        \\{"results":[{"vulns":[{
+        \\  "id":"GHSA-t018-mult-0003",
+        \\  "modified":"2024-01-01T00:00:00Z",
+        \\  "affected":[{
+        \\    "package":{"ecosystem":"npm","name":"libfoo"},
+        \\    "ranges":[{"type":"SEMVER","events":[
+        \\      {"introduced":"0"},{"fixed":"1.0.0"},
+        \\      {"introduced":"2.0.0"},{"fixed":"3.0.0"}
+        \\    ]}]
+        \\  }]
+        \\}]}]}
+    ;
+    const responses = [_]TestResponse{.{ .status = .ok, .body = body }};
+
+    var srv = try TestServer.start(arena, io);
+    srv.serve(io, &responses);
+
+    const packages = [_]types.Package{.{ .name = "libfoo", .version = "2.5.0", .ecosystem = .npm }};
+    const findings = try queryBatch(arena, io, &packages, null, .{ .base_url = srv.base_url });
+    try srv.finish(io);
+
+    try testing.expectEqual(@as(usize, 1), findings.len);
+    try testing.expectEqual(@as(usize, 1), findings[0].vulns.len);
+    const v = findings[0].vulns[0];
+    try testing.expect(v.fixed_version != null);
+    try testing.expectEqualStrings("3.0.0", v.fixed_version.?);
+
+    // And a version inside the *first* interval must get *its* fix, not
+    // the second interval's.
+    const packages2 = [_]types.Package{.{ .name = "libfoo", .version = "0.5.0", .ecosystem = .npm }};
+    const responses2 = [_]TestResponse{.{ .status = .ok, .body = body }};
+    var srv2 = try TestServer.start(arena, io);
+    srv2.serve(io, &responses2);
+    const findings2 = try queryBatch(arena, io, &packages2, null, .{ .base_url = srv2.base_url });
+    try srv2.finish(io);
+    try testing.expectEqualStrings("1.0.0", findings2[0].vulns[0].fixed_version.?);
+}
+
+test "queryBatch (spec 006 T018 report check): --ignore-unfixed no longer drops every online-path finding unconditionally" {
+    var arena_instance: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // Two packages: one advisory with a real fix covering the installed
+    // version (must survive --ignore-unfixed), one advisory that's only
+    // ever closed by `last_affected` (must still be dropped by
+    // --ignore-unfixed, same as before this task — the fix is that a real
+    // fix is no longer silently thrown away, not that everything is now
+    // kept unconditionally).
+    const body =
+        \\{"results":[
+        \\  {"vulns":[{
+        \\    "id":"GHSA-t018-pol1-0001",
+        \\    "modified":"2024-01-01T00:00:00Z",
+        \\    "affected":[{
+        \\      "package":{"ecosystem":"npm","name":"libfixed"},
+        \\      "ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"2.0.0"}]}]
+        \\    }]
+        \\  }]},
+        \\  {"vulns":[{
+        \\    "id":"GHSA-t018-pol2-0002",
+        \\    "modified":"2024-01-01T00:00:00Z",
+        \\    "affected":[{
+        \\      "package":{"ecosystem":"npm","name":"libunfixed"},
+        \\      "ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"last_affected":"9.9.9"}]}]
+        \\    }]
+        \\  }]}
+        \\]}
+    ;
+    const responses = [_]TestResponse{.{ .status = .ok, .body = body }};
+
+    var srv = try TestServer.start(arena, io);
+    srv.serve(io, &responses);
+
+    const packages = [_]types.Package{
+        .{ .name = "libfixed", .version = "1.0.0", .ecosystem = .npm },
+        .{ .name = "libunfixed", .version = "1.0.0", .ecosystem = .npm },
+    };
+    const findings = try queryBatch(arena, io, &packages, null, .{ .base_url = srv.base_url });
+    try srv.finish(io);
+
+    try testing.expectEqual(@as(usize, 2), findings.len);
+
+    // Before T018, both `fixed_version`s were unconditionally `null`, so
+    // `filterIgnoreUnfixed` dropped both findings. Now only the genuinely
+    // unfixed one is dropped.
+    const kept = try policy.filterIgnoreUnfixed(arena, findings);
+    try testing.expectEqual(@as(usize, 1), kept.len);
+    try testing.expectEqualStrings("libfixed", kept[0].package.name);
+    try testing.expectEqualStrings("2.0.0", kept[0].vulns[0].fixed_version.?);
+}
+
+// ---------------------------------------------------------------------
+// spec 006 T018 review spot checks: every test above uses a SEMVER-typed
+// range (ecosystem "npm"), so none of them ever exercises
+// `fixedVersionForAffected`'s other branch — an `ECOSYSTEM`-typed range
+// dispatched through `db_partition.nativeSchemeForBase` to the dpkg/rpm/
+// apk comparators (`os_release`-qualified ecosystems, e.g. "Debian:12").
+// The three tests below close that gap with hand-verified, scheme-specific
+// cases chosen so a wrong scheme dispatch or a naive (non-epoch-aware,
+// non-pre-release-aware) comparison would make them fail.
+// ---------------------------------------------------------------------
+
+test "queryBatch (spec 006 T018 spot check): dpkg ECOSYSTEM range obeys epoch precedence over upstream/revision" {
+    var arena_instance: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // dpkg's epoch always outranks upstream/revision (db/version/dpkg.zig's
+    // `compare`): installed "5.0-1" (implicit epoch 0) is *smaller* than
+    // the fix "1:0.1-1" (epoch 1) even though "5.0" dwarfs "0.1"
+    // upstream-wise. A wrong scheme dispatch (e.g. falling through to raw
+    // byte/semver comparison) or a comparator that ignored the epoch would
+    // wrongly conclude this installed version is already past the fix.
+    const body =
+        \\{"results":[{"vulns":[{
+        \\  "id":"DSA-t018-dpkg-0001",
+        \\  "modified":"2024-01-01T00:00:00Z",
+        \\  "affected":[{
+        \\    "package":{"ecosystem":"Debian:12","name":"libfoo"},
+        \\    "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1:0.1-1"}]}]
+        \\  }]
+        \\}]}]}
+    ;
+    const responses = [_]TestResponse{.{ .status = .ok, .body = body }};
+
+    var srv = try TestServer.start(arena, io);
+    srv.serve(io, &responses);
+
+    const rel: osrelease.OsRelease = .{ .family = "debian", .version_id = "12", .pretty_name = "", .id_like = "" };
+    const packages = [_]types.Package{.{ .name = "libfoo", .version = "5.0-1", .ecosystem = .debian }};
+    const findings = try queryBatch(arena, io, &packages, rel, .{ .base_url = srv.base_url });
+    try srv.finish(io);
+
+    try testing.expectEqual(@as(usize, 1), findings.len);
+    try testing.expectEqual(@as(usize, 1), findings[0].vulns.len);
+    try testing.expectEqualStrings("1:0.1-1", findings[0].vulns[0].fixed_version.?);
+}
+
+test "queryBatch (spec 006 T018 spot check): rpm ECOSYSTEM range obeys epoch precedence over version/release" {
+    var arena_instance: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // Same property as the dpkg case above, independently implemented in
+    // db/version/rpm.zig: installed "99.0-1" (implicit epoch 0) is smaller
+    // than the fix "1:1.0-1" (epoch 1) despite 99.0 dwarfing 1.0 in the
+    // version field.
+    const body =
+        \\{"results":[{"vulns":[{
+        \\  "id":"RHSA-t018-rpm-0001",
+        \\  "modified":"2024-01-01T00:00:00Z",
+        \\  "affected":[{
+        \\    "package":{"ecosystem":"Red Hat:9","name":"pkgfoo"},
+        \\    "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1:1.0-1"}]}]
+        \\  }]
+        \\}]}]}
+    ;
+    const responses = [_]TestResponse{.{ .status = .ok, .body = body }};
+
+    var srv = try TestServer.start(arena, io);
+    srv.serve(io, &responses);
+
+    const rel: osrelease.OsRelease = .{ .family = "rhel", .version_id = "9", .pretty_name = "", .id_like = "" };
+    const packages = [_]types.Package{.{ .name = "pkgfoo", .version = "99.0-1", .ecosystem = .rpm }};
+    const findings = try queryBatch(arena, io, &packages, rel, .{ .base_url = srv.base_url });
+    try srv.finish(io);
+
+    try testing.expectEqual(@as(usize, 1), findings.len);
+    try testing.expectEqual(@as(usize, 1), findings[0].vulns.len);
+    try testing.expectEqualStrings("1:1.0-1", findings[0].vulns[0].fixed_version.?);
+}
+
+test "queryBatch (spec 006 T018 spot check): apk ECOSYSTEM range treats a pre-release suffix as below the base version" {
+    var arena_instance: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // apk's counter-intuitive rule (db/version/apk.zig's own file doc
+    // comment): a pre-release suffix (_alpha/_beta/_pre/_rc) always sorts
+    // *below* the plain version it modifies, so "1.1_alpha1" < "1.1" even
+    // though it's the lexically longer string. The installed version here
+    // is a pre-release build of the very version this advisory fixes at,
+    // so it must still be reported vulnerable (contained in [0, 1.1)) —
+    // a naive lexical/length-based comparison would get this backwards.
+    const body =
+        \\{"results":[{"vulns":[{
+        \\  "id":"GHSA-t018-apk-0001",
+        \\  "modified":"2024-01-01T00:00:00Z",
+        \\  "affected":[{
+        \\    "package":{"ecosystem":"Alpine:v3.20","name":"libbaz"},
+        \\    "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1.1"}]}]
+        \\  }]
+        \\}]}]}
+    ;
+    const responses = [_]TestResponse{.{ .status = .ok, .body = body }};
+
+    var srv = try TestServer.start(arena, io);
+    srv.serve(io, &responses);
+
+    const rel: osrelease.OsRelease = .{ .family = "alpine", .version_id = "3.20", .pretty_name = "", .id_like = "" };
+    const packages = [_]types.Package{.{ .name = "libbaz", .version = "1.1_alpha1", .ecosystem = .alpine }};
+    const findings = try queryBatch(arena, io, &packages, rel, .{ .base_url = srv.base_url });
+    try srv.finish(io);
+
+    try testing.expectEqual(@as(usize, 1), findings.len);
+    try testing.expectEqual(@as(usize, 1), findings[0].vulns.len);
+    try testing.expectEqualStrings("1.1", findings[0].vulns[0].fixed_version.?);
 }

@@ -792,4 +792,14 @@ test "publish crash injection: a fault after the manifest link but before CURREN
     claimed.dir.close(io);
     try gc(gpa, io, db_dir, .{ .grace_ns = 0 });
     try testing.expectError(error.FileNotFound, db_dir.openDir(io, current_mod.formatGenDir(&buf, claimed.generation), .{}));
+
+    // design.md §11 item 7's remaining protocol step: a fresh publish
+    // resumes/recovers cleanly after the fault, on a new sequence number
+    // (unaffected by the earlier fault or by the orphan gc just reclaimed).
+    // Every other `FaultPoint`'s dedicated test asserts this; this one
+    // previously stopped at the gc-reclaims-the-orphan check above.
+    fault_point = null;
+    const gen2 = try publishOneGeneration(gpa, io, db_dir, gen1, gen1 + 1);
+    const current2 = try current_mod.read(io, db_dir);
+    try testing.expectEqual(gen2, current2.generation);
 }

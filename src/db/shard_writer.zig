@@ -376,7 +376,20 @@ pub fn writeShard(opts: WriteShardOptions) !WriteShardResult {
                 .exact_versions = row.exact_versions,
             });
             pkg.range_total += 1;
-            if (row.scheme != .none) pkg.schemes_mask |= @as(u8, 1) << @as(u3, @intCast(@intFromEnum(row.scheme)));
+            // Bit `(scheme's enum value - 1)`, not the enum value itself:
+            // `Scheme` has 9 variants (`.none = 0` through `.gomod = 8`),
+            // so the raw enum value doesn't fit a `u8` mask's 8 bit
+            // positions (`.gomod`'s `8` would need a 9th bit, and
+            // `@intCast` into the `u3` shift amount would panic on it —
+            // found by review while auditing this wave's changes: a real
+            // Go advisory with an exact-list `versions[]` entry, which
+            // routes through `nativeSchemeForBase` to `.gomod`, aborted
+            // the whole `db update` process here). `.none` is excluded by
+            // the guard above, so the remaining range is exactly 1..8,
+            // shifted to fit 0..7 — see `format.zig`'s updated doc
+            // comment on `PkgRow.schemes_mask` for the reader-facing
+            // contract this establishes.
+            if (row.scheme != .none) pkg.schemes_mask |= @as(u8, 1) << @as(u3, @intCast(@intFromEnum(row.scheme) - 1));
         }
     }
 
@@ -864,6 +877,72 @@ test "writeShard: round-trips a single package/run/range through the exact byte 
     const names_section = try format.sectionBytes(bytes, &table, @intFromEnum(format.Section.names));
     const name = try format.readString16(names_section, pkg_row.name_off);
     try testing.expectEqualStrings("libfoo", name);
+}
+
+test "writeShard: a .gomod-scheme row (Scheme's highest enum value, 8) does not overflow schemes_mask's u3 shift" {
+    // Regression test (found by review while auditing this wave's other
+    // changes, not part of any task's original scope): `Scheme` has 9
+    // variants (`.none = 0` .. `.gomod = 8`), one more than a `u8` mask has
+    // bit positions for. The Go ecosystem's native scheme is `.gomod`
+    // (`partition.nativeSchemeForBase("Go")`), so any real Go advisory
+    // whose row reaches this package's `schemes_mask` computation used to
+    // `@intCast` the raw enum value `8` into a `u3` shift amount and panic
+    // the whole `db update` process — this is not a synthetic edge case,
+    // it is every Go advisory (an `ECOSYSTEM`-typed range, or a bare
+    // `versions[]` list with no ranges at all, both route through
+    // `nativeSchemeForBase` to `.gomod`).
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    try testing.expectEqual(scheme_mod.Scheme.gomod, partition.nativeSchemeForBase("Go"));
+
+    const recs = [_]partition.Record{try makeRecord(a, "Go", "Go", "github.com/foo/bar", "GHSA-go-1", "1.2.3")};
+    const eco_result = try buildEcoTable(gpa, 1, &recs, 0);
+    defer gpa.free(eco_result.entries);
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    // Reaching this call without a panic is itself the core of the
+    // regression check.
+    const result = try writeShard(.{
+        .gpa = gpa,
+        .io = io,
+        .dir = tmp.dir,
+        .file_name = "s000.z2s",
+        .base_eco_id = 1,
+        .shard_index = 0,
+        .plan = .{ .bucket_lo = 0, .bucket_hi = 1023 },
+        .records = &recs,
+        .eco_table = eco_result.entries,
+        .default_scheme = .gomod,
+        .name_norm = 0,
+        .built_generation = 1,
+        .built_unix_ns = 1000,
+        .upstream_zip_blake3 = [_]u8{0} ** 32,
+    });
+    try testing.expectEqual(@as(u32, 1), result.row.package_count);
+
+    const bytes = try tmp.dir.readFileAlloc(io, "s000.z2s", gpa, .unlimited);
+    defer gpa.free(bytes);
+    const table_bytes = bytes[format.shard_section_table_off..][0..format.shard_section_table_len];
+    var table: [format.shard_section_count]format.SectionEntry align(8) = undefined;
+    @memcpy(std.mem.sliceAsBytes(&table), table_bytes);
+    const pkg_section = try format.sectionBytes(bytes, &table, @intFromEnum(format.Section.pkg));
+    const pkg_row = try format.rowAt(format.PkgRow, pkg_section, 0);
+
+    // `format.zig`'s `PkgRow.schemes_mask` doc comment: bit `(i - 1)` for
+    // non-`.none` scheme `i`. `.gomod == 8`, so bit 7, i.e. `1 << 7 ==
+    // 0x80` — spelled out as a literal instead of re-deriving `1 <<
+    // (@intFromEnum(Scheme.gomod) - 1)` so this assertion can't be
+    // trivially wrong in the same way the code under test was.
+    try testing.expectEqual(@as(u8, 0x80), pkg_row.schemes_mask);
 }
 
 test "writeShard: byte-identical rebuild hard-links the previous shard" {

@@ -218,7 +218,13 @@ pub fn buildShard(gpa: std.mem.Allocator, input: BuildShardInput) !BuiltShard {
         for (sorted_runs) |run| {
             const range_first: u32 = @intCast(ranges.items.len);
             for (run.ranges) |r| {
-                schemes_mask |= @as(u8, 1) << @as(u3, @intCast(@intFromEnum(r.scheme)));
+                // Mirrors `shard_writer.zig`'s own (bug-fixed) encoding
+                // exactly: bit `(scheme's enum value - 1)`, guarded against
+                // `.none`, so this fixture builder can't silently diverge
+                // from what the real writer produces, and so a fixture
+                // using `.gomod` (whose raw enum value `8` doesn't fit a
+                // `u3` shift amount) doesn't panic here either.
+                if (r.scheme != .none) schemes_mask |= @as(u8, 1) << @as(u3, @intCast(@intFromEnum(r.scheme) - 1));
 
                 var lo_key: u32 = format.absent_offset;
                 var lo_str: u32 = format.absent_offset;
@@ -520,6 +526,15 @@ pub const FixtureBaseEco = struct {
 
 pub const FixtureDbInput = struct {
     generation: u64 = 1,
+    /// The generation this one supersedes (design.md §7.1/§7.5's chain
+    /// that `publish.gc`'s `supersededAt` walks via
+    /// `manifest.previous_generation`). 0 (the default) matches every
+    /// existing caller's single-generation fixture; a caller publishing a
+    /// chain of fixture generations (spec 004 T031's multi-process
+    /// concurrency stress tool) sets this to the generation number
+    /// returned by the previous `buildFixtureDb` call so GC can correctly
+    /// compute each superseded generation's reclaim eligibility.
+    previous_generation: u64 = 0,
     built_unix_ns: u64 = 0,
     name_norm_version: u32 = 1,
     encoders_version: u32 = 1,
@@ -627,7 +642,7 @@ pub fn buildFixtureDb(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, input: Fixtur
 
     const manifest_bytes = try manifest_mod.encode(gpa, .{
         .generation = input.generation,
-        .previous_generation = 0,
+        .previous_generation = input.previous_generation,
         .built_unix_ns = input.built_unix_ns,
         .name_norm_version = input.name_norm_version,
         .encoders_version = input.encoders_version,

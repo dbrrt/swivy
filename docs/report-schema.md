@@ -161,39 +161,77 @@ report — spec's `Report` key entity ("schema version, image metadata,
 os, targets, findings, ignored") is satisfied by `package.path`, not by a
 separate structural grouping.
 
-### Known gap: local-db-path severity precedence
+### Resolved: local-db-path severity precedence (spec 006 T017)
 
 Spec 006's Acceptance Scenario US1-1 ("distro-specific severity from the
-ecosystem is preferred when present") is fully implemented for the
-**online** path (`src/osv.zig`'s `buildVulnerability`: a co-present
-`database_specific.severity` always wins over a CVSS-derived class). The
-**local-db** path's precedence is decided once, at `z2 db update`
-ingest time, by `src/db/partition.zig`'s `pickCvss` — a wave-4 file this
-wave's task list (T003) never touched — which still prefers CVSS v3/v4
-*over* `database_specific.severity`, the opposite order. `db/match.zig`
-only reads whichever `severity_class`/`severity_source` the shard already
-committed to and cannot recover the discarded alternative (the shard
-format has no field for the value `pickCvss` didn't pick), so this is not
-fixable by editing the match/read path; a corrected `pickCvss` plus a
-`z2 db update` rebuild is needed. Tracked here rather than silently
-assumed fixed.
+ecosystem is preferred when present") is now implemented identically on
+both paths: the **online** path (`src/osv.zig`'s `buildVulnerability`)
+and the **local-db** path (`src/db/partition.zig`'s `pickCvss`, run once
+at `z2 db update` ingest time) both prefer a co-present
+`database_specific.severity` over a CVSS-derived class, falling back to
+the best available CVSS v3/v4 class only when `database_specific.severity`
+is absent or doesn't parse to a known bucket. (Previously `pickCvss` — a
+wave-4 file spec 006's original task list, T003, never touched — preferred
+CVSS over `database_specific.severity`, the opposite order; this is now
+fixed.)
 
-### Known gap: `fixed_version` is always absent on the online path
+**Action needed for existing databases:** `db/match.zig` only reads
+whichever `severity_class`/`severity_source` a shard already committed to
+at build time and cannot recover the discarded alternative (the shard
+format stores only the winning class, not both signals), so this fix does
+not retroactively correct any database built before it. Any local
+database built with a pre-fix `z2` binary must be rebuilt with
+`z2 db update` to pick up the corrected classification; there is no
+read-time way to fix already-built shards.
 
-`src/osv.zig`'s `buildVulnerability` always sets `fixed_version = null`
-(the OSV.dev querybatch response's `affected[].ranges[].events[].fixed`
-is never requested or parsed at all) — a scan that falls back to OSV.dev
-online (`--online`, or no fresh local database present) reports **every**
-vulnerability as `"not fixed"` regardless of what OSV.dev actually knows,
-unlike the local-db path (`src/db/match.zig`), which does populate this
-field from the shard's range data. This is more than a cosmetic gap:
-since `--ignore-unfixed` (`src/policy.zig`) drops a finding only when
-*none* of its vulnerabilities carry a `fixed_version`, an online-path
-scan run with `--ignore-unfixed` drops every finding, unconditionally.
-Reproducing the local-db path's interval-sweep-and-pick-the-lowest-fix
-logic (`db/partition.zig`'s `sweepRange`) against OSV's differently-
-shaped online JSON is real, scoped work, not a one-line fix — tracked
-here rather than silently assumed equivalent to the local-db path.
+### Resolved: `fixed_version` is now populated on the online path (spec 006 T018)
+
+`src/osv.zig`'s `buildVulnerability` used to always set `fixed_version =
+null` (the OSV.dev querybatch response's `affected[].ranges[].events[]`
+was never requested or parsed at all) — a scan that fell back to OSV.dev
+online (`--online`, or no fresh local database present) reported **every**
+vulnerability as `"not fixed"` regardless of what OSV.dev actually knew.
+Since `--ignore-unfixed` (`src/policy.zig`) drops a `Finding` only when
+*none* of its vulnerabilities carry a `fixed_version`, this meant an
+online-path scan run with `--ignore-unfixed` dropped every finding,
+unconditionally.
+
+`VulnRef` now requests/parses `affected[]` (package + `ranges[].events[]`)
+from the querybatch response, and `buildVulnerability` sweeps it the same
+way design.md §6.1 describes for the local-db build path (`introduced`
+opens an interval, the next `fixed`/`last_affected`/`limit` closes it, a
+trailing unclosed `introduced` is open-above): only `.fixed`/`.limit`-
+closed intervals that actually contain the installed version populate
+`fixed_version`; a `.last_affected`-closed or open-above containing
+interval leaves it `null`, matching `db/match.zig`'s own `RangeRow.kind`
+handling on the local-db path. When more than one interval contains the
+installed version, the smallest candidate fix wins (this field's own doc
+comment: "the smallest fixed version above the installed version, across
+all affected ranges").
+
+This is a **deliberate duplicate** of `db/partition.zig`'s `sweepRange`
+(`src/osv.zig`'s own doc comment on `fixedVersionForAffected` has the full
+reasoning), not a shared function, for two reasons: (1) this task ran
+concurrently with another agent fixing an unrelated bug in
+`db/partition.zig`, so touching that file's logic at all — even to route
+through a new shared helper — was avoidable risk with no benefit; (2) the
+two paths need different outputs from the same sweep shape anyway:
+`db/partition.zig` builds order-preserving *encoded keys* for on-disk
+shard storage, while this online path only ever needs a direct
+"does this interval contain `version`" answer via the scheme's native
+`compare` — the same thing `db/match.zig`'s own raw-fallback path already
+does for un-encodable bounds. `db/partition.zig`'s exported, pure
+`nativeSchemeForBase` (design.md §6.1's ecosystem→scheme table) *is*
+reused as-is, not reimplemented.
+
+**Documented simplification:** when an advisory's installed version falls
+inside more than one matching interval whose ranges resolve to
+*different* version schemes (only possible when one `ranges[]` block is
+`SEMVER`-typed and another is the base ecosystem's differently-schemed
+native type on the same advisory — vanishingly rare in practice), there is
+no single comparator to rank the two candidates against each other; the
+first one found (JSON array order) wins rather than guessing which scheme
+should take precedence.
 
 ## SARIF / CycloneDX
 

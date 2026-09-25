@@ -673,6 +673,7 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
 
 const testing = std.testing;
 const net = Io.net;
+const cli = @import("cli.zig");
 
 const debian_names = [_][]const u8{ "DSA-1234-1.json", "DSA-9999-1.json", "GHSA-multi-eco.json" };
 const alpine_names = [_][]const u8{ "GHSA-multi-eco.json", "GHSA-alpine-multi.json", "GHSA-alpine-last.json" };
@@ -793,6 +794,66 @@ fn shardFileOf(io: Io, db_dir: Io.Dir, generation: u64, eco_name: []const u8, sh
     defer eco_dir.close(io);
     var fbuf: [shard_file_name_len]u8 = undefined;
     return eco_dir.statFile(io, shardFileName(&fbuf, shard_index), .{});
+}
+
+// ---------------------------------------------------------------------
+// Crash-injection test helpers (design.md §11 item 7): for each
+// `publish.FaultPoint`, a test runs a real `db update` (via `runUpdate`,
+// against the same loopback-server fixture corpus every other test in
+// this file uses) to the injected fault, then checks the three
+// invariants item 7 asks for — a reader/`z2 db verify` on the
+// surviving generation, a following `db update` recovering cleanly, and
+// `gc` leaving no torn or orphaned state — using these three helpers.
+// ---------------------------------------------------------------------
+
+/// Runs the real `z2 db verify` CLI subcommand (`cli.zig`) against
+/// `tmp`'s directory, exactly as a human operator would after a crash,
+/// and asserts it reports the database as fully clean (exit 0, "0
+/// corrupt"). `tmp` must be a `testing.tmpDir` whose `.dir` was opened as
+/// this test's `db_dir` (the `.zig-cache/tmp/<sub_path>` relative path is
+/// the same convention `cli.zig`'s own `db verify` tests already rely on).
+fn verifyDbDirClean(arena: std.mem.Allocator, io: Io, tmp: *testing.TmpDir) !void {
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const db_dir_path = try std.fmt.bufPrintZ(&path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+
+    var out_buf: [8192]u8 = undefined;
+    var out: Io.Writer = .fixed(&out_buf);
+    var map: std.process.Environ.Map = .init(testing.allocator);
+    defer map.deinit();
+
+    const args = [_][:0]const u8{ "z2", "db", "verify", "--db-dir", db_dir_path };
+    const code = try cli.run(arena, io, &args, &map, &out);
+    try testing.expectEqual(@as(u8, 0), code);
+    try testing.expect(std.mem.indexOf(u8, out.buffered(), "0 corrupt") != null);
+}
+
+/// Every `gen-*` generation directory sequence number currently present
+/// at the top of `db_dir`.
+fn topLevelGenDirs(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir) ![]u64 {
+    var list: std.ArrayList(u64) = .empty;
+    var it = db_dir.iterate();
+    while (try it.next(io)) |entry| {
+        if (entry.kind != .directory) continue;
+        if (current_mod.parseGenDir(entry.name)) |g| try list.append(gpa, g);
+    }
+    return list.toOwnedSlice(gpa);
+}
+
+/// Fails if `db_dir` has any top-level entry that isn't a `gen-*`
+/// directory, `cache/`, or `UPDATE.lock` — in particular, no top-level
+/// `tmp/` staging directory and no leftover `createFileAtomic` temp file
+/// (design.md §11 item 7's "assert the directory invariants ... no
+/// orphan").
+fn assertNoStrayTopLevelEntries(io: Io, db_dir: Io.Dir) !void {
+    var it = db_dir.iterate();
+    while (try it.next(io)) |entry| {
+        if (current_mod.parseGenDir(entry.name) != null) continue;
+        if (std.mem.eql(u8, entry.name, "cache")) continue;
+        if (std.mem.eql(u8, entry.name, publish.update_lock_name)) continue;
+        if (std.mem.eql(u8, entry.name, current_mod.current_path)) continue;
+        std.debug.print("unexpected top-level db_dir entry: {s}\n", .{entry.name});
+        return error.UnexpectedTopLevelEntry;
+    }
 }
 
 test "runUpdate: idempotent second run carries every ecosystem forward via hard-link" {
@@ -944,6 +1005,7 @@ test "runUpdate: crash injection at the publish step leaves the previous generat
 
     const current = try current_mod.read(io, db_dir);
     try testing.expectEqual(result1.generation, current.generation);
+    try verifyDbDirClean(arena, io, &tmp);
 
     const result3 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv.base_url, .ecosystems = &.{"Debian"} });
     defer gpa.free(result3.outcomes);
@@ -952,6 +1014,28 @@ test "runUpdate: crash injection at the publish step leaves the previous generat
     try testing.expect(result3.generation > result1.generation);
     const current3 = try current_mod.read(io, db_dir);
     try testing.expectEqual(result3.generation, current3.generation);
+    try verifyDbDirClean(arena, io, &tmp);
+
+    // gc invariants (design.md §11 item 7's remaining protocol leg, added
+    // by review — this test previously stopped at "resume recovers"):
+    // the faulted attempt's own generation is real and complete (the
+    // fault fired after the manifest link, only before the CURRENT
+    // flip), so it's on disk with its `.building` lock still reading as
+    // held in this single test process — gc must leave it alone, exactly
+    // like the `.before_manifest_link` test's abandoned generation.
+    try assertNoStrayTopLevelEntries(io, db_dir);
+    const abandoned_generation = result1.generation + 1;
+    const gens = try topLevelGenDirs(arena, io, db_dir);
+    try testing.expectEqual(@as(usize, 3), gens.len);
+    var saw_gen1 = false;
+    var saw_abandoned = false;
+    var saw_recovery = false;
+    for (gens) |g| {
+        if (g == result1.generation) saw_gen1 = true;
+        if (g == abandoned_generation) saw_abandoned = true;
+        if (g == result3.generation) saw_recovery = true;
+    }
+    try testing.expect(saw_gen1 and saw_abandoned and saw_recovery);
 }
 
 test "runUpdate: a previous generation whose encoding identity differs from this builder's is rebuilt fresh, never carried forward" {
@@ -1106,4 +1190,273 @@ test "runUpdate: a shard-build failure (fault injected after P1's shard link) ke
     try srv3.finish(io);
     try testing.expect(!result3.any_failed);
     try testing.expectEqual(format.BaseEcoStatus.fresh, result3.outcomes[0].status);
+}
+
+test "runUpdate: crash injection before the manifest link leaves the previous generation as CURRENT, next update recovers, gc stays sound" {
+    const gpa = testing.allocator;
+    var arena_instance: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    const debian_zip = try buildEcoZip(arena, io, "Debian", &debian_names);
+    const routes = [_]RouteResponse{
+        .{ .path = "/Debian/all.zip", .zip = debian_zip, .etag = "\"debian-v1\"" },
+    };
+
+    var srv = try TestServer.start(arena, io);
+    // 3 runUpdate calls total: initial build, the faulting attempt, the
+    // recovery run — each makes exactly one request (304 after the first).
+    srv.serve(io, &routes, &.{}, 3);
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const db_dir = try tmp.dir.openDir(io, ".", .{ .iterate = true });
+
+    const result1 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv.base_url, .ecosystems = &.{"Debian"} });
+    defer gpa.free(result1.outcomes);
+
+    // `.before_manifest_link` fires after MANIFEST.z2m's bytes are
+    // written and synced to its private temp name but before that temp
+    // file is ever linked in as "MANIFEST.z2m" — nothing about this
+    // attempt is observable to a reader yet.
+    publish.fault_point = .before_manifest_link;
+    const faulted = runUpdate(gpa, io, db_dir, .{ .base_url = srv.base_url, .ecosystems = &.{"Debian"} });
+    publish.fault_point = null;
+    try testing.expectError(error.InjectedFault, faulted);
+
+    // (a) A reader still sees the OLD generation, completely untouched,
+    // and `z2 db verify` reports it clean.
+    const current = try current_mod.read(io, db_dir);
+    try testing.expectEqual(result1.generation, current.generation);
+    try verifyDbDirClean(arena, io, &tmp);
+
+    // The abandoned attempt's own directory has no `MANIFEST.z2m` at all
+    // (the fault fired before `link()`), so it can never be mistaken for
+    // a complete generation by a future reader or by `gc`.
+    const abandoned_generation = result1.generation + 1;
+    {
+        var name_buf: [current_mod.gen_dir_name_len]u8 = undefined;
+        var abandoned_dir = try db_dir.openDir(io, current_mod.formatGenDir(&name_buf, abandoned_generation), .{});
+        defer abandoned_dir.close(io);
+        try testing.expectError(error.FileNotFound, abandoned_dir.access(io, "MANIFEST.z2m", .{}));
+    }
+
+    // (b) A fresh `db update` discards the abandoned attempt (claims the
+    // next free sequence number rather than reusing it) and publishes
+    // cleanly.
+    const result3 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv.base_url, .ecosystems = &.{"Debian"} });
+    defer gpa.free(result3.outcomes);
+    try srv.finish(io);
+
+    try testing.expect(result3.generation > result1.generation);
+    const current3 = try current_mod.read(io, db_dir);
+    try testing.expectEqual(result3.generation, current3.generation);
+    try verifyDbDirClean(arena, io, &tmp);
+
+    // (c) `gc` invariants after the recovery: no top-level `tmp/`
+    // staging directory or other stray entry exists. The abandoned
+    // attempt's own directory is the one and only extra survivor,
+    // deliberately left alone — its `.building` lock still reads as held
+    // in this single test process (a real crash releases it at the
+    // kernel level; `gc` must never guess and delete a possibly-live
+    // builder's directory).
+    try assertNoStrayTopLevelEntries(io, db_dir);
+    const gens = try topLevelGenDirs(arena, io, db_dir);
+    try testing.expectEqual(@as(usize, 3), gens.len);
+    var saw_gen1 = false;
+    var saw_abandoned = false;
+    var saw_recovery = false;
+    for (gens) |g| {
+        if (g == result1.generation) saw_gen1 = true;
+        if (g == abandoned_generation) saw_abandoned = true;
+        if (g == result3.generation) saw_recovery = true;
+    }
+    try testing.expect(saw_gen1 and saw_abandoned and saw_recovery);
+}
+
+test "runUpdate: crash injection after the CURRENT replace still leaves a fully valid, verifiable generation; next update and gc recover cleanly" {
+    const gpa = testing.allocator;
+    var arena_instance: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    const debian_zip = try buildEcoZip(arena, io, "Debian", &debian_names);
+    const routes = [_]RouteResponse{
+        .{ .path = "/Debian/all.zip", .zip = debian_zip, .etag = "\"debian-v1\"" },
+    };
+
+    var srv = try TestServer.start(arena, io);
+    srv.serve(io, &routes, &.{}, 3);
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const db_dir = try tmp.dir.openDir(io, ".", .{ .iterate = true });
+
+    const result1 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv.base_url, .ecosystems = &.{"Debian"} });
+    defer gpa.free(result1.outcomes);
+
+    // `.after_current_replace` fires *after* `CURRENT` has already been
+    // atomically flipped to the new generation — unlike a fault earlier
+    // in P3, the new generation is real and complete (only the trailing
+    // `.building` unlock/close and `tmp/` prune were skipped).
+    publish.fault_point = .after_current_replace;
+    const faulted = runUpdate(gpa, io, db_dir, .{ .base_url = srv.base_url, .ecosystems = &.{"Debian"} });
+    publish.fault_point = null;
+    try testing.expectError(error.InjectedFault, faulted);
+
+    // (a) A reader now sees the *new* generation as CURRENT (the publish
+    // itself genuinely landed) and `z2 db verify` reports it clean.
+    const current = try current_mod.read(io, db_dir);
+    try testing.expectEqual(result1.generation + 1, current.generation);
+    try verifyDbDirClean(arena, io, &tmp);
+
+    // The new generation's own `.building` marker is still on disk
+    // (never reached the unlock/close/delete tail of `publish`) — this is
+    // exactly why `gc` must decide "is this CURRENT or CURRENT's
+    // retained previous?" before it ever looks at building-lock state,
+    // not the other way around.
+    {
+        var name_buf: [current_mod.gen_dir_name_len]u8 = undefined;
+        var gen_dir = try db_dir.openDir(io, current_mod.formatGenDir(&name_buf, current.generation), .{});
+        defer gen_dir.close(io);
+        try gen_dir.access(io, ".building", .{});
+    }
+
+    // (b) A fresh `db update` is unaffected by that leftover `.building`
+    // file and publishes the next generation normally.
+    const result3 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv.base_url, .ecosystems = &.{"Debian"} });
+    defer gpa.free(result3.outcomes);
+    try srv.finish(io);
+
+    try testing.expectEqual(current.generation + 1, result3.generation);
+    const current3 = try current_mod.read(io, db_dir);
+    try testing.expectEqual(result3.generation, current3.generation);
+    try verifyDbDirClean(arena, io, &tmp);
+
+    // (c) `gc` invariants: no top-level `tmp/` staging directory or other
+    // stray entry. The default 10-minute grace period means the very
+    // first generation (`result1`) is not yet reclaimable within this
+    // test's real running time, so all three generations survive: it,
+    // CURRENT (`result3`), and CURRENT's retained previous (the
+    // generation the fault landed on, still holding its stale
+    // `.building` file).
+    try assertNoStrayTopLevelEntries(io, db_dir);
+    const gens = try topLevelGenDirs(arena, io, db_dir);
+    try testing.expectEqual(@as(usize, 3), gens.len);
+    var saw_gen1 = false;
+    var saw_cur = false;
+    var saw_prev = false;
+    for (gens) |g| {
+        if (g == result1.generation) saw_gen1 = true;
+        if (g == result3.generation) saw_cur = true;
+        if (g == current.generation) saw_prev = true;
+    }
+    try testing.expect(saw_gen1 and saw_cur and saw_prev);
+}
+
+test "runUpdate: crash injection before gc leaves the just-published generation live; next update's gc pass reclaims the overdue generation cleanly" {
+    const gpa = testing.allocator;
+    var arena_instance: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    const debian_zip = try buildEcoZip(arena, io, "Debian", &debian_names);
+    const routes = [_]RouteResponse{
+        .{ .path = "/Debian/all.zip", .zip = debian_zip, .etag = "\"debian-v1\"" },
+    };
+
+    var srv = try TestServer.start(arena, io);
+    // 4 runUpdate calls: two ordinary builds to get an overdue generation
+    // (gen1) behind CURRENT, the faulting third build, and the recovery
+    // fourth build — one request each (304 after the first).
+    srv.serve(io, &routes, &.{}, 4);
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const db_dir = try tmp.dir.openDir(io, ".", .{ .iterate = true });
+
+    // Zero grace so a superseded generation is reclaimable the moment
+    // it's no longer CURRENT or CURRENT's retained previous, matching
+    // `publish.zig`'s own gc tests.
+    const opts_base: Options = .{ .base_url = srv.base_url, .ecosystems = &.{"Debian"}, .gc_grace_ns = 0 };
+
+    const result1 = try runUpdate(gpa, io, db_dir, opts_base);
+    defer gpa.free(result1.outcomes);
+    const result2 = try runUpdate(gpa, io, db_dir, opts_base);
+    defer gpa.free(result2.outcomes);
+
+    // gen1 is now unretained (gen2's own gc pass only protects CURRENT and
+    // CURRENT's *own* retained previous, i.e. gen1 itself at that point)
+    // but nothing has run a gc pass that could see it as overdue yet.
+    var buf1: [current_mod.gen_dir_name_len]u8 = undefined;
+    {
+        var still1 = try db_dir.openDir(io, current_mod.formatGenDir(&buf1, result1.generation), .{});
+        still1.close(io);
+    }
+
+    // `.before_gc` fires inside `gc()` itself, which `runUpdate` only
+    // calls *after* `publish` has already fully committed this attempt
+    // (CURRENT flipped, `.building` released) — the crash here interrupts
+    // only the trailing reclaim of the now-overdue gen1, not the publish.
+    publish.fault_point = .before_gc;
+    const faulted = runUpdate(gpa, io, db_dir, opts_base);
+    publish.fault_point = null;
+    try testing.expectError(error.InjectedFault, faulted);
+
+    // (a) A reader sees the new generation (gen3) as CURRENT, complete
+    // and clean — this attempt's publish genuinely succeeded.
+    const current = try current_mod.read(io, db_dir);
+    const gen3 = result2.generation + 1;
+    try testing.expectEqual(gen3, current.generation);
+    try verifyDbDirClean(arena, io, &tmp);
+
+    // gen1 is still on disk: the fault fired before its reclaim, even
+    // though it was already overdue.
+    {
+        var still1b = try db_dir.openDir(io, current_mod.formatGenDir(&buf1, result1.generation), .{});
+        still1b.close(io);
+    }
+
+    // (b) A fresh `db update` is unaffected by the interrupted gc pass
+    // and publishes a new generation normally.
+    const result4 = try runUpdate(gpa, io, db_dir, opts_base);
+    defer gpa.free(result4.outcomes);
+    try srv.finish(io);
+
+    try testing.expectEqual(gen3 + 1, result4.generation);
+    const current4 = try current_mod.read(io, db_dir);
+    try testing.expectEqual(result4.generation, current4.generation);
+    try verifyDbDirClean(arena, io, &tmp);
+
+    // (c) This update's own trailing `gc` pass (run with the fault
+    // cleared) catches up on the reclaim the crash interrupted: both
+    // now-overdue generations (gen1, and gen2 — gen3's own retained
+    // previous until gen4 superseded it) are gone, and only CURRENT and
+    // its retained previous remain. No orphan is left behind by the
+    // earlier crash.
+    try assertNoStrayTopLevelEntries(io, db_dir);
+    const gens = try topLevelGenDirs(arena, io, db_dir);
+    try testing.expectEqual(@as(usize, 2), gens.len);
+    var saw_cur = false;
+    var saw_prev = false;
+    for (gens) |g| {
+        if (g == result4.generation) saw_cur = true;
+        if (g == gen3) saw_prev = true;
+    }
+    try testing.expect(saw_cur and saw_prev);
+    try testing.expectError(error.FileNotFound, db_dir.openDir(io, current_mod.formatGenDir(&buf1, result1.generation), .{}));
+    var buf2: [current_mod.gen_dir_name_len]u8 = undefined;
+    try testing.expectError(error.FileNotFound, db_dir.openDir(io, current_mod.formatGenDir(&buf2, result2.generation), .{}));
 }

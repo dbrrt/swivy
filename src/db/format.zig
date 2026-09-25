@@ -534,8 +534,15 @@ pub const PkgRow = extern struct {
     /// For `db status`.
     range_total: u32,
     /// Bitset of `version.Scheme`s appearing in this package's rows
-    /// (usually one bit): bit `i` set means scheme `i` (per the `Scheme`
-    /// enum's integer value) appears at least once.
+    /// (usually one bit): bit `(i - 1)` set means the non-`.none` scheme
+    /// whose `Scheme` enum value is `i` appears at least once (`.none`
+    /// itself is never a set bit — a `.none`-scheme row never exists in
+    /// the first place, per `partition.zig`'s `if (scheme == .none)
+    /// continue`). The `- 1` shift (not the bare enum value) is load-
+    /// bearing: `Scheme` has 9 variants (0..8), one more than a `u8` mask
+    /// has bit positions for, so `.gomod` (value 8) needs the shift to
+    /// fit at all — `shard_writer.zig`'s builder and `testutil.zig`'s
+    /// fixture builder both apply it when setting a bit.
     schemes_mask: u8,
     reserved: [7]u8 = [_]u8{0} ** 7,
 };

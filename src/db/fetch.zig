@@ -63,6 +63,21 @@ pub const FetchError = error{
 } || std.mem.Allocator.Error || Io.File.OpenError || Io.File.ReadPositionalError ||
     Io.File.WritePositionalError || std.http.Client.RequestError || std.fmt.BufPrintError;
 
+/// RFC 3986 `unreserved` only (`ALPHA / DIGIT / "-" / "." / "_" / "~"`):
+/// deliberately stricter than `std.Uri`'s own (private) `isPathChar`,
+/// which also allows `/`, `:`, `@` and sub-delims because it escapes a
+/// whole multi-segment path. `ecosystem_slug` is always exactly one
+/// segment (a base ecosystem name never contains a path separator), so
+/// there is no reason to treat any of those as safe-to-leave-raw here —
+/// encoding a raw `/` instead of treating it as a literal separator is
+/// the conservative, correct choice for a single segment.
+fn isSafeSlugChar(c: u8) bool {
+    return switch (c) {
+        'A'...'Z', 'a'...'z', '0'...'9', '-', '.', '_', '~' => true,
+        else => false,
+    };
+}
+
 /// Downloads `<base_url>/<ecosystem_slug>/all.zip` into `cache_dir`,
 /// resuming a previous `.part` when one exists, and returns either
 /// `.not_modified` (a `304`, or a fresh body whose BLAKE3 equals nothing —
@@ -79,6 +94,18 @@ pub const FetchError = error{
 /// so a resume sends the exact `If-Range` design.md §8.2 specifies; a `200`
 /// instead of the expected `206` (the upstream object changed mid-download)
 /// discards the partial bytes and restarts from zero, per §8.2.
+///
+/// The URL's `ecosystem_slug` path segment is percent-encoded
+/// (`isSafeSlugChar`/`std.Uri.Component.percentEncode`) before being
+/// embedded; several `nativeSchemeForBase` base ecosystem names contain a
+/// literal space ("Red Hat", "Rocky Linux", "Amazon Linux", "Photon OS"),
+/// which `std.Uri.parse` accepts unescaped (it does no grammar
+/// validation) but a real HTTP server does not — found in practice
+/// fetching "Red Hat"'s advisory zip against the real OSV.dev bucket
+/// (`UnexpectedStatus`; see docs/report-schema.md). `part_name`/
+/// `etag_sidecar_name` below deliberately keep the raw, unescaped slug:
+/// they name local cache files, not a URL, and a literal space there is
+/// unremarkable and already what every existing cache file on disk uses.
 pub fn fetchEcosystemZip(
     gpa: std.mem.Allocator,
     io: Io,
@@ -88,7 +115,10 @@ pub fn fetchEcosystemZip(
     prev: Cond,
 ) FetchError!Outcome {
     var url_buf: [1024]u8 = undefined;
-    const url = try std.fmt.bufPrint(&url_buf, "{s}/{s}/all.zip", .{ base_url, ecosystem_slug });
+    var slug_buf: [256]u8 = undefined;
+    var slug_writer: Io.Writer = .fixed(&slug_buf);
+    std.Uri.Component.percentEncode(&slug_writer, ecosystem_slug, isSafeSlugChar) catch return error.UnexpectedStatus;
+    const url = try std.fmt.bufPrint(&url_buf, "{s}/{s}/all.zip", .{ base_url, slug_writer.buffered() });
     const uri = std.Uri.parse(url) catch return error.UnexpectedStatus;
 
     var part_name_buf: [std.fs.max_name_bytes]u8 = undefined;
@@ -360,18 +390,29 @@ const ScriptedResponse = struct {
 
 const ServerSlot = struct {
     err: ?anyerror = null,
+    /// The most recent request's raw target path (e.g. `/Red%20Hat/all.zip`),
+    /// captured so a test can assert exactly what was sent over the wire —
+    /// `ScriptedResponse` alone only scripts the *response*, it can't check
+    /// the *request*. Fixed-size, no allocator needed: every URL this file
+    /// builds is well under this length.
+    last_target_buf: [256]u8 = undefined,
+    last_target_len: usize = 0,
+
+    fn lastTarget(self: *const ServerSlot) []const u8 {
+        return self.last_target_buf[0..self.last_target_len];
+    }
 };
 
 fn serveScripted(io: Io, server: *net.Server, responses: []const ScriptedResponse, slot: *ServerSlot) void {
     for (responses) |resp| {
-        serveOne(io, server, resp) catch |err| {
+        serveOne(io, server, resp, slot) catch |err| {
             slot.err = err;
             return;
         };
     }
 }
 
-fn serveOne(io: Io, server: *net.Server, resp: ScriptedResponse) !void {
+fn serveOne(io: Io, server: *net.Server, resp: ScriptedResponse, slot: *ServerSlot) !void {
     var stream = try server.accept(io);
     defer stream.close(io);
 
@@ -382,6 +423,11 @@ fn serveOne(io: Io, server: *net.Server, resp: ScriptedResponse) !void {
     var http_server: std.http.Server = .init(&conn_reader.interface, &conn_writer.interface);
 
     var request = try http_server.receiveHead();
+    {
+        const n = @min(slot.last_target_buf.len, request.head.target.len);
+        @memcpy(slot.last_target_buf[0..n], request.head.target[0..n]);
+        slot.last_target_len = n;
+    }
 
     if (resp.expect_range) |want| {
         var it = request.iterateHeaders();
@@ -484,6 +530,44 @@ test "fetchEcosystemZip: fresh 200 download hashes correctly" {
     const on_disk = try tmp.dir.readFileAlloc(io, dl.zip_path, gpa, .unlimited);
     defer gpa.free(on_disk);
     try testing.expectEqualStrings(body, on_disk);
+}
+
+test "fetchEcosystemZip: a base ecosystem name containing a space is percent-encoded in the request, not sent raw" {
+    // Regression test (found by review while auditing this wave's other
+    // changes, not part of any task's original scope): several
+    // `nativeSchemeForBase` base ecosystem names contain a literal space
+    // ("Red Hat", "Rocky Linux", "Amazon Linux", "Photon OS"). Before this
+    // fix, that space was embedded raw in the request URL — `std.Uri.parse`
+    // accepts it uncomplainingly (it does no grammar validation), but this
+    // loopback server (and, in practice, the real OSV.dev bucket) does not
+    // receive the same bytes a real HTTP client would send for a properly
+    // escaped path, so the request line itself is the thing this test
+    // checks, not just that *a* response came back successfully.
+    const gpa = testing.allocator;
+    var arena_instance: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    const body = "PK fake zip contents for the percent-encoding regression test";
+    var srv = try TestServer.start(arena, io);
+    srv.serve(io, &.{.{ .status = .ok, .body = body, .etag = "\"etag-space\"" }});
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const outcome = try fetchEcosystemZip(gpa, io, tmp.dir, srv.base_url, "Red Hat", .{});
+    try srv.finish(io);
+
+    try testing.expectEqualStrings("/Red%20Hat/all.zip", srv.slot.lastTarget());
+
+    const dl = outcome.downloaded;
+    defer gpa.free(dl.etag.?);
+    defer gpa.free(dl.zip_path);
+    try testing.expectEqual(@as(u64, body.len), dl.len);
 }
 
 test "fetchEcosystemZip: resumes a partial .part with Range + If-Range" {

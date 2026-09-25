@@ -193,6 +193,75 @@ pub fn build(b: *std.Build) void {
     const run_bench_tests = b.addRunArtifact(bench_tests);
     test_step.dependOn(&run_bench_tests.step);
 
+    // Opt-in online verification (spec 004 T030, design.md §11 item 10,
+    // SC-004): a real `z2 db update` against live OSV.dev, `z2 db
+    // verify`, and a local-vs-online findings parity check on the wave-1
+    // reference images. Deliberately its own top-level step, never added
+    // to `test_step`/`bench_step`: Constitution IV requires `zig build
+    // test` to stay offline, and this tool needs real network access to
+    // `https://api.osv.dev`. See `tools/verify_online.zig`'s doc comment
+    // for the full protocol. Like `bench_exe` above, it only drives the
+    // installed `z2` binary through its CLI and JSON output, never the
+    // `z2` module, so it does not import `mod`.
+    const verify_online_exe = b.addExecutable(.{
+        .name = "verify-online",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/verify_online.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    b.installArtifact(verify_online_exe);
+    const verify_online_step = b.step(
+        "verify-online",
+        "Opt-in: real OSV.dev `db update`/`db verify` + local-vs-online parity check on the reference images (spec 004 T030, needs network, NOT part of test/ci)",
+    );
+    const verify_online_cmd = b.addRunArtifact(verify_online_exe);
+    verify_online_cmd.step.dependOn(b.getInstallStep());
+    if (b.args) |args| {
+        verify_online_cmd.addArgs(args);
+    }
+    verify_online_step.dependOn(&verify_online_cmd.step);
+
+    // Opt-in multi-process concurrency stress test (spec 004 T031,
+    // design.md §11 item 8): re-execs itself as several reader child
+    // processes looping open->match->close while the parent publishes
+    // ~20 fixture generations with GC grace effectively 0 after each,
+    // asserting no reader ever observes a checksum failure, a generation
+    // mismatch, or crashes. Deliberately its own top-level step, never
+    // added to `test_step`: it exercises `db/reader.zig`/`db/match.zig`/
+    // `db/publish.zig` directly (imports `mod`, unlike `bench_exe`/
+    // `verify_online_exe` above), and re-execing the actual `zig build
+    // test` binary as the reader children would multiply that binary's
+    // whole ~330-test run per reader instead of costing only the ~1-2s
+    // the stress work itself takes — see `tools/db_mp_stress.zig`'s doc
+    // comment for the full rationale. Offline and fast; still opt-in
+    // because Constitution IV's "well under a minute" budget for `zig
+    // build test` shouldn't have to absorb a test that spawns several OS
+    // processes and deliberately GCs in a tight loop.
+    const db_mp_stress_exe = b.addExecutable(.{
+        .name = "db-mp-stress",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/db_mp_stress.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "z2", .module = mod },
+            },
+        }),
+    });
+    b.installArtifact(db_mp_stress_exe);
+    const db_mp_stress_step = b.step(
+        "db-mp-stress",
+        "Opt-in: multi-process concurrency stress test for Strata's publish/GC/reader path (spec 004 T031, offline, NOT part of test/ci)",
+    );
+    const db_mp_stress_cmd = b.addRunArtifact(db_mp_stress_exe);
+    db_mp_stress_cmd.step.dependOn(b.getInstallStep());
+    if (b.args) |args| {
+        db_mp_stress_cmd.addArgs(args);
+    }
+    db_mp_stress_step.dependOn(&db_mp_stress_cmd.step);
+
     // Just like flags, top level steps are also listed in the `--help` menu.
     //
     // The Zig build system is entirely implemented in userland, which means

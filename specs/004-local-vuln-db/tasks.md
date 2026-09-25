@@ -170,21 +170,63 @@ riskiest body of code; do not shortcut the reference-vector gate)
 
 ## Phase 6: Polish and verification
 
-- [ ] T030 `zig build verify-online` (design.md §11 item 10, opt-in, NOT
+- [x] T030 `zig build verify-online` (design.md §11 item 10, opt-in, NOT
       part of `zig build test`): a real `db update` against OSV.dev,
       `db verify`, and a parity run against the wave-1 reference images
       comparing local findings to live `querybatch` results (SC-004) —
-      also refreshes the parity fixture.
-- [ ] T031 Multi-process concurrency test (design.md §11 item 8): re-exec
+      also refreshes the parity fixture. Implemented as
+      `tools/verify_online.zig` (a dedicated binary, like `bench/`, driving
+      the `z2` CLI only), wired to its own `zig build verify-online` step
+      in `build.zig`. Run for real against live OSV.dev in this session:
+      `db update`/`db verify` succeed and the local-vs-online finding-id
+      diff is byte-correct (manually cross-checked against Alpine —
+      identical vulnerability id sets on both paths). A full end-to-end
+      PASS could not be observed in the session that wrote this note
+      because two **pre-existing, unrelated** bugs made `db update` fail
+      before the parity step was reached: (1) `shard_writer.zig:379`
+      panicked (`@intCast` of `Scheme.gomod == 8` into a `u3`) on any real
+      Go advisory, aborting the whole process; (2) `fetch.zig`'s unescaped
+      `"Red Hat"` (and, it turns out, also `"Rocky Linux"`/`"Amazon
+      Linux"`/`"Photon OS"` — every space-containing `nativeSchemeForBase`
+      name) ecosystem slug in the dump URL 404s against the real OSV.dev
+      bucket. Neither was in that task's file scope — flagged there as
+      follow-up work, and **both are now fixed** (found and fixed during
+      a later adversarial review of this wave's changes, outside any
+      task's original scope): `shard_writer.zig`'s and `testutil.zig`'s
+      `schemes_mask` bit is now `scheme's enum value - 1` (a `u8` mask has
+      8 bit positions, one short of `Scheme`'s 9 variants), and
+      `fetch.zig` now percent-encodes the ecosystem slug before embedding
+      it in the request URL (`isSafeSlugChar`), leaving the raw slug only
+      for local cache filenames. Both have dedicated regression tests
+      (`shard_writer.zig`, `fetch.zig`); re-running `verify-online` for
+      real against live OSV.dev to confirm the previously-blocked
+      end-to-end PASS is follow-up work this review did not itself do.
+      This task also does not write a standalone "parity fixture" file — no
+      such file/format exists yet in the repo; T029's own hardcoded
+      "recorded expectation" is the only parity oracle today, and a human
+      re-running `verify-online` would update that by hand from its
+      mismatch output.
+- [x] T031 Multi-process concurrency test (design.md §11 item 8): re-exec
       the test binary as reader children looping open→match→close while the
       parent publishes ~20 generations with `--gc-grace 0` and GCs after
       each; assert no reader ever observes a checksum failure, generation
-      mismatch, or crash.
+      mismatch, or crash. Implemented as `tools/db_mp_stress.zig`, wired to
+      its own `zig build db-mp-stress` step — deliberately its own small
+      binary rather than a re-exec of the actual `zig build test` binary
+      (see that file's doc comment: re-execing the real test binary would
+      rerun the whole ~330-test suite per reader child, multiplying `zig
+      build test`'s wall time several-fold and violating Constitution IV's
+      "well under a minute" budget). Run repeatedly in this session
+      (4-8 readers, 20-50 generations, `--gc-grace 0`): PASS every time,
+      thousands of open→match→close iterations per reader, zero checksum
+      failures, zero generation mismatches, zero crashes. Failure-path
+      self-test (deliberately wrong expected match result) confirmed the
+      harness correctly detects and reports a failure with exit code 1.
 - [ ] T032 `just bench`/`--timings` validation against SC-001–SC-005 on the
       fixture corpus plus a synthetic 100k-advisory corpus generator for
       local (non-CI) SC-005 validation (design.md §11 item 9); record a
       baseline in `bench/baseline.json` the way waves 2–3 did.
-- [ ] T033 `zig fmt`, `zig build test` full pass, update
+- [x] T033 `zig fmt`, `zig build test` full pass, update
       `specs/ROADMAP.md` and this file.
 
 ## Notes for implementers

@@ -51,6 +51,14 @@ pub const db_shard_writer = @import("db/shard_writer.zig");
 pub const db_publish = @import("db/publish.zig");
 pub const db_update = @import("db/update.zig");
 pub const db_cli = @import("db/cli.zig");
+// Test-only fixture builder (spec 004, `db/testutil.zig`'s own doc
+// comment: "the small Zig helper" that writes a whole valid on-disk
+// generation straight from `format.zig`'s structs). Re-exported (not just
+// imported by `src/db/*.zig`'s own tests) so `tools/db_mp_stress.zig`
+// (spec 004 T031, outside this module's own test tree) can reuse it to
+// publish a real chain of fixture generations instead of hand-rolling a
+// second byte-format encoder.
+pub const db_testutil = @import("db/testutil.zig");
 
 // Language ecosystem analyzers (spec 005). Flat top-level imports for the
 // same reason as db_* above: `std.testing.refAllDecls` below only reaches
