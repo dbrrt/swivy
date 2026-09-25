@@ -122,6 +122,13 @@ pub const Timings = struct {
     /// Total bytes of package-database and os-release content the layer
     /// tasks pulled out of the layers, summed by the parent after await.
     bytes_extracted: u64 = 0,
+    /// Compressed layer bytes a registry pull consumed (spec 007 T006/T007:
+    /// what the live benchmark charges the registry path for), summed by
+    /// `main.zig`'s `scanRegistry` from zocker's per-layer `LayerResult.bytes`
+    /// after the pull. `null` — serialised as JSON `null` — for a tarball
+    /// or OCI-layout scan, which downloads nothing; zocker counts bytes it
+    /// streamed from its own blob cache too, so a warm run is not 0.
+    bytes_downloaded: ?u64 = null,
     /// Bytes requested from the scan-level (caller-owned) arena during the
     /// scan: allocations plus growth on resize/remap; frees are not
     /// subtracted. Only the parent's arena is counted: each concurrent
@@ -1143,7 +1150,7 @@ test "scanImageTar parses rpm sqlite and RHEL ecosystem" {
     const result = try scanImageTar(arena, gpa, io, "testdata/ubi9/image.tar", .{ .offline = true });
     try std.testing.expect(result.os_release != null);
     const eco = try result.os_release.?.osvEcosystem(arena);
-    try std.testing.expectEqualStrings("Red Hat:9", eco);
+    try std.testing.expectEqualStrings("Red Hat:enterprise_linux:9", eco);
     try std.testing.expectEqual(@as(usize, 3), result.packages.len);
 }
 

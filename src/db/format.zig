@@ -78,7 +78,13 @@ pub const hash_seed: u64 = 0x5A32_0001;
 /// before reusing (hard-linking) any of its shards. Bumping either forces
 /// a full rebuild of every base ecosystem.
 pub const current_name_norm_version: u32 = 1;
-pub const current_encoders_version: u32 = 1;
+/// 2 (spec 007 T005): Go `SEMVER` ranges are encoded with the `gomod`
+/// scheme instead of strict `semver` (`partition.zig`), so a database
+/// built by an encoders_version-1 z2 is rebuilt rather than carried forward.
+/// 3 (same wave): the range sweep keeps OSV's `introduced: "0"` sentinel
+/// ahead of a fix that is a pre-release of 0.0.0 (`stableSortEvents`),
+/// which changes the rows every Go pseudo-version fix produces.
+pub const current_encoders_version: u32 = 3;
 
 /// `[4]u8` magic + `format_major` fields (offset 0 of every top-level
 /// file) are four bytes: three ASCII magic bytes followed by

@@ -1,0 +1,329 @@
+{
+  "schema": 1,
+  "generated_at_unix": 1790339924,
+  "mode": "db-only",
+  "host": {
+    "os": "linux",
+    "arch": "x86_64",
+    "cpu_count": 22,
+    "git_sha": "f61812b"
+  },
+  "tools": {
+    "z2": {
+      "path": "zig-out/bin/z2",
+      "version": "z2 0.0.0 (f61812b)",
+      "db_snapshot": "generation 3 built 2026-09-25T12:37:27Z, age 1m ago"
+    },
+    "trivy": {
+      "path": "trivy",
+      "version": "0.67.0",
+      "db_snapshot": "2026-09-25 06:36:11.019457553 +0000 UTC"
+    }
+  },
+  "summary": {
+    "images": 11,
+    "ok": 11,
+    "failed": 0,
+    "differences": 17091,
+    "explained": 17091,
+    "unexplained": 0
+  },
+  "note": "Per-image summary of bench/parity/latest.json (which is git-ignored: ~17k explained difference records). Regenerate with `just parity`.",
+  "images": [
+    {
+      "name": "alpine",
+      "ref": "docker.io/library/alpine:3.20",
+      "digest": "sha256:c64c687cbea9300178b30c95835354e34c4e4febc4badfe27102879de0483b5e",
+      "platform": "linux/amd64",
+      "tar": "bench/cache/alpine.tar",
+      "status": "ok",
+      "error": null,
+      "trivy": {
+        "packages": 14,
+        "findings": 0,
+        "inventory_complete": true
+      },
+      "z2": {
+        "packages": 14,
+        "findings": 0,
+        "inventory_complete": true
+      },
+      "explained": 0,
+      "unexplained": 0,
+      "by_class": {},
+      "unexplained_list": []
+    },
+    {
+      "name": "debian",
+      "ref": "docker.io/library/debian:12-slim",
+      "digest": "sha256:f3034a6ec3c1205360777c4aae76234998866ad18806ae62b63a3f84ccad782b",
+      "platform": "linux/amd64",
+      "tar": "bench/cache/debian.tar",
+      "status": "ok",
+      "error": null,
+      "trivy": {
+        "packages": 88,
+        "findings": 226,
+        "inventory_complete": true
+      },
+      "z2": {
+        "packages": 88,
+        "findings": 224,
+        "inventory_complete": true
+      },
+      "explained": 230,
+      "unexplained": 0,
+      "by_class": {
+        "extra_finding": 4,
+        "id_spelling": 220,
+        "missing_finding": 6
+      },
+      "unexplained_list": []
+    },
+    {
+      "name": "ubuntu",
+      "ref": "docker.io/library/ubuntu:22.04",
+      "digest": "sha256:281c5745f657873d78e5531fc5ba8575f46ab7769b94550ac99543f122679986",
+      "platform": "linux/amd64",
+      "tar": "bench/cache/ubuntu.tar",
+      "status": "ok",
+      "error": null,
+      "trivy": {
+        "packages": 101,
+        "findings": 35,
+        "inventory_complete": true
+      },
+      "z2": {
+        "packages": 101,
+        "findings": 108,
+        "inventory_complete": true
+      },
+      "explained": 108,
+      "unexplained": 0,
+      "by_class": {
+        "extra_finding": 73,
+        "id_spelling": 35
+      },
+      "unexplained_list": []
+    },
+    {
+      "name": "ubi9-minimal",
+      "ref": "docker.io/redhat/ubi9-minimal:latest",
+      "digest": "sha256:9c6d058e39cdbd97c9e0b83c5c394490869dfe96e8f9b3f0fbde0a08f4220adf",
+      "platform": "linux/amd64",
+      "tar": "bench/cache/ubi9-minimal.tar",
+      "status": "ok",
+      "error": null,
+      "trivy": {
+        "packages": 109,
+        "findings": 194,
+        "inventory_complete": true
+      },
+      "z2": {
+        "packages": 109,
+        "findings": 1,
+        "inventory_complete": true
+      },
+      "explained": 195,
+      "unexplained": 0,
+      "by_class": {
+        "extra_finding": 1,
+        "missing_finding": 194
+      },
+      "unexplained_list": []
+    },
+    {
+      "name": "distroless-base",
+      "ref": "gcr.io/distroless/base-debian12:latest",
+      "digest": "sha256:d2add786f2a5f43d1ab3ae54cd3193de929d0d12c378ff60891921f56f3e47ff",
+      "platform": "linux/amd64",
+      "tar": "bench/cache/distroless-base.tar",
+      "status": "ok",
+      "error": null,
+      "trivy": {
+        "packages": 7,
+        "findings": 30,
+        "inventory_complete": true
+      },
+      "z2": {
+        "packages": 7,
+        "findings": 29,
+        "inventory_complete": true
+      },
+      "explained": 30,
+      "unexplained": 0,
+      "by_class": {
+        "id_spelling": 29,
+        "missing_finding": 1
+      },
+      "unexplained_list": []
+    },
+    {
+      "name": "python",
+      "ref": "docker.io/library/python:3.12-slim",
+      "digest": "sha256:44ff437bba879d4941b710a369a8f19266aea34b29002807f0c487fabc9eec9b",
+      "platform": "linux/amd64",
+      "tar": "bench/cache/python.tar",
+      "status": "ok",
+      "error": null,
+      "trivy": {
+        "packages": 88,
+        "findings": 162,
+        "inventory_complete": true
+      },
+      "z2": {
+        "packages": 88,
+        "findings": 161,
+        "inventory_complete": true
+      },
+      "explained": 161,
+      "unexplained": 0,
+      "by_class": {
+        "extra_finding": 5,
+        "id_spelling": 150,
+        "missing_finding": 6
+      },
+      "unexplained_list": []
+    },
+    {
+      "name": "node",
+      "ref": "docker.io/library/node:20-slim",
+      "digest": "sha256:3d0f05455dea2c82e2f76e7e2543964c30f6b7d673fc1a83286736d44fe4c41c",
+      "platform": "linux/amd64",
+      "tar": "bench/cache/node.tar",
+      "status": "ok",
+      "error": null,
+      "trivy": {
+        "packages": 281,
+        "findings": 301,
+        "inventory_complete": true
+      },
+      "z2": {
+        "packages": 280,
+        "findings": 297,
+        "inventory_complete": true
+      },
+      "explained": 277,
+      "unexplained": 0,
+      "by_class": {
+        "extra_finding": 4,
+        "id_spelling": 264,
+        "missing_finding": 8,
+        "missing_package": 1
+      },
+      "unexplained_list": []
+    },
+    {
+      "name": "golang",
+      "ref": "docker.io/library/golang:1.22",
+      "digest": "sha256:1f298b0c9fecdf504389a0329236f948cc04a566a2bb32337207cbaaa2f8177c",
+      "platform": "linux/amd64",
+      "tar": "bench/cache/golang.tar",
+      "status": "ok",
+      "error": null,
+      "trivy": {
+        "packages": 207,
+        "findings": 7739,
+        "inventory_complete": true
+      },
+      "z2": {
+        "packages": 222,
+        "findings": 7772,
+        "inventory_complete": true
+      },
+      "explained": 7746,
+      "unexplained": 0,
+      "by_class": {
+        "extra_finding": 43,
+        "extra_package": 15,
+        "id_spelling": 7677,
+        "missing_finding": 10,
+        "missing_package": 1
+      },
+      "unexplained_list": []
+    },
+    {
+      "name": "eclipse-temurin",
+      "ref": "docker.io/library/eclipse-temurin:21-jre",
+      "digest": "sha256:ca7551d4f36647207812e3c8c8596c89fd4e5226a061a5b8c8629839fe8969f6",
+      "platform": "linux/amd64",
+      "tar": "bench/cache/eclipse-temurin.tar",
+      "status": "ok",
+      "error": null,
+      "trivy": {
+        "packages": 153,
+        "findings": 77,
+        "inventory_complete": true
+      },
+      "z2": {
+        "packages": 154,
+        "findings": 150,
+        "inventory_complete": true
+      },
+      "explained": 151,
+      "unexplained": 0,
+      "by_class": {
+        "extra_finding": 73,
+        "extra_package": 1,
+        "id_spelling": 77
+      },
+      "unexplained_list": []
+    },
+    {
+      "name": "ruby",
+      "ref": "docker.io/library/ruby:3.3-slim",
+      "digest": "sha256:53012760b6eee24268541775b379a96578301ba0ade9b8d60d39cb50360a4cf7",
+      "platform": "linux/amd64",
+      "tar": "bench/cache/ruby.tar",
+      "status": "ok",
+      "error": null,
+      "trivy": {
+        "packages": 168,
+        "findings": 159,
+        "inventory_complete": true
+      },
+      "z2": {
+        "packages": 214,
+        "findings": 164,
+        "inventory_complete": true
+      },
+      "explained": 214,
+      "unexplained": 0,
+      "by_class": {
+        "extra_finding": 13,
+        "extra_package": 32,
+        "id_spelling": 148,
+        "missing_finding": 8,
+        "version_mismatch": 13
+      },
+      "unexplained_list": []
+    },
+    {
+      "name": "rust",
+      "ref": "docker.io/library/rust:1.80-slim",
+      "digest": "sha256:a5ec1fc7928df7d24504ba8d0e7d9d096513736c5e1b6ac2eac686324a7419a7",
+      "platform": "linux/amd64",
+      "tar": "bench/cache/rust.tar",
+      "status": "ok",
+      "error": null,
+      "trivy": {
+        "packages": 131,
+        "findings": 7941,
+        "inventory_complete": true
+      },
+      "z2": {
+        "packages": 131,
+        "findings": 7969,
+        "inventory_complete": true
+      },
+      "explained": 7979,
+      "unexplained": 0,
+      "by_class": {
+        "extra_finding": 38,
+        "id_spelling": 7931,
+        "missing_finding": 10
+      },
+      "unexplained_list": []
+    }
+  ]
+}

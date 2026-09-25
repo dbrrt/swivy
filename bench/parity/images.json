@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "resolved_at": "2026-09-25",
+  "resolved_with": "docker manifest inspect <ref> (linux/amd64 entry of the tag's index)",
+  "images": [
+    { "name": "alpine", "ref": "docker.io/library/alpine:3.20", "digest": "sha256:c64c687cbea9300178b30c95835354e34c4e4febc4badfe27102879de0483b5e", "platform": "linux/amd64" },
+    { "name": "debian", "ref": "docker.io/library/debian:12-slim", "digest": "sha256:f3034a6ec3c1205360777c4aae76234998866ad18806ae62b63a3f84ccad782b", "platform": "linux/amd64" },
+    { "name": "ubuntu", "ref": "docker.io/library/ubuntu:22.04", "digest": "sha256:281c5745f657873d78e5531fc5ba8575f46ab7769b94550ac99543f122679986", "platform": "linux/amd64" },
+    { "name": "ubi9-minimal", "ref": "docker.io/redhat/ubi9-minimal:latest", "digest": "sha256:9c6d058e39cdbd97c9e0b83c5c394490869dfe96e8f9b3f0fbde0a08f4220adf", "platform": "linux/amd64" },
+    { "name": "distroless-base", "ref": "gcr.io/distroless/base-debian12:latest", "digest": "sha256:d2add786f2a5f43d1ab3ae54cd3193de929d0d12c378ff60891921f56f3e47ff", "platform": "linux/amd64" },
+    { "name": "python", "ref": "docker.io/library/python:3.12-slim", "digest": "sha256:44ff437bba879d4941b710a369a8f19266aea34b29002807f0c487fabc9eec9b", "platform": "linux/amd64" },
+    { "name": "node", "ref": "docker.io/library/node:20-slim", "digest": "sha256:3d0f05455dea2c82e2f76e7e2543964c30f6b7d673fc1a83286736d44fe4c41c", "platform": "linux/amd64" },
+    { "name": "golang", "ref": "docker.io/library/golang:1.22", "digest": "sha256:1f298b0c9fecdf504389a0329236f948cc04a566a2bb32337207cbaaa2f8177c", "platform": "linux/amd64" },
+    { "name": "eclipse-temurin", "ref": "docker.io/library/eclipse-temurin:21-jre", "digest": "sha256:ca7551d4f36647207812e3c8c8596c89fd4e5226a061a5b8c8629839fe8969f6", "platform": "linux/amd64" },
+    { "name": "ruby", "ref": "docker.io/library/ruby:3.3-slim", "digest": "sha256:53012760b6eee24268541775b379a96578301ba0ade9b8d60d39cb50360a4cf7", "platform": "linux/amd64" },
+    { "name": "rust", "ref": "docker.io/library/rust:1.80-slim", "digest": "sha256:a5ec1fc7928df7d24504ba8d0e7d9d096513736c5e1b6ac2eac686324a7419a7", "platform": "linux/amd64" }
+  ]
+}

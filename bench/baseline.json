@@ -1008,5 +1008,2387 @@
         }
       ]
     }
-  ]
+  ],
+  "live": {
+    "recorded_at": "2026-09-25T13:03:29Z",
+    "note": "spec 007 T007: `just bench-live` (--set live --iterations 3, ReleaseFast, --offline --timings). Wave 3 SC-001: z2 registry path (cold cache) >= 3x faster than `--from docker`; wave 7 SC-003: >= 5x faster than Trivy (image already pulled). Ratios are medians of wall time.",
+    "sc": {
+      "per_image": [
+        {
+          "image": "alpine-3.20",
+          "ref": "docker.io/library/alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",
+          "z2_registry_cold_ms": 1780.669054,
+          "z2_registry_warm_ms": 1531.80767,
+          "z2_docker_ms": 60.928119,
+          "trivy_ms": 55.462619,
+          "bytes_downloaded_cold": 3630321,
+          "ratio_docker_over_cold": 0.03421641930775083,
+          "sc001_pass": false,
+          "ratio_trivy_over_cold": 0.031147067376395252,
+          "sc003_pass": false
+        },
+        {
+          "image": "debian-12-slim",
+          "ref": "docker.io/library/debian@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251",
+          "z2_registry_cold_ms": 2406.938074,
+          "z2_registry_warm_ms": 2559.94526,
+          "z2_docker_ms": 377.781841,
+          "trivy_ms": 70.33129,
+          "bytes_downloaded_cold": 28238443,
+          "ratio_docker_over_cold": 0.15695536377974964,
+          "sc001_pass": false,
+          "ratio_trivy_over_cold": 0.029220232443753345,
+          "sc003_pass": false
+        },
+        {
+          "image": "python-3.12-slim",
+          "ref": "docker.io/library/python@sha256:2f17fc044b579bab302c2e8054d3a686e2cb9a83de48e70534b94cd8ebbe06a9",
+          "z2_registry_cold_ms": 2793.75777,
+          "z2_registry_warm_ms": 2732.106306,
+          "z2_docker_ms": 564.330171,
+          "trivy_ms": 78.749313,
+          "bytes_downloaded_cold": 43241091,
+          "ratio_docker_over_cold": 0.201996814849127,
+          "sc001_pass": false,
+          "ratio_trivy_over_cold": 0.0281875951614803,
+          "sc003_pass": false
+        },
+        {
+          "image": "node-20-slim",
+          "ref": "docker.io/library/node@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0",
+          "z2_registry_cold_ms": 3726.713692,
+          "z2_registry_warm_ms": 3894.24502,
+          "z2_docker_ms": 933.979825,
+          "trivy_ms": 96.766081,
+          "bytes_downloaded_cold": 71374710,
+          "ratio_docker_over_cold": 0.2506175419391461,
+          "sc001_pass": false,
+          "ratio_trivy_over_cold": 0.025965525929111274,
+          "sc003_pass": false
+        },
+        {
+          "image": "golang-1.22",
+          "ref": "docker.io/library/golang@sha256:1cf6c45ba39db9fd6db16922041d074a63c935556a05c5ccb62d181034df7f02",
+          "z2_registry_cold_ms": 10347.181656,
+          "z2_registry_warm_ms": 10376.766338,
+          "z2_docker_ms": 3511.121508,
+          "trivy_ms": 618.070765,
+          "bytes_downloaded_cold": 298622281,
+          "ratio_docker_over_cold": 0.3393311942062999,
+          "sc001_pass": false,
+          "ratio_trivy_over_cold": 0.0597332477140382,
+          "sc003_pass": false
+        }
+      ],
+      "summary": {
+        "median_ratio_docker_over_cold": 0.201996814849127,
+        "median_ratio_trivy_over_cold": 0.029220232443753345,
+        "sc001_images_passing": 0,
+        "sc003_images_passing": 0,
+        "images": 5,
+        "sc001_pass_median": false,
+        "sc003_pass_median": false
+      }
+    },
+    "report": {
+      "schema": 2,
+      "set": "live",
+      "iterations": 3,
+      "offline": true,
+      "host": {
+        "os": "linux",
+        "arch": "x86_64",
+        "cpu_count": 22,
+        "git_sha": "f61812b"
+      },
+      "tools": [
+        {
+          "name": "z2",
+          "path": "zig-out/bin/z2",
+          "available": true,
+          "version": "z2 0.0.0 (f61812b)"
+        },
+        {
+          "name": "trivy",
+          "path": "trivy",
+          "available": true,
+          "version": "Version: 0.67.0"
+        }
+      ],
+      "images": [
+        {
+          "name": "alpine-3.20",
+          "path": null,
+          "ref": "docker.io/library/alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",
+          "tools": [
+            {
+              "tool": "z2-registry-cold",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 2827565426,
+                  "user_ns": 8469160000,
+                  "sys_ns": 19011000,
+                  "max_rss_kb": 18540,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 56435,
+                    "layers_ns": 2824619600,
+                    "inventory_ns": 21075,
+                    "match_ns": 0,
+                    "layer_tasks": 1,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 14395,
+                    "bytes_downloaded": 3630321
+                  }
+                },
+                {
+                  "wall_ns": 1522142466,
+                  "user_ns": 102321000,
+                  "sys_ns": 20261000,
+                  "max_rss_kb": 18568,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 38538,
+                    "layers_ns": 1519126449,
+                    "inventory_ns": 35534,
+                    "match_ns": 0,
+                    "layer_tasks": 1,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 14395,
+                    "bytes_downloaded": 3630321
+                  }
+                },
+                {
+                  "wall_ns": 1780669054,
+                  "user_ns": 98520000,
+                  "sys_ns": 13792000,
+                  "max_rss_kb": 19152,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 55299,
+                    "layers_ns": 1777512995,
+                    "inventory_ns": 23044,
+                    "match_ns": 0,
+                    "layer_tasks": 1,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 14395,
+                    "bytes_downloaded": 3630321
+                  }
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 1780.669054,
+                  "min": 1522.142466,
+                  "max": 2827.565426
+                },
+                "user_ms": {
+                  "median": 102.321,
+                  "min": 98.52,
+                  "max": 8469.16
+                },
+                "sys_ms": {
+                  "median": 19.011,
+                  "min": 13.792,
+                  "max": 20.261
+                },
+                "max_rss_kb": {
+                  "median": 18568,
+                  "min": 18540,
+                  "max": 19152
+                },
+                "findings": {
+                  "median": 0,
+                  "min": 0,
+                  "max": 0
+                },
+                "timings": {
+                  "manifest_ms": {
+                    "median": 0.055299,
+                    "min": 0.038538,
+                    "max": 0.056435
+                  },
+                  "layers_ms": {
+                    "median": 1777.512995,
+                    "min": 1519.126449,
+                    "max": 2824.6196
+                  },
+                  "inventory_ms": {
+                    "median": 0.023044,
+                    "min": 0.021075,
+                    "max": 0.035534
+                  },
+                  "match_ms": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "layer_tasks": {
+                    "median": 1,
+                    "min": 1,
+                    "max": 1
+                  },
+                  "osv_tasks": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_extracted": {
+                    "median": 14395,
+                    "min": 14395,
+                    "max": 14395
+                  },
+                  "bytes_downloaded": {
+                    "median": 3630321,
+                    "min": 3630321,
+                    "max": 3630321
+                  }
+                }
+              }
+            },
+            {
+              "tool": "z2-registry-warm",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 1825852905,
+                  "user_ns": 99819000,
+                  "sys_ns": 12598000,
+                  "max_rss_kb": 11256,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 41130,
+                    "layers_ns": 1823568473,
+                    "inventory_ns": 38604,
+                    "match_ns": 0,
+                    "layer_tasks": 1,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 0,
+                    "bytes_downloaded": 3630321
+                  }
+                },
+                {
+                  "wall_ns": 1531807670,
+                  "user_ns": 121040000,
+                  "sys_ns": 12414000,
+                  "max_rss_kb": 10848,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 57972,
+                    "layers_ns": 1529557739,
+                    "inventory_ns": 23926,
+                    "match_ns": 0,
+                    "layer_tasks": 1,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 0,
+                    "bytes_downloaded": 3630321
+                  }
+                },
+                {
+                  "wall_ns": 1531264741,
+                  "user_ns": 93463000,
+                  "sys_ns": 19885000,
+                  "max_rss_kb": 10824,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 58300,
+                    "layers_ns": 1528560179,
+                    "inventory_ns": 24762,
+                    "match_ns": 0,
+                    "layer_tasks": 1,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 0,
+                    "bytes_downloaded": 3630321
+                  }
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 1531.80767,
+                  "min": 1531.264741,
+                  "max": 1825.852905
+                },
+                "user_ms": {
+                  "median": 99.819,
+                  "min": 93.463,
+                  "max": 121.04
+                },
+                "sys_ms": {
+                  "median": 12.598,
+                  "min": 12.414,
+                  "max": 19.885
+                },
+                "max_rss_kb": {
+                  "median": 10848,
+                  "min": 10824,
+                  "max": 11256
+                },
+                "findings": {
+                  "median": 0,
+                  "min": 0,
+                  "max": 0
+                },
+                "timings": {
+                  "manifest_ms": {
+                    "median": 0.057972,
+                    "min": 0.04113,
+                    "max": 0.0583
+                  },
+                  "layers_ms": {
+                    "median": 1529.557739,
+                    "min": 1528.560179,
+                    "max": 1823.568473
+                  },
+                  "inventory_ms": {
+                    "median": 0.024762,
+                    "min": 0.023926,
+                    "max": 0.038604
+                  },
+                  "match_ms": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "layer_tasks": {
+                    "median": 1,
+                    "min": 1,
+                    "max": 1
+                  },
+                  "osv_tasks": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_extracted": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_downloaded": {
+                    "median": 3630321,
+                    "min": 3630321,
+                    "max": 3630321
+                  }
+                }
+              }
+            },
+            {
+              "tool": "z2-docker",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 65224976,
+                  "user_ns": 7026000,
+                  "sys_ns": 22335000,
+                  "max_rss_kb": 27516,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 152763,
+                    "layers_ns": 4358504,
+                    "inventory_ns": 32740,
+                    "match_ns": 0,
+                    "layer_tasks": 1,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 14395,
+                    "bytes_downloaded": null
+                  }
+                },
+                {
+                  "wall_ns": 52119220,
+                  "user_ns": 4547000,
+                  "sys_ns": 22782000,
+                  "max_rss_kb": 27156,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 170715,
+                    "layers_ns": 4060044,
+                    "inventory_ns": 34917,
+                    "match_ns": 0,
+                    "layer_tasks": 1,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 14395,
+                    "bytes_downloaded": null
+                  }
+                },
+                {
+                  "wall_ns": 60928119,
+                  "user_ns": 6073000,
+                  "sys_ns": 24467000,
+                  "max_rss_kb": 27052,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 162355,
+                    "layers_ns": 5407470,
+                    "inventory_ns": 64956,
+                    "match_ns": 0,
+                    "layer_tasks": 1,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 14395,
+                    "bytes_downloaded": null
+                  }
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 60.928119,
+                  "min": 52.11922,
+                  "max": 65.224976
+                },
+                "user_ms": {
+                  "median": 6.073,
+                  "min": 4.547,
+                  "max": 7.026
+                },
+                "sys_ms": {
+                  "median": 22.782,
+                  "min": 22.335,
+                  "max": 24.467
+                },
+                "max_rss_kb": {
+                  "median": 27156,
+                  "min": 27052,
+                  "max": 27516
+                },
+                "findings": {
+                  "median": 0,
+                  "min": 0,
+                  "max": 0
+                },
+                "timings": {
+                  "manifest_ms": {
+                    "median": 0.162355,
+                    "min": 0.152763,
+                    "max": 0.170715
+                  },
+                  "layers_ms": {
+                    "median": 4.358504,
+                    "min": 4.060044,
+                    "max": 5.40747
+                  },
+                  "inventory_ms": {
+                    "median": 0.034917,
+                    "min": 0.03274,
+                    "max": 0.064956
+                  },
+                  "match_ms": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "layer_tasks": {
+                    "median": 1,
+                    "min": 1,
+                    "max": 1
+                  },
+                  "osv_tasks": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_extracted": {
+                    "median": 14395,
+                    "min": 14395,
+                    "max": 14395
+                  },
+                  "bytes_downloaded": null
+                }
+              }
+            },
+            {
+              "tool": "trivy",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 53852127,
+                  "user_ns": 57677000,
+                  "sys_ns": 26309000,
+                  "max_rss_kb": 114704,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": null
+                },
+                {
+                  "wall_ns": 55462619,
+                  "user_ns": 71879000,
+                  "sys_ns": 17350000,
+                  "max_rss_kb": 116064,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": null
+                },
+                {
+                  "wall_ns": 60813747,
+                  "user_ns": 74678000,
+                  "sys_ns": 22157000,
+                  "max_rss_kb": 118752,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": null
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 55.462619,
+                  "min": 53.852127,
+                  "max": 60.813747
+                },
+                "user_ms": {
+                  "median": 71.879,
+                  "min": 57.677,
+                  "max": 74.678
+                },
+                "sys_ms": {
+                  "median": 22.157,
+                  "min": 17.35,
+                  "max": 26.309
+                },
+                "max_rss_kb": {
+                  "median": 116064,
+                  "min": 114704,
+                  "max": 118752
+                },
+                "findings": {
+                  "median": 0,
+                  "min": 0,
+                  "max": 0
+                },
+                "timings": null
+              }
+            }
+          ]
+        },
+        {
+          "name": "debian-12-slim",
+          "path": null,
+          "ref": "docker.io/library/debian@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251",
+          "tools": [
+            {
+              "tool": "z2-registry-cold",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 2406938074,
+                  "user_ns": 354096000,
+                  "sys_ns": 36421000,
+                  "max_rss_kb": 40364,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 66416,
+                    "layers_ns": 2400840282,
+                    "inventory_ns": 150562,
+                    "match_ns": 0,
+                    "layer_tasks": 1,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 77377,
+                    "bytes_downloaded": 28238443
+                  }
+                },
+                {
+                  "wall_ns": 2379701167,
+                  "user_ns": 359785000,
+                  "sys_ns": 38512000,
+                  "max_rss_kb": 40700,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 56442,
+                    "layers_ns": 2375085697,
+                    "inventory_ns": 74068,
+                    "match_ns": 0,
+                    "layer_tasks": 1,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 77377,
+                    "bytes_downloaded": 28238443
+                  }
+                },
+                {
+                  "wall_ns": 2568214190,
+                  "user_ns": 360497000,
+                  "sys_ns": 26328000,
+                  "max_rss_kb": 40332,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 58706,
+                    "layers_ns": 2562867708,
+                    "inventory_ns": 88893,
+                    "match_ns": 0,
+                    "layer_tasks": 1,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 77377,
+                    "bytes_downloaded": 28238443
+                  }
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 2406.938074,
+                  "min": 2379.701167,
+                  "max": 2568.21419
+                },
+                "user_ms": {
+                  "median": 359.785,
+                  "min": 354.096,
+                  "max": 360.497
+                },
+                "sys_ms": {
+                  "median": 36.421,
+                  "min": 26.328,
+                  "max": 38.512
+                },
+                "max_rss_kb": {
+                  "median": 40364,
+                  "min": 40332,
+                  "max": 40700
+                },
+                "findings": {
+                  "median": 0,
+                  "min": 0,
+                  "max": 0
+                },
+                "timings": {
+                  "manifest_ms": {
+                    "median": 0.058706,
+                    "min": 0.056442,
+                    "max": 0.066416
+                  },
+                  "layers_ms": {
+                    "median": 2400.840282,
+                    "min": 2375.085697,
+                    "max": 2562.867708
+                  },
+                  "inventory_ms": {
+                    "median": 0.088893,
+                    "min": 0.074068,
+                    "max": 0.150562
+                  },
+                  "match_ms": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "layer_tasks": {
+                    "median": 1,
+                    "min": 1,
+                    "max": 1
+                  },
+                  "osv_tasks": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_extracted": {
+                    "median": 77377,
+                    "min": 77377,
+                    "max": 77377
+                  },
+                  "bytes_downloaded": {
+                    "median": 28238443,
+                    "min": 28238443,
+                    "max": 28238443
+                  }
+                }
+              }
+            },
+            {
+              "tool": "z2-registry-warm",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 2559945260,
+                  "user_ns": 361345000,
+                  "sys_ns": 28420000,
+                  "max_rss_kb": 10376,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 66516,
+                    "layers_ns": 2556950274,
+                    "inventory_ns": 148176,
+                    "match_ns": 0,
+                    "layer_tasks": 1,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 0,
+                    "bytes_downloaded": 28238443
+                  }
+                },
+                {
+                  "wall_ns": 2383591534,
+                  "user_ns": 346578000,
+                  "sys_ns": 17978000,
+                  "max_rss_kb": 10832,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 56185,
+                    "layers_ns": 2381282472,
+                    "inventory_ns": 83405,
+                    "match_ns": 0,
+                    "layer_tasks": 1,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 0,
+                    "bytes_downloaded": 28238443
+                  }
+                },
+                {
+                  "wall_ns": 2671704710,
+                  "user_ns": 361035000,
+                  "sys_ns": 34097000,
+                  "max_rss_kb": 10672,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 54970,
+                    "layers_ns": 2668291262,
+                    "inventory_ns": 109801,
+                    "match_ns": 0,
+                    "layer_tasks": 1,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 0,
+                    "bytes_downloaded": 28238443
+                  }
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 2559.94526,
+                  "min": 2383.591534,
+                  "max": 2671.70471
+                },
+                "user_ms": {
+                  "median": 361.035,
+                  "min": 346.578,
+                  "max": 361.345
+                },
+                "sys_ms": {
+                  "median": 28.42,
+                  "min": 17.978,
+                  "max": 34.097
+                },
+                "max_rss_kb": {
+                  "median": 10672,
+                  "min": 10376,
+                  "max": 10832
+                },
+                "findings": {
+                  "median": 0,
+                  "min": 0,
+                  "max": 0
+                },
+                "timings": {
+                  "manifest_ms": {
+                    "median": 0.056185,
+                    "min": 0.05497,
+                    "max": 0.066516
+                  },
+                  "layers_ms": {
+                    "median": 2556.950274,
+                    "min": 2381.282472,
+                    "max": 2668.291262
+                  },
+                  "inventory_ms": {
+                    "median": 0.109801,
+                    "min": 0.083405,
+                    "max": 0.148176
+                  },
+                  "match_ms": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "layer_tasks": {
+                    "median": 1,
+                    "min": 1,
+                    "max": 1
+                  },
+                  "osv_tasks": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_extracted": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_downloaded": {
+                    "median": 28238443,
+                    "min": 28238443,
+                    "max": 28238443
+                  }
+                }
+              }
+            },
+            {
+              "tool": "z2-docker",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 575232055,
+                  "user_ns": 15351000,
+                  "sys_ns": 90046000,
+                  "max_rss_kb": 33044,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 154559,
+                    "layers_ns": 17868275,
+                    "inventory_ns": 125203,
+                    "match_ns": 0,
+                    "layer_tasks": 1,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 77377,
+                    "bytes_downloaded": null
+                  }
+                },
+                {
+                  "wall_ns": 347210196,
+                  "user_ns": 24060000,
+                  "sys_ns": 72660000,
+                  "max_rss_kb": 32868,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 164212,
+                    "layers_ns": 20574258,
+                    "inventory_ns": 117315,
+                    "match_ns": 0,
+                    "layer_tasks": 1,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 77377,
+                    "bytes_downloaded": null
+                  }
+                },
+                {
+                  "wall_ns": 377781841,
+                  "user_ns": 14471000,
+                  "sys_ns": 81729000,
+                  "max_rss_kb": 33028,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 118846,
+                    "layers_ns": 16196204,
+                    "inventory_ns": 118973,
+                    "match_ns": 0,
+                    "layer_tasks": 1,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 77377,
+                    "bytes_downloaded": null
+                  }
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 377.781841,
+                  "min": 347.210196,
+                  "max": 575.232055
+                },
+                "user_ms": {
+                  "median": 15.351,
+                  "min": 14.471,
+                  "max": 24.06
+                },
+                "sys_ms": {
+                  "median": 81.729,
+                  "min": 72.66,
+                  "max": 90.046
+                },
+                "max_rss_kb": {
+                  "median": 33028,
+                  "min": 32868,
+                  "max": 33044
+                },
+                "findings": {
+                  "median": 0,
+                  "min": 0,
+                  "max": 0
+                },
+                "timings": {
+                  "manifest_ms": {
+                    "median": 0.154559,
+                    "min": 0.118846,
+                    "max": 0.164212
+                  },
+                  "layers_ms": {
+                    "median": 17.868275,
+                    "min": 16.196204,
+                    "max": 20.574258
+                  },
+                  "inventory_ms": {
+                    "median": 0.118973,
+                    "min": 0.117315,
+                    "max": 0.125203
+                  },
+                  "match_ms": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "layer_tasks": {
+                    "median": 1,
+                    "min": 1,
+                    "max": 1
+                  },
+                  "osv_tasks": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_extracted": {
+                    "median": 77377,
+                    "min": 77377,
+                    "max": 77377
+                  },
+                  "bytes_downloaded": null
+                }
+              }
+            },
+            {
+              "tool": "trivy",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 73681268,
+                  "user_ns": 99701000,
+                  "sys_ns": 29910000,
+                  "max_rss_kb": 131804,
+                  "findings": 226,
+                  "exit_code": 0,
+                  "timings": null
+                },
+                {
+                  "wall_ns": 70331290,
+                  "user_ns": 85953000,
+                  "sys_ns": 30536000,
+                  "max_rss_kb": 128972,
+                  "findings": 226,
+                  "exit_code": 0,
+                  "timings": null
+                },
+                {
+                  "wall_ns": 69496121,
+                  "user_ns": 82274000,
+                  "sys_ns": 37492000,
+                  "max_rss_kb": 132124,
+                  "findings": 226,
+                  "exit_code": 0,
+                  "timings": null
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 70.33129,
+                  "min": 69.496121,
+                  "max": 73.681268
+                },
+                "user_ms": {
+                  "median": 85.953,
+                  "min": 82.274,
+                  "max": 99.701
+                },
+                "sys_ms": {
+                  "median": 30.536,
+                  "min": 29.91,
+                  "max": 37.492
+                },
+                "max_rss_kb": {
+                  "median": 131804,
+                  "min": 128972,
+                  "max": 132124
+                },
+                "findings": {
+                  "median": 226,
+                  "min": 226,
+                  "max": 226
+                },
+                "timings": null
+              }
+            }
+          ]
+        },
+        {
+          "name": "python-3.12-slim",
+          "path": null,
+          "ref": "docker.io/library/python@sha256:2f17fc044b579bab302c2e8054d3a686e2cb9a83de48e70534b94cd8ebbe06a9",
+          "tools": [
+            {
+              "tool": "z2-registry-cold",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 3850173498,
+                  "user_ns": 543955000,
+                  "sys_ns": 73205000,
+                  "max_rss_kb": 60056,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 71818,
+                    "layers_ns": 3843354087,
+                    "inventory_ns": 149576,
+                    "match_ns": 0,
+                    "layer_tasks": 4,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 220044,
+                    "bytes_downloaded": 43241091
+                  }
+                },
+                {
+                  "wall_ns": 2788927697,
+                  "user_ns": 518007000,
+                  "sys_ns": 69866000,
+                  "max_rss_kb": 60196,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 56344,
+                    "layers_ns": 2780232909,
+                    "inventory_ns": 243479,
+                    "match_ns": 0,
+                    "layer_tasks": 4,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 220044,
+                    "bytes_downloaded": 43241091
+                  }
+                },
+                {
+                  "wall_ns": 2793757770,
+                  "user_ns": 528283000,
+                  "sys_ns": 60722000,
+                  "max_rss_kb": 60132,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 56403,
+                    "layers_ns": 2787222126,
+                    "inventory_ns": 119269,
+                    "match_ns": 0,
+                    "layer_tasks": 4,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 220044,
+                    "bytes_downloaded": 43241091
+                  }
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 2793.75777,
+                  "min": 2788.927697,
+                  "max": 3850.173498
+                },
+                "user_ms": {
+                  "median": 528.283,
+                  "min": 518.007,
+                  "max": 543.955
+                },
+                "sys_ms": {
+                  "median": 69.866,
+                  "min": 60.722,
+                  "max": 73.205
+                },
+                "max_rss_kb": {
+                  "median": 60132,
+                  "min": 60056,
+                  "max": 60196
+                },
+                "findings": {
+                  "median": 0,
+                  "min": 0,
+                  "max": 0
+                },
+                "timings": {
+                  "manifest_ms": {
+                    "median": 0.056403,
+                    "min": 0.056344,
+                    "max": 0.071818
+                  },
+                  "layers_ms": {
+                    "median": 2787.222126,
+                    "min": 2780.232909,
+                    "max": 3843.354087
+                  },
+                  "inventory_ms": {
+                    "median": 0.149576,
+                    "min": 0.119269,
+                    "max": 0.243479
+                  },
+                  "match_ms": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "layer_tasks": {
+                    "median": 4,
+                    "min": 4,
+                    "max": 4
+                  },
+                  "osv_tasks": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_extracted": {
+                    "median": 220044,
+                    "min": 220044,
+                    "max": 220044
+                  },
+                  "bytes_downloaded": {
+                    "median": 43241091,
+                    "min": 43241091,
+                    "max": 43241091
+                  }
+                }
+              }
+            },
+            {
+              "tool": "z2-registry-warm",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 2691992663,
+                  "user_ns": 494375000,
+                  "sys_ns": 41450000,
+                  "max_rss_kb": 12620,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 56187,
+                    "layers_ns": 2688883963,
+                    "inventory_ns": 180045,
+                    "match_ns": 0,
+                    "layer_tasks": 4,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 0,
+                    "bytes_downloaded": 43241091
+                  }
+                },
+                {
+                  "wall_ns": 2820489711,
+                  "user_ns": 509736000,
+                  "sys_ns": 29041000,
+                  "max_rss_kb": 12712,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 58785,
+                    "layers_ns": 2817380842,
+                    "inventory_ns": 126364,
+                    "match_ns": 0,
+                    "layer_tasks": 4,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 0,
+                    "bytes_downloaded": 43241091
+                  }
+                },
+                {
+                  "wall_ns": 2732106306,
+                  "user_ns": 524814000,
+                  "sys_ns": 36055000,
+                  "max_rss_kb": 12804,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 56468,
+                    "layers_ns": 2728821160,
+                    "inventory_ns": 203469,
+                    "match_ns": 0,
+                    "layer_tasks": 4,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 0,
+                    "bytes_downloaded": 43241091
+                  }
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 2732.106306,
+                  "min": 2691.992663,
+                  "max": 2820.489711
+                },
+                "user_ms": {
+                  "median": 509.736,
+                  "min": 494.375,
+                  "max": 524.814
+                },
+                "sys_ms": {
+                  "median": 36.055,
+                  "min": 29.041,
+                  "max": 41.45
+                },
+                "max_rss_kb": {
+                  "median": 12712,
+                  "min": 12620,
+                  "max": 12804
+                },
+                "findings": {
+                  "median": 0,
+                  "min": 0,
+                  "max": 0
+                },
+                "timings": {
+                  "manifest_ms": {
+                    "median": 0.056468,
+                    "min": 0.056187,
+                    "max": 0.058785
+                  },
+                  "layers_ms": {
+                    "median": 2728.82116,
+                    "min": 2688.883963,
+                    "max": 2817.380842
+                  },
+                  "inventory_ms": {
+                    "median": 0.180045,
+                    "min": 0.126364,
+                    "max": 0.203469
+                  },
+                  "match_ms": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "layer_tasks": {
+                    "median": 4,
+                    "min": 4,
+                    "max": 4
+                  },
+                  "osv_tasks": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_extracted": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_downloaded": {
+                    "median": 43241091,
+                    "min": 43241091,
+                    "max": 43241091
+                  }
+                }
+              }
+            },
+            {
+              "tool": "z2-docker",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 878628139,
+                  "user_ns": 19163000,
+                  "sys_ns": 127400000,
+                  "max_rss_kb": 53812,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 230454,
+                    "layers_ns": 19598873,
+                    "inventory_ns": 180267,
+                    "match_ns": 0,
+                    "layer_tasks": 4,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 220044,
+                    "bytes_downloaded": null
+                  }
+                },
+                {
+                  "wall_ns": 564330171,
+                  "user_ns": 14620000,
+                  "sys_ns": 147187000,
+                  "max_rss_kb": 53812,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 205682,
+                    "layers_ns": 22109079,
+                    "inventory_ns": 145513,
+                    "match_ns": 0,
+                    "layer_tasks": 4,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 220044,
+                    "bytes_downloaded": null
+                  }
+                },
+                {
+                  "wall_ns": 520778182,
+                  "user_ns": 17206000,
+                  "sys_ns": 148218000,
+                  "max_rss_kb": 53812,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 204821,
+                    "layers_ns": 20684247,
+                    "inventory_ns": 116272,
+                    "match_ns": 0,
+                    "layer_tasks": 4,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 220044,
+                    "bytes_downloaded": null
+                  }
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 564.330171,
+                  "min": 520.778182,
+                  "max": 878.628139
+                },
+                "user_ms": {
+                  "median": 17.206,
+                  "min": 14.62,
+                  "max": 19.163
+                },
+                "sys_ms": {
+                  "median": 147.187,
+                  "min": 127.4,
+                  "max": 148.218
+                },
+                "max_rss_kb": {
+                  "median": 53812,
+                  "min": 53812,
+                  "max": 53812
+                },
+                "findings": {
+                  "median": 0,
+                  "min": 0,
+                  "max": 0
+                },
+                "timings": {
+                  "manifest_ms": {
+                    "median": 0.205682,
+                    "min": 0.204821,
+                    "max": 0.230454
+                  },
+                  "layers_ms": {
+                    "median": 20.684247,
+                    "min": 19.598873,
+                    "max": 22.109079
+                  },
+                  "inventory_ms": {
+                    "median": 0.145513,
+                    "min": 0.116272,
+                    "max": 0.180267
+                  },
+                  "match_ms": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "layer_tasks": {
+                    "median": 4,
+                    "min": 4,
+                    "max": 4
+                  },
+                  "osv_tasks": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_extracted": {
+                    "median": 220044,
+                    "min": 220044,
+                    "max": 220044
+                  },
+                  "bytes_downloaded": null
+                }
+              }
+            },
+            {
+              "tool": "trivy",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 78749313,
+                  "user_ns": 86633000,
+                  "sys_ns": 36330000,
+                  "max_rss_kb": 130164,
+                  "findings": 162,
+                  "exit_code": 0,
+                  "timings": null
+                },
+                {
+                  "wall_ns": 75169049,
+                  "user_ns": 99627000,
+                  "sys_ns": 36423000,
+                  "max_rss_kb": 128372,
+                  "findings": 162,
+                  "exit_code": 0,
+                  "timings": null
+                },
+                {
+                  "wall_ns": 88239332,
+                  "user_ns": 112366000,
+                  "sys_ns": 42851000,
+                  "max_rss_kb": 126796,
+                  "findings": 162,
+                  "exit_code": 0,
+                  "timings": null
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 78.749313,
+                  "min": 75.169049,
+                  "max": 88.239332
+                },
+                "user_ms": {
+                  "median": 99.627,
+                  "min": 86.633,
+                  "max": 112.366
+                },
+                "sys_ms": {
+                  "median": 36.423,
+                  "min": 36.33,
+                  "max": 42.851
+                },
+                "max_rss_kb": {
+                  "median": 128372,
+                  "min": 126796,
+                  "max": 130164
+                },
+                "findings": {
+                  "median": 162,
+                  "min": 162,
+                  "max": 162
+                },
+                "timings": null
+              }
+            }
+          ]
+        },
+        {
+          "name": "node-20-slim",
+          "path": null,
+          "ref": "docker.io/library/node@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0",
+          "tools": [
+            {
+              "tool": "z2-registry-cold",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 3726713692,
+                  "user_ns": 862074000,
+                  "sys_ns": 141340000,
+                  "max_rss_kb": 250364,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 55674,
+                    "layers_ns": 3709216321,
+                    "inventory_ns": 154371,
+                    "match_ns": 0,
+                    "layer_tasks": 5,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 249668,
+                    "bytes_downloaded": 71374710
+                  }
+                },
+                {
+                  "wall_ns": 3850045498,
+                  "user_ns": 835506000,
+                  "sys_ns": 142550000,
+                  "max_rss_kb": 249820,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 55979,
+                    "layers_ns": 3830448579,
+                    "inventory_ns": 320075,
+                    "match_ns": 0,
+                    "layer_tasks": 5,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 249668,
+                    "bytes_downloaded": 71374710
+                  }
+                },
+                {
+                  "wall_ns": 3395897514,
+                  "user_ns": 807557000,
+                  "sys_ns": 133761000,
+                  "max_rss_kb": 251908,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 57277,
+                    "layers_ns": 3376546257,
+                    "inventory_ns": 202001,
+                    "match_ns": 0,
+                    "layer_tasks": 5,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 249668,
+                    "bytes_downloaded": 71374710
+                  }
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 3726.713692,
+                  "min": 3395.897514,
+                  "max": 3850.045498
+                },
+                "user_ms": {
+                  "median": 835.506,
+                  "min": 807.557,
+                  "max": 862.074
+                },
+                "sys_ms": {
+                  "median": 141.34,
+                  "min": 133.761,
+                  "max": 142.55
+                },
+                "max_rss_kb": {
+                  "median": 250364,
+                  "min": 249820,
+                  "max": 251908
+                },
+                "findings": {
+                  "median": 0,
+                  "min": 0,
+                  "max": 0
+                },
+                "timings": {
+                  "manifest_ms": {
+                    "median": 0.055979,
+                    "min": 0.055674,
+                    "max": 0.057277
+                  },
+                  "layers_ms": {
+                    "median": 3709.216321,
+                    "min": 3376.546257,
+                    "max": 3830.448579
+                  },
+                  "inventory_ms": {
+                    "median": 0.202001,
+                    "min": 0.154371,
+                    "max": 0.320075
+                  },
+                  "match_ms": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "layer_tasks": {
+                    "median": 5,
+                    "min": 5,
+                    "max": 5
+                  },
+                  "osv_tasks": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_extracted": {
+                    "median": 249668,
+                    "min": 249668,
+                    "max": 249668
+                  },
+                  "bytes_downloaded": {
+                    "median": 71374710,
+                    "min": 71374710,
+                    "max": 71374710
+                  }
+                }
+              }
+            },
+            {
+              "tool": "z2-registry-warm",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 8678564174,
+                  "user_ns": 925495000,
+                  "sys_ns": 101130000,
+                  "max_rss_kb": 21956,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 56410,
+                    "layers_ns": 8673870180,
+                    "inventory_ns": 315022,
+                    "match_ns": 0,
+                    "layer_tasks": 5,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 0,
+                    "bytes_downloaded": 71374710
+                  }
+                },
+                {
+                  "wall_ns": 3344311939,
+                  "user_ns": 811544000,
+                  "sys_ns": 50658000,
+                  "max_rss_kb": 22264,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 56904,
+                    "layers_ns": 3340681713,
+                    "inventory_ns": 143481,
+                    "match_ns": 0,
+                    "layer_tasks": 5,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 0,
+                    "bytes_downloaded": 71374710
+                  }
+                },
+                {
+                  "wall_ns": 3894245020,
+                  "user_ns": 816020000,
+                  "sys_ns": 50309000,
+                  "max_rss_kb": 22568,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 55286,
+                    "layers_ns": 3888714802,
+                    "inventory_ns": 312298,
+                    "match_ns": 0,
+                    "layer_tasks": 5,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 0,
+                    "bytes_downloaded": 71374710
+                  }
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 3894.24502,
+                  "min": 3344.311939,
+                  "max": 8678.564174
+                },
+                "user_ms": {
+                  "median": 816.02,
+                  "min": 811.544,
+                  "max": 925.495
+                },
+                "sys_ms": {
+                  "median": 50.658,
+                  "min": 50.309,
+                  "max": 101.13
+                },
+                "max_rss_kb": {
+                  "median": 22264,
+                  "min": 21956,
+                  "max": 22568
+                },
+                "findings": {
+                  "median": 0,
+                  "min": 0,
+                  "max": 0
+                },
+                "timings": {
+                  "manifest_ms": {
+                    "median": 0.05641,
+                    "min": 0.055286,
+                    "max": 0.056904
+                  },
+                  "layers_ms": {
+                    "median": 3888.714802,
+                    "min": 3340.681713,
+                    "max": 8673.87018
+                  },
+                  "inventory_ms": {
+                    "median": 0.312298,
+                    "min": 0.143481,
+                    "max": 0.315022
+                  },
+                  "match_ms": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "layer_tasks": {
+                    "median": 5,
+                    "min": 5,
+                    "max": 5
+                  },
+                  "osv_tasks": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_extracted": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_downloaded": {
+                    "median": 71374710,
+                    "min": 71374710,
+                    "max": 71374710
+                  }
+                }
+              }
+            },
+            {
+              "tool": "z2-docker",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 1252851606,
+                  "user_ns": 34123000,
+                  "sys_ns": 252790000,
+                  "max_rss_kb": 225764,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 214702,
+                    "layers_ns": 72958629,
+                    "inventory_ns": 235203,
+                    "match_ns": 0,
+                    "layer_tasks": 5,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 249668,
+                    "bytes_downloaded": null
+                  }
+                },
+                {
+                  "wall_ns": 923403291,
+                  "user_ns": 29362000,
+                  "sys_ns": 259668000,
+                  "max_rss_kb": 225940,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 236164,
+                    "layers_ns": 76757939,
+                    "inventory_ns": 270549,
+                    "match_ns": 0,
+                    "layer_tasks": 5,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 249668,
+                    "bytes_downloaded": null
+                  }
+                },
+                {
+                  "wall_ns": 933979825,
+                  "user_ns": 28243000,
+                  "sys_ns": 249035000,
+                  "max_rss_kb": 225764,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 208919,
+                    "layers_ns": 73114057,
+                    "inventory_ns": 268518,
+                    "match_ns": 0,
+                    "layer_tasks": 5,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 249668,
+                    "bytes_downloaded": null
+                  }
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 933.979825,
+                  "min": 923.403291,
+                  "max": 1252.851606
+                },
+                "user_ms": {
+                  "median": 29.362,
+                  "min": 28.243,
+                  "max": 34.123
+                },
+                "sys_ms": {
+                  "median": 252.79,
+                  "min": 249.035,
+                  "max": 259.668
+                },
+                "max_rss_kb": {
+                  "median": 225764,
+                  "min": 225764,
+                  "max": 225940
+                },
+                "findings": {
+                  "median": 0,
+                  "min": 0,
+                  "max": 0
+                },
+                "timings": {
+                  "manifest_ms": {
+                    "median": 0.214702,
+                    "min": 0.208919,
+                    "max": 0.236164
+                  },
+                  "layers_ms": {
+                    "median": 73.114057,
+                    "min": 72.958629,
+                    "max": 76.757939
+                  },
+                  "inventory_ms": {
+                    "median": 0.268518,
+                    "min": 0.235203,
+                    "max": 0.270549
+                  },
+                  "match_ms": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "layer_tasks": {
+                    "median": 5,
+                    "min": 5,
+                    "max": 5
+                  },
+                  "osv_tasks": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_extracted": {
+                    "median": 249668,
+                    "min": 249668,
+                    "max": 249668
+                  },
+                  "bytes_downloaded": null
+                }
+              }
+            },
+            {
+              "tool": "trivy",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 102690279,
+                  "user_ns": 129892000,
+                  "sys_ns": 39844000,
+                  "max_rss_kb": 139360,
+                  "findings": 301,
+                  "exit_code": 0,
+                  "timings": null
+                },
+                {
+                  "wall_ns": 96766081,
+                  "user_ns": 120018000,
+                  "sys_ns": 46322000,
+                  "max_rss_kb": 136260,
+                  "findings": 301,
+                  "exit_code": 0,
+                  "timings": null
+                },
+                {
+                  "wall_ns": 82774901,
+                  "user_ns": 130121000,
+                  "sys_ns": 30302000,
+                  "max_rss_kb": 135188,
+                  "findings": 301,
+                  "exit_code": 0,
+                  "timings": null
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 96.766081,
+                  "min": 82.774901,
+                  "max": 102.690279
+                },
+                "user_ms": {
+                  "median": 129.892,
+                  "min": 120.018,
+                  "max": 130.121
+                },
+                "sys_ms": {
+                  "median": 39.844,
+                  "min": 30.302,
+                  "max": 46.322
+                },
+                "max_rss_kb": {
+                  "median": 136260,
+                  "min": 135188,
+                  "max": 139360
+                },
+                "findings": {
+                  "median": 301,
+                  "min": 301,
+                  "max": 301
+                },
+                "timings": null
+              }
+            }
+          ]
+        },
+        {
+          "name": "golang-1.22",
+          "path": null,
+          "ref": "docker.io/library/golang@sha256:1cf6c45ba39db9fd6db16922041d074a63c935556a05c5ccb62d181034df7f02",
+          "tools": [
+            {
+              "tool": "z2-registry-cold",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 10123389070,
+                  "user_ns": 3285903000,
+                  "sys_ns": 309475000,
+                  "max_rss_kb": 443760,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 40255,
+                    "layers_ns": 10094902820,
+                    "inventory_ns": 477450,
+                    "match_ns": 0,
+                    "layer_tasks": 7,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 548503,
+                    "bytes_downloaded": 298622281
+                  }
+                },
+                {
+                  "wall_ns": 10531405546,
+                  "user_ns": 3269457000,
+                  "sys_ns": 377781000,
+                  "max_rss_kb": 443288,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 58604,
+                    "layers_ns": 10499833373,
+                    "inventory_ns": 470539,
+                    "match_ns": 0,
+                    "layer_tasks": 7,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 548503,
+                    "bytes_downloaded": 298622281
+                  }
+                },
+                {
+                  "wall_ns": 10347181656,
+                  "user_ns": 3110832000,
+                  "sys_ns": 357359000,
+                  "max_rss_kb": 443808,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 83624,
+                    "layers_ns": 10319201054,
+                    "inventory_ns": 270626,
+                    "match_ns": 0,
+                    "layer_tasks": 7,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 548503,
+                    "bytes_downloaded": 298622281
+                  }
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 10347.181656,
+                  "min": 10123.38907,
+                  "max": 10531.405546
+                },
+                "user_ms": {
+                  "median": 3269.457,
+                  "min": 3110.832,
+                  "max": 3285.903
+                },
+                "sys_ms": {
+                  "median": 357.359,
+                  "min": 309.475,
+                  "max": 377.781
+                },
+                "max_rss_kb": {
+                  "median": 443760,
+                  "min": 443288,
+                  "max": 443808
+                },
+                "findings": {
+                  "median": 0,
+                  "min": 0,
+                  "max": 0
+                },
+                "timings": {
+                  "manifest_ms": {
+                    "median": 0.058604,
+                    "min": 0.040255,
+                    "max": 0.083624
+                  },
+                  "layers_ms": {
+                    "median": 10319.201054,
+                    "min": 10094.90282,
+                    "max": 10499.833373
+                  },
+                  "inventory_ms": {
+                    "median": 0.470539,
+                    "min": 0.270626,
+                    "max": 0.47745
+                  },
+                  "match_ms": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "layer_tasks": {
+                    "median": 7,
+                    "min": 7,
+                    "max": 7
+                  },
+                  "osv_tasks": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_extracted": {
+                    "median": 548503,
+                    "min": 548503,
+                    "max": 548503
+                  },
+                  "bytes_downloaded": {
+                    "median": 298622281,
+                    "min": 298622281,
+                    "max": 298622281
+                  }
+                }
+              }
+            },
+            {
+              "tool": "z2-registry-warm",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 10408682551,
+                  "user_ns": 3254669000,
+                  "sys_ns": 176445000,
+                  "max_rss_kb": 37756,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 53615,
+                    "layers_ns": 10403957373,
+                    "inventory_ns": 373288,
+                    "match_ns": 0,
+                    "layer_tasks": 7,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 0,
+                    "bytes_downloaded": 298622281
+                  }
+                },
+                {
+                  "wall_ns": 10130244541,
+                  "user_ns": 3250339000,
+                  "sys_ns": 173112000,
+                  "max_rss_kb": 38008,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 76720,
+                    "layers_ns": 10126111170,
+                    "inventory_ns": 285124,
+                    "match_ns": 0,
+                    "layer_tasks": 7,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 0,
+                    "bytes_downloaded": 298622281
+                  }
+                },
+                {
+                  "wall_ns": 10376766338,
+                  "user_ns": 3230944000,
+                  "sys_ns": 163452000,
+                  "max_rss_kb": 38260,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 40239,
+                    "layers_ns": 10371049069,
+                    "inventory_ns": 325307,
+                    "match_ns": 0,
+                    "layer_tasks": 7,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 0,
+                    "bytes_downloaded": 298622281
+                  }
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 10376.766338,
+                  "min": 10130.244541,
+                  "max": 10408.682551
+                },
+                "user_ms": {
+                  "median": 3250.339,
+                  "min": 3230.944,
+                  "max": 3254.669
+                },
+                "sys_ms": {
+                  "median": 173.112,
+                  "min": 163.452,
+                  "max": 176.445
+                },
+                "max_rss_kb": {
+                  "median": 38008,
+                  "min": 37756,
+                  "max": 38260
+                },
+                "findings": {
+                  "median": 0,
+                  "min": 0,
+                  "max": 0
+                },
+                "timings": {
+                  "manifest_ms": {
+                    "median": 0.053615,
+                    "min": 0.040239,
+                    "max": 0.07672
+                  },
+                  "layers_ms": {
+                    "median": 10371.049069,
+                    "min": 10126.11117,
+                    "max": 10403.957373
+                  },
+                  "inventory_ms": {
+                    "median": 0.325307,
+                    "min": 0.285124,
+                    "max": 0.373288
+                  },
+                  "match_ms": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "layer_tasks": {
+                    "median": 7,
+                    "min": 7,
+                    "max": 7
+                  },
+                  "osv_tasks": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_extracted": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_downloaded": {
+                    "median": 298622281,
+                    "min": 298622281,
+                    "max": 298622281
+                  }
+                }
+              }
+            },
+            {
+              "tool": "z2-docker",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 5464940210,
+                  "user_ns": 64542000,
+                  "sys_ns": 849359000,
+                  "max_rss_kb": 426932,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 290478,
+                    "layers_ns": 81489980,
+                    "inventory_ns": 383987,
+                    "match_ns": 0,
+                    "layer_tasks": 7,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 548503,
+                    "bytes_downloaded": null
+                  }
+                },
+                {
+                  "wall_ns": 3511121508,
+                  "user_ns": 64640000,
+                  "sys_ns": 754700000,
+                  "max_rss_kb": 426404,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 157989,
+                    "layers_ns": 87653143,
+                    "inventory_ns": 268149,
+                    "match_ns": 0,
+                    "layer_tasks": 7,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 548503,
+                    "bytes_downloaded": null
+                  }
+                },
+                {
+                  "wall_ns": 3499896740,
+                  "user_ns": 78324000,
+                  "sys_ns": 847568000,
+                  "max_rss_kb": 426932,
+                  "findings": 0,
+                  "exit_code": 0,
+                  "timings": {
+                    "manifest_ns": 256376,
+                    "layers_ns": 82732613,
+                    "inventory_ns": 406066,
+                    "match_ns": 0,
+                    "layer_tasks": 7,
+                    "osv_tasks": 0,
+                    "bytes_extracted": 548503,
+                    "bytes_downloaded": null
+                  }
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 3511.121508,
+                  "min": 3499.89674,
+                  "max": 5464.94021
+                },
+                "user_ms": {
+                  "median": 64.64,
+                  "min": 64.542,
+                  "max": 78.324
+                },
+                "sys_ms": {
+                  "median": 847.568,
+                  "min": 754.7,
+                  "max": 849.359
+                },
+                "max_rss_kb": {
+                  "median": 426932,
+                  "min": 426404,
+                  "max": 426932
+                },
+                "findings": {
+                  "median": 0,
+                  "min": 0,
+                  "max": 0
+                },
+                "timings": {
+                  "manifest_ms": {
+                    "median": 0.256376,
+                    "min": 0.157989,
+                    "max": 0.290478
+                  },
+                  "layers_ms": {
+                    "median": 82.732613,
+                    "min": 81.48998,
+                    "max": 87.653143
+                  },
+                  "inventory_ms": {
+                    "median": 0.383987,
+                    "min": 0.268149,
+                    "max": 0.406066
+                  },
+                  "match_ms": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "layer_tasks": {
+                    "median": 7,
+                    "min": 7,
+                    "max": 7
+                  },
+                  "osv_tasks": {
+                    "median": 0,
+                    "min": 0,
+                    "max": 0
+                  },
+                  "bytes_extracted": {
+                    "median": 548503,
+                    "min": 548503,
+                    "max": 548503
+                  },
+                  "bytes_downloaded": null
+                }
+              }
+            },
+            {
+              "tool": "trivy",
+              "available": true,
+              "samples": [
+                {
+                  "wall_ns": 681738649,
+                  "user_ns": 937821000,
+                  "sys_ns": 203573000,
+                  "max_rss_kb": 557972,
+                  "findings": 8675,
+                  "exit_code": 0,
+                  "timings": null
+                },
+                {
+                  "wall_ns": 615911390,
+                  "user_ns": 891191000,
+                  "sys_ns": 190831000,
+                  "max_rss_kb": 559024,
+                  "findings": 8675,
+                  "exit_code": 0,
+                  "timings": null
+                },
+                {
+                  "wall_ns": 618070765,
+                  "user_ns": 958392000,
+                  "sys_ns": 202210000,
+                  "max_rss_kb": 485564,
+                  "findings": 8675,
+                  "exit_code": 0,
+                  "timings": null
+                }
+              ],
+              "stats": {
+                "wall_ms": {
+                  "median": 618.070765,
+                  "min": 615.91139,
+                  "max": 681.738649
+                },
+                "user_ms": {
+                  "median": 937.821,
+                  "min": 891.191,
+                  "max": 958.392
+                },
+                "sys_ms": {
+                  "median": 202.21,
+                  "min": 190.831,
+                  "max": 203.573
+                },
+                "max_rss_kb": {
+                  "median": 557972,
+                  "min": 485564,
+                  "max": 559024
+                },
+                "findings": {
+                  "median": 8675,
+                  "min": 8675,
+                  "max": 8675
+                },
+                "timings": null
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "first_run_before_fixes": {
+      "note": "same command, same day, before src/main.zig installed zocker.netpolicy and dropped the probe session; medians of 3 iterations",
+      "z2_registry_cold_ms": {
+        "alpine-3.20": 8084.5,
+        "debian-12-slim": 10014.2,
+        "python-3.12-slim": 13692.3,
+        "node-20-slim": 13344.7,
+        "golang-1.22": 21341.5
+      },
+      "z2_registry_cold_user_ms": {
+        "alpine-3.20": 22882.0,
+        "debian-12-slim": 26574.1,
+        "python-3.12-slim": 28335.3,
+        "node-20-slim": 29681.0,
+        "golang-1.22": 23345.4
+      }
+    }
+  }
 }

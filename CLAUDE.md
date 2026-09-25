@@ -19,6 +19,18 @@ then `/speckit-clarify` → `/speckit-plan` → `/speckit-tasks` → `/speckit-i
 Update the status table in `specs/ROADMAP.md` as each step lands.
 All work is committed directly on `main`; do not create feature branches.
 
+## CI
+
+`.github/workflows/ci.yml` checks out z2 and the private `dbrrt/zocker`
+side by side (`z2/`, `zocker/`) with zocker pinned to the commit in
+`zocker.lock`, then runs `just zocker-check`, `just ci` and `just bench-check`
+(plus `just parity-check` when the repository variable `PARITY` is `1`). The
+workflow stays disabled until the owner adds the `ZOCKER_DEPLOY_KEY` secret
+(a read-only deploy key for `dbrrt/zocker`) and re-enables it with
+`gh workflow enable CI`; agents never enable it. Locally, `just zocker-check`
+keeps the lock honest: bump `zocker.lock` in the same commit as any change
+that needs a newer zocker.
+
 ## Conventions
 
 - Concurrent tasks own a slot and an arena; parents merge after `await`.

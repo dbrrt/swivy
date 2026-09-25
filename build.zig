@@ -1,4 +1,8 @@
 const std = @import("std");
+// Zig 0.16 lets build.zig `@import` its own manifest, so `build.zig.zon`'s
+// `.version` is the single source of truth for `z2 --version` (spec 007
+// T008, FR-005) — no second copy of the version string anywhere.
+const manifest = @import("build.zig.zon");
 
 // Although this function looks imperative, it does not perform the build
 // directly and instead it mutates the build graph (`b`) that will be then
@@ -20,6 +24,25 @@ pub fn build(b: *std.Build) void {
     // pointers so `perf record` resolves z2 frames (spec 002, US4).
     const profile = b.option(bool, "profile", "ReleaseFast z2 with symbols and frame pointers kept for perf") orelse false;
     const exe_optimize: std.builtin.OptimizeMode = if (profile) .ReleaseFast else optimize;
+
+    // Version metadata (spec 007 T008, FR-005): `z2 --version` prints
+    // `z2 <version> (<sha>)`. The version is `build.zig.zon`'s `.version`
+    // (see `manifest` above); the SHA is `-Dgit_sha=<sha>` or, by default,
+    // `git rev-parse --short HEAD` run once at configure time, falling back
+    // to "unknown" when git or the repository is unavailable (a source
+    // tarball, a CI checkout without `.git`). Both reach `src/main.zig` as
+    // `@import("build_options")`, and the same generated module is shared
+    // by the `release` cross-builds below so every shipped binary reports
+    // the same version/SHA pair.
+    const git_sha = b.option(
+        []const u8,
+        "git_sha",
+        "Git short SHA embedded in `z2 --version` (default: `git rev-parse --short HEAD` at configure time, else \"unknown\")",
+    ) orelse gitShortSha(b);
+    const build_options = b.addOptions();
+    build_options.addOption([]const u8, "version", manifest.version);
+    build_options.addOption([]const u8, "git_sha", git_sha);
+    const build_options_mod = build_options.createModule();
     // It's also possible to define more custom flags to toggle optional features
     // of this build script using `b.option()`. All defined flags (including
     // target and optimize options) will be listed when running `zig build --help`
@@ -99,6 +122,9 @@ pub fn build(b: *std.Build) void {
                 // the executable's root module needs its own import too —
                 // not just the `z2` library module's transitive one.
                 .{ .name = "zocker", .module = zocker_dep.module("zocker") },
+                // Generated at configure time (see `build_options` above):
+                // `version` and `git_sha` for `z2 --version`.
+                .{ .name = "build_options", .module = build_options_mod },
             },
         }),
     });
@@ -300,6 +326,94 @@ pub fn build(b: *std.Build) void {
     }
     synth_corpus_bench_step.dependOn(&synth_corpus_bench_cmd.step);
 
+    // Trivy parity harness (spec 007 US1, T002-T005): `zig build parity --
+    // <args>` pulls the pinned reference images (`bench/parity/images.json`)
+    // with Docker, scans each with Trivy and z2, and diffs inventories and
+    // finding ids against `bench/parity/explained.json`. Like `bench_exe`
+    // it drives the installed `z2` binary through its CLI and JSON output;
+    // the `z2` module import is offered (not required) so the diff logic
+    // may reuse the library's own JSON/version helpers. Needs Docker,
+    // Trivy and network, so the run step is opt-in and NOT part of
+    // `test`/`ci` — only its offline unit tests on the recorded fixtures
+    // under `bench/parity/testdata/` (T004) join `zig build test`.
+    const parity_exe = b.addExecutable(.{
+        .name = "parity",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("bench/parity/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "z2", .module = mod },
+            },
+        }),
+    });
+    b.installArtifact(parity_exe);
+    const parity_step = b.step(
+        "parity",
+        "Opt-in: Trivy parity report on the pinned real-world reference images (spec 007 US1, needs Docker + Trivy + network, NOT part of test/ci; args after --)",
+    );
+    const parity_cmd = b.addRunArtifact(parity_exe);
+    parity_cmd.step.dependOn(b.getInstallStep());
+    if (b.args) |args| {
+        parity_cmd.addArgs(args);
+    }
+    parity_step.dependOn(&parity_cmd.step);
+    const parity_tests = b.addTest(.{
+        .root_module = parity_exe.root_module,
+    });
+    const run_parity_tests = b.addRunArtifact(parity_tests);
+    test_step.dependOn(&run_parity_tests.step);
+
+    // Release binaries (spec 007 T009, FR-006, SC-005): `zig build release`
+    // cross-compiles z2 in ReleaseFast, stripped, for each shipping target
+    // into `dist/<target>/z2` (git-ignored, written straight into the source
+    // tree via `addUpdateSourceFiles` so the layout does not depend on
+    // `--prefix`) and then writes `dist/SHA256SUMS` in `sha256sum -c`
+    // format (`<hex>  <target>/z2`, one line per binary, paths relative to
+    // `dist/`). The optimize mode is fixed here on purpose: `-Doptimize`
+    // must never be able to ship a Debug binary. The linux-musl targets link
+    // no libc and are fully static ELF executables; aarch64-macos gets
+    // Zig's bundled libSystem stubs and is "static" in the macOS sense
+    // (no dylibs beyond the system one). Each target needs its own
+    // `zocker` dependency instance and `z2` library module because a
+    // module's target is fixed at creation.
+    const release_step = b.step(
+        "release",
+        "Cross-compile stripped ReleaseFast z2 for x86_64-linux-musl, aarch64-linux-musl and aarch64-macos into dist/<target>/z2 and write dist/SHA256SUMS (spec 007 T009)",
+    );
+    const release_sums = ReleaseSums.create(b);
+    for (release_targets) |spec| {
+        const rt = b.resolveTargetQuery(spec.query);
+        const rel_zocker = b.dependency("zocker", .{ .target = rt, .optimize = .ReleaseFast });
+        const rel_lib = b.createModule(.{
+            .root_source_file = b.path("src/root.zig"),
+            .target = rt,
+            .optimize = .ReleaseFast,
+            .imports = &.{
+                .{ .name = "zocker", .module = rel_zocker.module("zocker") },
+            },
+        });
+        const rel_exe = b.addExecutable(.{
+            .name = "z2",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/main.zig"),
+                .target = rt,
+                .optimize = .ReleaseFast,
+                .strip = true,
+                .imports = &.{
+                    .{ .name = "z2", .module = rel_lib },
+                    .{ .name = "zocker", .module = rel_zocker.module("zocker") },
+                    .{ .name = "build_options", .module = build_options_mod },
+                },
+            }),
+        });
+        const rel_path = b.fmt("{s}/z2", .{spec.dir});
+        const copy = b.addUpdateSourceFiles();
+        copy.addCopyFileToSource(rel_exe.getEmittedBin(), b.fmt("dist/{s}", .{rel_path}));
+        release_sums.add(rel_path, &copy.step);
+    }
+    release_step.dependOn(&release_sums.step);
+
     // Just like flags, top level steps are also listed in the `--help` menu.
     //
     // The Zig build system is entirely implemented in userland, which means
@@ -312,3 +426,92 @@ pub fn build(b: *std.Build) void {
     // Lastly, the Zig build system is relatively simple and self-contained,
     // and reading its source code will allow you to master it.
 }
+
+/// The three shipping targets of `zig build release` (Constitution
+/// "Targets": Linux x86_64 and aarch64 first-class, macOS best effort).
+/// `dir` is the subdirectory under `dist/` and doubles as the human-readable
+/// target name in `dist/SHA256SUMS`.
+const release_targets = [_]struct { dir: []const u8, query: std.Target.Query }{
+    .{ .dir = "x86_64-linux-musl", .query = .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .musl } },
+    .{ .dir = "aarch64-linux-musl", .query = .{ .cpu_arch = .aarch64, .os_tag = .linux, .abi = .musl } },
+    .{ .dir = "aarch64-macos", .query = .{ .cpu_arch = .aarch64, .os_tag = .macos } },
+};
+
+/// `git rev-parse --short HEAD` for the build root, run once at configure
+/// time (the default for `-Dgit_sha`). Any failure — no `git` on PATH, not
+/// a repository, git exiting non-zero — degrades to "unknown" rather than
+/// failing the build, so source tarballs and bare CI checkouts still build.
+/// git's stderr is silenced because "not a git repository" is an expected
+/// outcome here, not a diagnostic the developer needs to see.
+fn gitShortSha(b: *std.Build) []const u8 {
+    var code: u8 = undefined;
+    const out = b.runAllowFail(
+        &.{ "git", "-C", b.build_root.path orelse ".", "rev-parse", "--short", "HEAD" },
+        &code,
+        .ignore,
+    ) catch return "unknown";
+    const sha = std.mem.trim(u8, out, &std.ascii.whitespace);
+    return if (sha.len == 0) "unknown" else sha;
+}
+
+/// Custom step that writes `dist/SHA256SUMS` for the `release` binaries.
+/// Hashing happens here in build.zig (stdlib `Sha256`) rather than by
+/// shelling out to `sha256sum`, which macOS lacks (`shasum -a 256` there),
+/// so `zig build release` behaves identically on every host. The output is
+/// the GNU coreutils format — `<64 hex>  <path>` — so
+/// `cd dist && sha256sum -c SHA256SUMS` verifies a download as-is.
+const ReleaseSums = struct {
+    step: std.Build.Step,
+    /// Paths relative to `dist/`, in the order they appear in the file.
+    entries: std.ArrayList([]const u8) = .empty,
+
+    fn create(b: *std.Build) *ReleaseSums {
+        const self = b.allocator.create(ReleaseSums) catch @panic("OOM");
+        self.* = .{
+            .step = std.Build.Step.init(.{
+                .id = .custom,
+                .name = "write dist/SHA256SUMS",
+                .owner = b,
+                .makeFn = make,
+            }),
+        };
+        return self;
+    }
+
+    /// Registers `rel_path` (relative to `dist/`) as a binary to hash and
+    /// makes this step wait for the step that produces it.
+    fn add(self: *ReleaseSums, rel_path: []const u8, producer: *std.Build.Step) void {
+        self.entries.append(self.step.owner.allocator, rel_path) catch @panic("OOM");
+        self.step.dependOn(producer);
+    }
+
+    fn make(step: *std.Build.Step, options: std.Build.Step.MakeOptions) anyerror!void {
+        const self: *ReleaseSums = @fieldParentPtr("step", step);
+        const b = step.owner;
+        const io = b.graph.io;
+        const gpa = options.gpa;
+        const Sha256 = std.crypto.hash.sha2.Sha256;
+
+        var dist = b.build_root.handle.openDir(io, "dist", .{}) catch |err|
+            return step.fail("unable to open {f}dist: {t}", .{ b.build_root, err });
+        defer dist.close(io);
+
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(gpa);
+        for (self.entries.items) |rel_path| {
+            // SC-005 caps each binary at 8 MB; 64 MB is a generous sanity
+            // ceiling, not a design limit.
+            const bytes = dist.readFileAlloc(io, rel_path, gpa, .limited(64 << 20)) catch |err|
+                return step.fail("unable to read {f}dist/{s}: {t}", .{ b.build_root, rel_path, err });
+            defer gpa.free(bytes);
+            var digest: [Sha256.digest_length]u8 = undefined;
+            Sha256.hash(bytes, &digest, .{});
+            try out.appendSlice(gpa, &std.fmt.bytesToHex(digest, .lower));
+            try out.appendSlice(gpa, "  ");
+            try out.appendSlice(gpa, rel_path);
+            try out.append(gpa, '\n');
+        }
+        dist.writeFile(io, .{ .sub_path = "SHA256SUMS", .data = out.items }) catch |err|
+            return step.fail("unable to write {f}dist/SHA256SUMS: {t}", .{ b.build_root, err });
+    }
+};

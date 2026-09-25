@@ -1,15 +1,41 @@
 name: CI
 
+# Disabled until the owner adds the ZOCKER_DEPLOY_KEY secret (a read-only
+# deploy key for the private dbrrt/zocker repository) and re-enables the
+# workflow with `gh workflow enable CI`. z2 depends on zocker through
+# `.path = "../zocker"` in build.zig.zon, so both repositories are checked
+# out side by side under the workspace (z2/ and zocker/) and every step runs
+# from z2/, where `../zocker` resolves. zocker is pinned to the commit in
+# zocker.lock; `just zocker-check` fails when the checkout drifts from it.
+
 on:
   push:
     branches: [main]
   pull_request:
+
+defaults:
+  run:
+    working-directory: z2
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: z2
+
+      - name: Read the pinned zocker commit
+        id: zocker
+        run: echo "ref=$(tr -d '[:space:]' < zocker.lock)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out zocker at the locked commit
+        uses: actions/checkout@v4
+        with:
+          repository: dbrrt/zocker
+          ref: ${{ steps.zocker.outputs.ref }}
+          ssh-key: ${{ secrets.ZOCKER_DEPLOY_KEY }}
+          path: zocker
 
       - name: Install Zig
         uses: mlugg/setup-zig@v2
@@ -19,17 +45,31 @@ jobs:
       - name: Install just
         uses: extractions/setup-just@v3
 
-      - name: Check formatting
-        run: just fmt-check
+      - name: Verify the zocker checkout matches zocker.lock
+        run: just zocker-check
 
-      - name: Run tests
-        run: just test
+      - name: Formatting check and tests
+        run: just ci
 
   bench:
     needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: z2
+
+      - name: Read the pinned zocker commit
+        id: zocker
+        run: echo "ref=$(tr -d '[:space:]' < zocker.lock)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out zocker at the locked commit
+        uses: actions/checkout@v4
+        with:
+          repository: dbrrt/zocker
+          ref: ${{ steps.zocker.outputs.ref }}
+          ssh-key: ${{ secrets.ZOCKER_DEPLOY_KEY }}
+          path: zocker
 
       - name: Install Zig
         uses: mlugg/setup-zig@v2
@@ -38,6 +78,9 @@ jobs:
 
       - name: Install just
         uses: extractions/setup-just@v3
+
+      - name: Verify the zocker checkout matches zocker.lock
+        run: just zocker-check
 
       - name: Benchmark fixtures against budget
         run: just bench-check
@@ -47,5 +90,62 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: bench-results
-          path: bench/results/latest.json
+          path: z2/bench/results/latest.json
+          if-no-files-found: ignore
+
+  # Trivy parity on real images (spec 007 US1): pulls from Docker Hub and
+  # needs Trivy's database, so it only runs when the repository variable
+  # PARITY is set to 1.
+  parity:
+    if: vars.PARITY == '1'
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: z2
+
+      - name: Read the pinned zocker commit
+        id: zocker
+        run: echo "ref=$(tr -d '[:space:]' < zocker.lock)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out zocker at the locked commit
+        uses: actions/checkout@v4
+        with:
+          repository: dbrrt/zocker
+          ref: ${{ steps.zocker.outputs.ref }}
+          ssh-key: ${{ secrets.ZOCKER_DEPLOY_KEY }}
+          path: zocker
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+
+      - name: Install just
+        uses: extractions/setup-just@v3
+
+      - name: Install Trivy
+        uses: aquasecurity/setup-trivy@v0.2.3
+        with:
+          version: v0.67.0
+
+      - name: Download the Trivy database
+        run: trivy image --download-db-only
+
+      - name: Verify the zocker checkout matches zocker.lock
+        run: just zocker-check
+
+      - name: Build the z2 database the parity run scans against
+        run: just parity-db
+
+      - name: Parity check
+        run: just parity-check
+
+      - name: Upload parity report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity-results
+          path: z2/bench/parity/latest.json
           if-no-files-found: ignore

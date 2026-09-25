@@ -46,6 +46,13 @@ pub const EcoResolution = struct {
     eco_id: ?u16,
 };
 
+/// `Db.resolveEcosystemPrefix`'s answer: one base ecosystem and the exact
+/// ecosystem ids (ascending) whose names share the queried prefix.
+pub const PrefixResolution = struct {
+    base_eco_id: u16,
+    eco_ids: []const u16,
+};
+
 /// One opened, verified shard file: a read-only mapping plus its checked
 /// header and section table. Every accessor bounds-checks against the
 /// mapping's own length (never trusts the header's counts blindly).
@@ -143,6 +150,37 @@ pub const Db = struct {
         if (self.eco_by_name.get(eco_string)) |r| return r;
         if (self.base_by_name.get(eco_string)) |base_id| return .{ .base_eco_id = base_id, .eco_id = null };
         return null;
+    }
+
+    /// Every exact ecosystem whose name is `prefix` followed by `:` — the
+    /// third resolution step after `resolveEcosystem`'s exact and bare-base
+    /// lookups (spec 007 T005). Red Hat is the case that needs it: OSV
+    /// files RHEL advisories per channel (`Red Hat:enterprise_linux:9::
+    /// baseos`, `::appstream`, `::crb`, ...) while an image only knows it
+    /// is RHEL 9, so `osrelease.zig` asks for `Red Hat:enterprise_linux:9`
+    /// and the match considers all of that stream's channels — and none of
+    /// `Red Hat:rhel_eus:9.4::*` or another product's. The ids are
+    /// `arena`-owned, ascending; `null` when nothing matches. The scan is
+    /// linear over the exact-ecosystem table (a few thousand names), once
+    /// per package that needs it — well below the cost of one shard probe.
+    pub fn resolveEcosystemPrefix(self: *const Db, arena: std.mem.Allocator, prefix: []const u8) !?PrefixResolution {
+        var ids: std.ArrayList(u16) = .empty;
+        var base: ?u16 = null;
+        var it = self.eco_by_name.iterator();
+        while (it.next()) |entry| {
+            const name = entry.key_ptr.*;
+            if (name.len <= prefix.len + 1) continue;
+            if (!std.mem.startsWith(u8, name, prefix) or name[prefix.len] != ':') continue;
+            const res = entry.value_ptr.*;
+            const eco_id = res.eco_id orelse continue;
+            if (base) |b| {
+                if (b != res.base_eco_id) return error.CorruptDb;
+            } else base = res.base_eco_id;
+            try ids.append(arena, eco_id);
+        }
+        if (ids.items.len == 0) return null;
+        std.mem.sort(u16, ids.items, {}, std.sort.asc(u16));
+        return .{ .base_eco_id = base.?, .eco_ids = ids.items };
     }
 
     /// Which shard row (index into `manifest.shards`) owns `sub_bucket`
@@ -466,6 +504,18 @@ test "open/close round-trip against a hand-built fixture database" {
     try testing.expectEqual(@as(?u16, null), res_base.eco_id);
 
     try testing.expectEqual(@as(?EcoResolution, null), db.resolveEcosystem("NoSuchEcosystem"));
+
+    // Prefix resolution (spec 007 T005): `Debian` + `:` matches `Debian:12`;
+    // a prefix that is a proper prefix of a name but not up to a `:` does
+    // not (`Debian:1`), nor does an unknown one.
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const pre = (try db.resolveEcosystemPrefix(arena_state.allocator(), "Debian")).?;
+    try testing.expectEqual(@as(u16, 0), pre.base_eco_id);
+    try testing.expectEqualSlices(u16, &.{0}, pre.eco_ids);
+    try testing.expect((try db.resolveEcosystemPrefix(arena_state.allocator(), "Debian:1")) == null);
+    try testing.expect((try db.resolveEcosystemPrefix(arena_state.allocator(), "Debian:12")) == null);
+    try testing.expect((try db.resolveEcosystemPrefix(arena_state.allocator(), "NoSuch")) == null);
 
     const shard_row = db.shardRowFor(0, 0);
     try testing.expect(shard_row != Db.no_shard);

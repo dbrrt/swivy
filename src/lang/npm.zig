@@ -89,6 +89,7 @@ pub fn parseLockfile(gpa: std.mem.Allocator, data: []const u8, manifest_path: []
                 if (key.len == 0) continue; // the root package itself, not a dependency
                 const name = lastNodeModulesSegment(key) orelse continue;
                 if (entry.value_ptr.* != .object) continue;
+                if (isDevDependency(entry.value_ptr.*.object)) continue;
                 const version_val = entry.value_ptr.*.object.get("version") orelse continue;
                 if (version_val != .string) continue;
                 try out.append(gpa, .{
@@ -124,6 +125,7 @@ fn walkV1Dependencies(
         const name = entry.key_ptr.*;
         if (entry.value_ptr.* != .object) continue;
         const obj = entry.value_ptr.*.object;
+        if (isDevDependency(obj)) continue;
         if (obj.get("version")) |version_val| {
             if (version_val == .string) {
                 try out.append(gpa, .{
@@ -136,6 +138,19 @@ fn walkV1Dependencies(
         }
         if (obj.get("dependencies")) |nested| try walkV1Dependencies(gpa, nested, manifest_path, out);
     }
+}
+
+/// `"dev": true` marks a lockfile entry (v1 `dependencies` and v2/v3
+/// `packages` alike) as reachable only through `devDependencies`. Such a
+/// package is not part of what the lockfile installs for production
+/// (`npm ci --omit=dev`) and Trivy skips it by default too (its
+/// `--include-dev-deps` opt-in is the only way to see one); spec 007 T005
+/// found a vendored `package-lock.json` inside the golang image turning
+/// 116 webpack build-tool entries into z2-only packages. `devOptional`
+/// (dev *or* optional) is kept: it may well be installed.
+fn isDevDependency(obj: std.json.ObjectMap) bool {
+    const dev = obj.get("dev") orelse return false;
+    return dev == .bool and dev.bool;
 }
 
 /// Parses one `node_modules/<name>/package.json`'s declared `name`+`version`.
@@ -339,6 +354,41 @@ test "parseLockfile v2/v3 resolves the packages object, including scoped names" 
         }
     }
     try testing.expect(found_lodash and found_babel);
+}
+
+test "parseLockfile skips dev-only entries in v1 and v2/v3 shapes (spec 007 T005)" {
+    const gpa = testing.allocator;
+
+    const v1 =
+        \\{ "lockfileVersion": 1, "dependencies": {
+        \\    "d3-color": { "version": "1.4.1" },
+        \\    "webpack": { "version": "5.65.0", "dev": true,
+        \\                 "dependencies": { "acorn": { "version": "8.6.0", "dev": true } } },
+        \\    "optional-thing": { "version": "1.0.0", "dev": false }
+        \\} }
+    ;
+    const v1_pkgs = try parseLockfile(gpa, v1, "package-lock.json");
+    defer freePkgs(gpa, v1_pkgs);
+    try testing.expectEqual(@as(usize, 2), v1_pkgs.len);
+    for (v1_pkgs) |p| try testing.expect(!std.mem.eql(u8, p.name, "webpack") and !std.mem.eql(u8, p.name, "acorn"));
+
+    const v2 =
+        \\{ "lockfileVersion": 2, "packages": {
+        \\    "": { "name": "root", "version": "0.0.0" },
+        \\    "node_modules/d3-color": { "version": "1.4.1" },
+        \\    "node_modules/webpack": { "version": "5.65.0", "dev": true },
+        \\    "node_modules/fsevents": { "version": "2.3.2", "devOptional": true }
+        \\} }
+    ;
+    const v2_pkgs = try parseLockfile(gpa, v2, "package-lock.json");
+    defer freePkgs(gpa, v2_pkgs);
+    try testing.expectEqual(@as(usize, 2), v2_pkgs.len);
+    var found_fsevents = false;
+    for (v2_pkgs) |p| {
+        try testing.expect(!std.mem.eql(u8, p.name, "webpack"));
+        if (std.mem.eql(u8, p.name, "fsevents")) found_fsevents = true;
+    }
+    try testing.expect(found_fsevents);
 }
 
 test "parseLockfile tolerates malformed JSON" {

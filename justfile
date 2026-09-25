@@ -36,3 +36,48 @@ bench-check:
 # Build z2 in ReleaseFast with symbols and frame pointers for `perf record`
 build-profile:
     zig build -Dprofile
+
+# Live registry benchmark (spec 007 T006): needs the network, docker and trivy; never run by CI
+bench-live:
+    zig build bench -Doptimize=ReleaseFast -- --set live --iterations 3
+
+# Build the z2 database the parity run scans against (spec 007 US1): the 10 OSV.dev ecosystems the reference images need, into bench/parity/db (git-ignored, ~2 GB)
+parity-db:
+    zig build -Doptimize=ReleaseFast
+    zig-out/bin/z2 db update --db-dir bench/parity/db --ecosystems "Alpine,Debian,Ubuntu,Red Hat,npm,PyPI,Maven,RubyGems,Go,crates.io"
+
+# Trivy parity on the pinned reference images (spec 007 US1); needs docker, trivy's DB (`trivy image --download-db-only`), bench/parity/db (`just parity-db`); args after --
+parity *args:
+    zig build parity -Doptimize=ReleaseFast -- --db-dir bench/parity/db {{args}}
+
+# Fail on any unexplained z2/Trivy difference (what the gated CI parity job runs)
+parity-check:
+    zig build parity -Doptimize=ReleaseFast -- --db-dir bench/parity/db --check
+
+# Cross-compile stripped ReleaseFast z2 for x86_64-linux-musl, aarch64-linux-musl and aarch64-macos into dist/<target>/z2 (+ dist/SHA256SUMS, written by build.zig), then smoke-test the host binary and the sums
+release:
+    zig build release
+    dist/x86_64-linux-musl/z2 --version
+    cd dist && sha256sum -c SHA256SUMS
+
+# Fail when ../zocker HEAD differs from the commit pinned in zocker.lock
+zocker-check:
+    #!/usr/bin/env sh
+    set -eu
+    locked=$(tr -d '[:space:]' < zocker.lock)
+    head=$(git -C ../zocker rev-parse HEAD)
+    if [ "$locked" != "$head" ]; then
+        echo "zocker-check: ../zocker HEAD is $head but zocker.lock pins $locked" >&2
+        echo "zocker-check: update zocker.lock (git -C ../zocker rev-parse HEAD > zocker.lock) or check out the pinned commit" >&2
+        exit 1
+    fi
+    # CI checks zocker out from GitHub at the pinned commit, so a pin that
+    # only exists locally (unpushed) breaks CI at the checkout step. Checked
+    # against the last-fetched remote-tracking branches; skipped when there
+    # are none (a CI checkout by SHA has no origin/* refs).
+    if [ -n "$(git -C ../zocker branch -r 2>/dev/null)" ] \
+        && [ -z "$(git -C ../zocker branch -r --contains "$locked" 2>/dev/null)" ]; then
+        echo "zocker-check: $locked is on no remote-tracking branch of ../zocker (last fetch); push zocker (or fetch it) before enabling CI, which checks zocker out from GitHub at that commit" >&2
+        exit 1
+    fi
+    echo "zocker-check: ../zocker is at the locked commit $head"

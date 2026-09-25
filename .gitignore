@@ -6,3 +6,5 @@ bench/results/
 # -- --db-dir bench/fixturedb` (spec 004 T032) — derived, regenerable, never
 # committed, same as bench/cache/ above.
 bench/fixturedb/
+# Release binaries from `zig build release` (spec 007 T009) — never committed.
+dist/

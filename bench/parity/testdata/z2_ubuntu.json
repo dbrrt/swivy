@@ -1,0 +1,27 @@
+{
+  "schema_version": 2,
+  "layers_scanned": 1,
+  "package_count": 4,
+  "findings": [
+    {
+      "package": { "name": "coreutils", "version": "9.4-3ubuntu6.2", "ecosystem": "debian", "epoch": null, "arch": "", "path": "", "source_name": null, "source_version": null },
+      "vulns": [
+        { "id": "UBUNTU-CVE-2016-2781", "modified": "2026-08-31T17:15:56.293705Z", "aliases": [], "severity_class": "unknown", "cvss_score": null, "cvss_vector": "", "fixed_version": null, "summary": "", "references": [] },
+        { "id": "UBUNTU-CVE-2025-5278", "modified": "2026-08-31T17:15:48.819967Z", "aliases": [], "severity_class": "unknown", "cvss_score": null, "cvss_vector": "", "fixed_version": null, "summary": "", "references": [] }
+      ]
+    },
+    {
+      "package": { "name": "dash", "version": "0.5.12-6ubuntu5", "ecosystem": "debian", "epoch": null, "arch": "", "path": "", "source_name": null, "source_version": null },
+      "vulns": [
+        { "id": "UBUNTU-CVE-2026-91187", "modified": "2026-09-25T06:37:17.814489Z", "aliases": [], "severity_class": "unknown", "cvss_score": null, "cvss_vector": "", "fixed_version": null, "summary": "", "references": [] }
+      ]
+    },
+    {
+      "package": { "name": "libpam0g", "version": "1.5.3-5ubuntu5.5", "ecosystem": "debian", "epoch": null, "arch": "", "path": "", "source_name": "pam", "source_version": null },
+      "vulns": [
+        { "id": "UBUNTU-CVE-2026-99999", "modified": "2026-09-01T00:00:00Z", "aliases": [], "severity_class": "high", "cvss_score": 7.5, "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "fixed_version": "1.5.3-5ubuntu5.7", "summary": "synthetic extra finding", "references": [] }
+      ]
+    }
+  ],
+  "os": { "family": "ubuntu", "version": "24.04" }
+}

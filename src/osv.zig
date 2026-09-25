@@ -367,13 +367,42 @@ fn buildVulnerability(
 // identically" this task's original doc comment warned against, not a
 // legitimate duplication. It's called directly below.
 
+/// True when an `affected[].package.ecosystem` string belongs to the
+/// ecosystem a package was queried under: the same string, or that string
+/// followed by `:` and a channel/stream suffix — the relation
+/// `db/reader.zig`'s `resolveEcosystemPrefix` implements for the local
+/// database (spec 007 T005). RHEL is the case: the query is
+/// `Red Hat:enterprise_linux:9` and OSV's entries read
+/// `Red Hat:enterprise_linux:9::baseos`, `::appstream`, ...; `Debian:12`
+/// against `Debian:12` is the ordinary exact case.
+fn ecosystemMatchesQuery(affected_ecosystem: []const u8, query_ecosystem: []const u8) bool {
+    if (std.mem.eql(u8, affected_ecosystem, query_ecosystem)) return true;
+    return affected_ecosystem.len > query_ecosystem.len + 1 and
+        std.mem.startsWith(u8, affected_ecosystem, query_ecosystem) and
+        affected_ecosystem[query_ecosystem.len] == ':';
+}
+
+test ecosystemMatchesQuery {
+    try testing.expect(ecosystemMatchesQuery("Debian:12", "Debian:12"));
+    try testing.expect(ecosystemMatchesQuery("Red Hat:enterprise_linux:9::baseos", "Red Hat:enterprise_linux:9"));
+    try testing.expect(ecosystemMatchesQuery("Red Hat:enterprise_linux:9::appstream", "Red Hat:enterprise_linux:9"));
+    try testing.expect(!ecosystemMatchesQuery("Red Hat:rhel_eus:9.4::baseos", "Red Hat:enterprise_linux:9"));
+    try testing.expect(!ecosystemMatchesQuery("Red Hat:enterprise_linux:9", "Red Hat:enterprise_linux:9::baseos"));
+    try testing.expect(!ecosystemMatchesQuery("Debian:12", "Debian:1"));
+    // A bare base query (no OS release detected) accepts every release of
+    // that base — the same "match every run" rule the local-db path applies
+    // to a bare base name.
+    try testing.expect(ecosystemMatchesQuery("Debian:12", "Debian"));
+}
+
 /// Determines `Vulnerability.fixed_version` for one package from OSV's raw
 /// `affected[]` entries.
 ///
-/// Considers only `affected[]` entries whose `package.ecosystem` exactly
-/// matches `query_ecosystem` (the same string this package was queried
-/// under — release-qualified for OS families, e.g. `"Alpine:v3.20"`, or
-/// generic when no OS release was detected) and whose `package.name`
+/// Considers only `affected[]` entries whose `package.ecosystem` belongs to
+/// `query_ecosystem` (`ecosystemMatchesQuery`: the same string this package
+/// was queried under — release-qualified for OS families, e.g.
+/// `"Alpine:v3.20"`, or generic when no OS release was detected — or a
+/// channel-suffixed form of it) and whose `package.name`
 /// matches `pkg_name` case-insensitively (OSV normalises some ecosystems'
 /// names, e.g. PyPI's PEP 503 casefold); every other `affected[]` entry
 /// describes a different package, or the same package under a different
@@ -415,7 +444,7 @@ fn fixedVersionForAffected(
     var best_scheme: scheme_mod.Scheme = .none;
 
     for (affected) |aff| {
-        if (!std.mem.eql(u8, aff.package.ecosystem, query_ecosystem)) continue;
+        if (!ecosystemMatchesQuery(aff.package.ecosystem, query_ecosystem)) continue;
         if (!std.ascii.eqlIgnoreCase(aff.package.name, pkg_name)) continue;
 
         const base_eco = baseEcoOf(aff.package.ecosystem);
@@ -1382,7 +1411,7 @@ test "queryBatch (spec 006 T018 spot check): rpm ECOSYSTEM range obeys epoch pre
         \\  "id":"RHSA-t018-rpm-0001",
         \\  "modified":"2024-01-01T00:00:00Z",
         \\  "affected":[{
-        \\    "package":{"ecosystem":"Red Hat:9","name":"pkgfoo"},
+        \\    "package":{"ecosystem":"Red Hat:enterprise_linux:9::baseos","name":"pkgfoo"},
         \\    "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1:1.0-1"}]}]
         \\  }]
         \\}]}]}

@@ -205,13 +205,18 @@ fn isNodeModulesPackageJson(p: []const u8) bool {
     return slashes == 1 or (slashes == 2 and rest[0] == '@');
 }
 
-/// `specifications/<name>.gemspec` — the file must sit directly inside a
-/// `specifications/` directory (any depth), not further nested.
+/// `specifications/<name>.gemspec` or `specifications/default/<name>.gemspec`
+/// — the file must sit directly inside a `specifications/` directory (any
+/// depth) or its `default/` subdirectory, not further nested. `default/`
+/// holds the gems Ruby itself ships (`json`, `psych`, `resolv`, `uri`, ...,
+/// 60-odd on ruby:3.3), which get CVEs like any other gem and which Trivy
+/// inventories too; spec 007 T005 found z2 skipping all of them.
 fn isSpecificationsGemspec(p: []const u8) bool {
     if (!std.mem.endsWith(u8, p, ".gemspec")) return false;
     const marker = "specifications/";
     const idx = std.mem.lastIndexOf(u8, p, marker) orelse return false;
-    const rest = p[idx + marker.len ..];
+    var rest = p[idx + marker.len ..];
+    if (std.mem.startsWith(u8, rest, "default/")) rest = rest["default/".len..];
     return rest.len > ".gemspec".len and std.mem.indexOfScalar(u8, rest, '/') == null;
 }
 
@@ -737,8 +742,12 @@ test "classifyLang recognises every manifest shape" {
     try testing.expectEqual(LangKind.gemfile_lock, classifyLang("Gemfile.lock").?);
     try testing.expectEqual(LangKind.gemfile_lock, classifyLang("app/Gemfile.lock").?);
     try testing.expectEqual(LangKind.gemspec, classifyLang("usr/lib/ruby/gems/3.2/specifications/rake-13.0.6.gemspec").?);
-    // Nested past the specifications/ dir itself: rejected.
+    // Ruby's bundled default gems live one level down (spec 007 T005).
+    try testing.expectEqual(LangKind.gemspec, classifyLang("usr/local/lib/ruby/gems/3.3.0/specifications/default/json-2.7.2.gemspec").?);
+    // Nested past the specifications/ dir itself (other than default/): rejected.
     try testing.expectEqual(@as(?LangKind, null), classifyLang("specifications/nested/rake.gemspec"));
+    try testing.expectEqual(@as(?LangKind, null), classifyLang("specifications/default/nested/rake.gemspec"));
+    try testing.expectEqual(@as(?LangKind, null), classifyLang("specifications/default/.gemspec"));
 
     try testing.expectEqual(LangKind.jar, classifyLang("usr/lib/app/app.jar").?);
     try testing.expectEqual(LangKind.jar, classifyLang("app.war").?);

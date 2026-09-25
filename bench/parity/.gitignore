@@ -1,0 +1,6 @@
+# Local z2 vulnerability database built by `just parity-db` (spec 007 T005):
+# ~2 GB, regenerable, never committed (same as bench/cache/).
+db/
+# Full report of the last `just parity` run (~5 MB of explained difference
+# records); bench/parity/baseline.json keeps the committed per-image summary.
+latest.json

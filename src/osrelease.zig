@@ -59,10 +59,25 @@ fn mapFamily(gpa: std.mem.Allocator, id: []const u8, version_id: []const u8) !?[
         return try std.fmt.allocPrint(gpa, "Debian:{s}", .{version_id});
     }
     if (std.mem.eql(u8, id, "ubuntu")) {
+        // OSV names Ubuntu LTS releases `Ubuntu:22.04:LTS` and interim
+        // ones `Ubuntu:23.10` (spec 007 T005: without the suffix every
+        // package on an LTS image resolved to no ecosystem at all, and an
+        // ubuntu:22.04 scan reported zero findings). Ubuntu's LTS rule is
+        // fixed: the April release of an even year.
+        if (isUbuntuLts(version_id)) return try std.fmt.allocPrint(gpa, "Ubuntu:{s}:LTS", .{version_id});
         return try std.fmt.allocPrint(gpa, "Ubuntu:{s}", .{version_id});
     }
     if (std.mem.eql(u8, id, "rhel") or std.mem.eql(u8, id, "centos")) {
-        return try std.fmt.allocPrint(gpa, "Red Hat:{s}", .{major(version_id)});
+        // OSV names Red Hat's advisories by product stream and channel,
+        // `Red Hat:enterprise_linux:9::baseos` / `::appstream` / `::crb`
+        // ... (plus `Red Hat:rhel_eus:9.4::*` for the extended-support
+        // minors), never a bare `Red Hat:9`. The channel a package came
+        // from is not recorded in the rpm database, so the query is the
+        // stream prefix and `db/reader.zig`'s `resolveEcosystemPrefix`
+        // expands it to every channel of that stream (spec 007 T005:
+        // `Red Hat:9` resolved to nothing and ubi9-minimal reported zero
+        // findings against Trivy's 194).
+        return try std.fmt.allocPrint(gpa, "Red Hat:enterprise_linux:{s}", .{major(version_id)});
     }
     if (std.mem.eql(u8, id, "rocky")) {
         return try std.fmt.allocPrint(gpa, "Rocky Linux:{s}", .{major(version_id)});
@@ -83,6 +98,29 @@ fn mapFamily(gpa: std.mem.Allocator, id: []const u8, version_id: []const u8) !?[
         return try std.fmt.allocPrint(gpa, "SUSE Linux Enterprise Server:{s}", .{version_id});
     }
     return null;
+}
+
+/// `YY.04` with an even `YY` (14.04, 16.04, ..., 24.04, 26.04) is an LTS
+/// release; anything else (`23.10`, `25.04`, a malformed value) is not.
+fn isUbuntuLts(version_id: []const u8) bool {
+    var parts = std.mem.splitScalar(u8, version_id, '.');
+    const year = parts.next() orelse return false;
+    const month = parts.next() orelse return false;
+    if (parts.next() != null) return false;
+    if (!std.mem.eql(u8, month, "04")) return false;
+    const yy = std.fmt.parseInt(u32, year, 10) catch return false;
+    return yy % 2 == 0;
+}
+
+test isUbuntuLts {
+    try std.testing.expect(isUbuntuLts("22.04"));
+    try std.testing.expect(isUbuntuLts("24.04"));
+    try std.testing.expect(isUbuntuLts("14.04"));
+    try std.testing.expect(!isUbuntuLts("23.10"));
+    try std.testing.expect(!isUbuntuLts("25.04"));
+    try std.testing.expect(!isUbuntuLts("22.04.1"));
+    try std.testing.expect(!isUbuntuLts("22"));
+    try std.testing.expect(!isUbuntuLts(""));
 }
 
 /// Parses `data` (the content of `etc/os-release` or `usr/lib/os-release`) as
@@ -197,7 +235,23 @@ test parse {
         defer if (rel.pretty_name.len > 0) gpa.free(rel.pretty_name);
         const eco = try rel.osvEcosystem(gpa);
         defer gpa.free(eco);
-        try std.testing.expectEqualStrings("Ubuntu:22.04", eco);
+        try std.testing.expectEqualStrings("Ubuntu:22.04:LTS", eco);
+    }
+
+    {
+        // Interim (non-LTS) release: no suffix, matching OSV's `Ubuntu:23.10`.
+        const data =
+            \\ID=ubuntu
+            \\VERSION_ID="23.10"
+            \\
+        ;
+        const rel = try parse(gpa, data);
+        defer gpa.free(rel.family);
+        defer gpa.free(rel.version_id);
+        defer if (rel.pretty_name.len > 0) gpa.free(rel.pretty_name);
+        const eco = try rel.osvEcosystem(gpa);
+        defer gpa.free(eco);
+        try std.testing.expectEqualStrings("Ubuntu:23.10", eco);
     }
 
     {
@@ -212,7 +266,7 @@ test parse {
         defer if (rel.pretty_name.len > 0) gpa.free(rel.pretty_name);
         const eco = try rel.osvEcosystem(gpa);
         defer gpa.free(eco);
-        try std.testing.expectEqualStrings("Red Hat:9", eco);
+        try std.testing.expectEqualStrings("Red Hat:enterprise_linux:9", eco);
     }
 
     {

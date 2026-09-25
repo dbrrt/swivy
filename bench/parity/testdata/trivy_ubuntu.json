@@ -1,0 +1,30 @@
+{
+  "SchemaVersion": 2,
+  "CreatedAt": "2026-09-25T13:07:41.000000000+02:00",
+  "ArtifactName": "bench/cache/ubuntu.tar",
+  "ArtifactType": "container_image",
+  "Metadata": {
+    "OS": { "Family": "ubuntu", "Name": "24.04" },
+    "ImageID": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "DiffIDs": [ "sha256:1111111111111111111111111111111111111111111111111111111111111111" ]
+  },
+  "Results": [
+    {
+      "Target": "bench/cache/ubuntu.tar (ubuntu 24.04)",
+      "Class": "os-pkgs",
+      "Type": "ubuntu",
+      "Packages": [
+        { "ID": "bsdutils@1:2.39.3-9ubuntu6.5", "Name": "bsdutils", "Identifier": { "PURL": "pkg:deb/ubuntu/bsdutils@2.39.3-9ubuntu6.5?arch=amd64&distro=ubuntu-24.04&epoch=1", "UID": "1" }, "Version": "2.39.3", "Release": "9ubuntu6.5", "Epoch": 1, "Arch": "amd64", "SrcName": "util-linux", "SrcVersion": "2.39.3", "SrcRelease": "9ubuntu6.5", "SrcEpoch": 1 },
+        { "ID": "coreutils@9.4-3ubuntu6.2", "Name": "coreutils", "Identifier": { "PURL": "pkg:deb/ubuntu/coreutils@9.4-3ubuntu6.2?arch=amd64&distro=ubuntu-24.04", "UID": "2" }, "Version": "9.4", "Release": "3ubuntu6.2", "Arch": "amd64", "SrcName": "coreutils", "SrcVersion": "9.4", "SrcRelease": "3ubuntu6.2" },
+        { "ID": "dash@0.5.12-6ubuntu5", "Name": "dash", "Identifier": { "PURL": "pkg:deb/ubuntu/dash@0.5.12-6ubuntu5?arch=amd64&distro=ubuntu-24.04", "UID": "3" }, "Version": "0.5.12", "Release": "6ubuntu5", "Arch": "amd64", "SrcName": "dash", "SrcVersion": "0.5.12", "SrcRelease": "6ubuntu5" },
+        { "ID": "libpam0g@1.5.3-5ubuntu5.6", "Name": "libpam0g", "Identifier": { "PURL": "pkg:deb/ubuntu/libpam0g@1.5.3-5ubuntu5.6?arch=amd64&distro=ubuntu-24.04", "UID": "4" }, "Version": "1.5.3", "Release": "5ubuntu5.6", "Arch": "amd64", "SrcName": "pam", "SrcVersion": "1.5.3", "SrcRelease": "5ubuntu5.6" }
+      ],
+      "Vulnerabilities": [
+        { "VulnerabilityID": "CVE-2026-13595", "PkgID": "bsdutils@1:2.39.3-9ubuntu6.5", "PkgName": "bsdutils", "PkgIdentifier": { "UID": "1" }, "InstalledVersion": "1:2.39.3-9ubuntu6.5", "FixedVersion": "2.39.3-9ubuntu6.6", "Status": "fixed", "Severity": "MEDIUM" },
+        { "VulnerabilityID": "CVE-2016-2781", "PkgID": "coreutils@9.4-3ubuntu6.2", "PkgName": "coreutils", "PkgIdentifier": { "UID": "2" }, "InstalledVersion": "9.4-3ubuntu6.2", "Status": "affected", "Severity": "LOW" },
+        { "VulnerabilityID": "CVE-2025-5278", "PkgID": "coreutils@9.4-3ubuntu6.2", "PkgName": "coreutils", "PkgIdentifier": { "UID": "2" }, "InstalledVersion": "9.4-3ubuntu6.2", "Status": "affected", "Severity": "MEDIUM" },
+        { "VulnerabilityID": "CVE-2026-91187", "PkgID": "dash@0.5.12-6ubuntu5", "PkgName": "dash", "PkgIdentifier": { "UID": "3" }, "InstalledVersion": "0.5.12-6ubuntu5", "Status": "affected", "Severity": "LOW" }
+      ]
+    }
+  ]
+}

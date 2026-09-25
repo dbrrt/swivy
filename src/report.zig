@@ -204,6 +204,15 @@ fn writeJson(w: *Io.Writer, result: scanner.ScanResult) !void {
     try s.write(result.layers_scanned);
     try s.objectField("package_count");
     try s.write(result.packages.len);
+    // Spec 007 T005 (additive, `docs/report-schema.md`): the whole
+    // inventory, one `Package` per entry in the same shape as
+    // `findings[].package`, so a consumer can diff what z2 *saw* — not
+    // just what it flagged — against another scanner's package list.
+    // Trivy's parity harness (`bench/parity`) needs exactly this to
+    // classify `missing_package`; `package_count` stays for version-1
+    // readers and always equals `packages.length`.
+    try s.objectField("packages");
+    try s.write(result.packages);
     try s.objectField("findings");
     try s.write(result.findings);
     try s.objectField("os");
@@ -229,6 +238,7 @@ test "writeJson emits schema_version, and timings only when present" {
     try std.testing.expect(std.mem.indexOf(u8, without.written(), "\"schema_version\": 2") != null);
     try std.testing.expect(std.mem.indexOf(u8, without.written(), "\"timings\"") == null);
     try std.testing.expect(std.mem.indexOf(u8, without.written(), "\"os\": null") != null);
+    try std.testing.expect(std.mem.indexOf(u8, without.written(), "\"packages\": []") != null);
 
     var with: Io.Writer.Allocating = .init(gpa);
     defer with.deinit();
@@ -359,6 +369,54 @@ test "writeTable emits ANSI colour codes only when color = true" {
         .layers_scanned = 1,
     }, .table, .{ .color = false });
     try std.testing.expect(std.mem.indexOf(u8, plain.written(), "\x1b") == null);
+}
+
+test "writeJson lists the whole inventory as packages[] in the findings[].package shape (spec 007)" {
+    const gpa = std.testing.allocator;
+    var out: Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+
+    const packages = [_]types.Package{
+        .{ .name = "bash", .version = "5.1.8-9.el9", .ecosystem = .rpm, .epoch = 0, .arch = "x86_64" },
+        .{ .name = "libssl3", .version = "3.0.2-0ubuntu1.18", .ecosystem = .debian, .source_name = "openssl" },
+        .{ .name = "requests", .version = "2.31.0", .ecosystem = .pypi, .path = "usr/lib/python3/dist-packages/requests-2.31.0.dist-info/METADATA" },
+    };
+    const findings = [_]types.Finding{
+        .{ .package = packages[1], .vulns = &.{.{ .id = "CVE-2024-0001" }} },
+    };
+    try writeJson(&out.writer, .{
+        .packages = &packages,
+        .findings = &findings,
+        .layers_scanned = 2,
+    });
+    const text = out.written();
+
+    // `packages[]` sits between `package_count` and `findings` and has one
+    // entry per inventoried package, vulnerable or not.
+    const count_pos = std.mem.indexOf(u8, text, "\"package_count\": 3").?;
+    const packages_pos = std.mem.indexOf(u8, text, "\"packages\": [").?;
+    const findings_pos = std.mem.indexOf(u8, text, "\"findings\": [").?;
+    try std.testing.expect(count_pos < packages_pos and packages_pos < findings_pos);
+
+    const Parsed = struct {
+        package_count: usize,
+        packages: []const types.Package,
+        findings: []const types.Finding,
+    };
+    const parsed = try std.json.parseFromSlice(Parsed, gpa, text, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try std.testing.expectEqual(parsed.value.package_count, parsed.value.packages.len);
+    try std.testing.expectEqual(@as(usize, 3), parsed.value.packages.len);
+    try std.testing.expectEqualStrings("bash", parsed.value.packages[0].name);
+    try std.testing.expectEqual(types.Ecosystem.rpm, parsed.value.packages[0].ecosystem);
+    try std.testing.expectEqual(@as(?u32, 0), parsed.value.packages[0].epoch);
+    try std.testing.expectEqualStrings("x86_64", parsed.value.packages[0].arch);
+    try std.testing.expectEqualStrings("openssl", parsed.value.packages[1].source_name.?);
+    try std.testing.expectEqualStrings(packages[2].path, parsed.value.packages[2].path);
+    // Same shape as findings[].package: the vulnerable package round-trips
+    // identically through both keys.
+    try std.testing.expectEqualStrings(parsed.value.findings[0].package.name, parsed.value.packages[1].name);
+    try std.testing.expectEqualStrings(parsed.value.findings[0].package.version, parsed.value.packages[1].version);
 }
 
 test "writeJson includes each finding's package.path (FR-006)" {

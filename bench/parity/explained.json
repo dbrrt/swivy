@@ -1,0 +1,666 @@
+[
+  {
+    "image": "*",
+    "package": "*",
+    "class": "id_spelling",
+    "reason": "z2 reports the OSV.dev primary id (UBUNTU-CVE-*, DEBIAN-CVE-*, GO-*, PYSEC-*, RUSTSEC-*, ...) and carries the CVE/GHSA as an alias; Trivy reports the CVE (or GHSA when no CVE exists). The advisory is the same one after alias folding."
+  },
+  {
+    "image": "*",
+    "package": "*",
+    "id": "TEMP-*",
+    "class": "missing_finding",
+    "reason": "Debian security-tracker temporary identifiers (issues with no CVE assigned) exist only in Trivy's Debian feed; OSV.dev's Debian ecosystem does not export them."
+  },
+  {
+    "image": "*",
+    "package": "*",
+    "id": "DLA-*",
+    "class": "missing_finding",
+    "reason": "OSV.dev's Debian export lags the Debian LTS advisory feed: the 2026-09-25 dump ends at DLA-4519-1 while Trivy (reading the tracker directly) reports DLA-4726-1, DLA-4783-1 and DLA-4792-1 for bookworm packages (ca-certificates, liblzma5, tzdata). These no-CVE advisories cannot be matched from OSV data."
+  },
+  {
+    "image": "*",
+    "package": "*",
+    "id": "DSA-*",
+    "class": "extra_finding",
+    "reason": "OSV.dev's Debian ecosystem carries every DSA as its own advisory next to the DEBIAN-CVE-* entry for each CVE it fixes; the DSA lists those CVEs under `upstream`, not `aliases`, so it cannot be folded. Trivy reports only the CVE, which z2 also reports (matched through DEBIAN-CVE-*), so the DSA is a duplicate of a finding both tools agree on."
+  },
+  {
+    "image": "*",
+    "package": "*",
+    "id": "USN-*",
+    "class": "extra_finding",
+    "reason": "OSV.dev's Ubuntu ecosystem carries every Ubuntu Security Notice as its own advisory next to the UBUNTU-CVE-* entry for each CVE it fixes (the USN lists them under `upstream`, not `aliases`). Trivy reports only the CVE, which z2 also reports through UBUNTU-CVE-*, so the USN duplicates a finding both tools agree on."
+  },
+  {
+    "image": "*",
+    "package": "*",
+    "id": "RHSA-*",
+    "class": "extra_finding",
+    "reason": "OSV.dev's Red Hat ecosystem is Red Hat's errata feed: each RHSA is one advisory with a fixed version and lists the CVEs it fixes under `upstream`, not `aliases`, so it cannot be folded onto Trivy's per-CVE spelling. z2 reports the erratum the image is missing (here RHSA-2026:71585, libxml2 2.9.13-14.el9_8.4 < 2.9.13-14.el9_8.5, published 2026-09-25 10:15 UTC); Trivy lists the same CVEs (CVE-2026-74860, -86138, -86140, -86142..-86144) individually with status `affected` from its 06:36 UTC snapshot, which predates the erratum."
+  },
+  {
+    "image": "ubi9-minimal",
+    "package": "*",
+    "id": "CVE-*",
+    "class": "missing_finding",
+    "reason": "Trivy's Red Hat source (Red Hat's CSAF VEX/OVAL) tracks unfixed CVEs per package: all 194 of its ubi9-minimal findings carry status affected (178), will_not_fix (9) or under_investigation (7) and none has a FixedVersion. OSV.dev's Red Hat ecosystem contains only RHSA/RHBA/RHEA errata (22889/344/97 entries in the 2026-09-25 dump; every Red Hat:enterprise_linux:9 range has a fixed event, 0 of 42766 are unfixed), so an unfixed CVE is not representable there and z2 cannot report it. Any CVE that gains an erratum appears as an RHSA finding in z2 (see the RHSA-* entry)."
+  },
+  {
+    "image": "*",
+    "package": "libpam*",
+    "id": "CVE-2025-8941",
+    "class": "extra_finding",
+    "reason": "Debian's tracker marks pam in bookworm/trixie `undetermined` for this CVE; trivy-db skips `undetermined` entries (skipStatuses in pkg/vulnsrc/debian), OSV.dev's Debian export lists it as affected with no fixed version. Genuine feed divergence, not a matching bug."
+  },
+  {
+    "image": "*",
+    "package": "linux-libc-dev",
+    "id": "CVE-2020-0347",
+    "class": "extra_finding",
+    "reason": "Debian's tracker marks linux `undetermined` in every release for this CVE; trivy-db skips `undetermined` entries, OSV.dev's Debian export lists it as affected with no fixed version."
+  },
+  {
+    "image": "*",
+    "package": "linux-libc-dev",
+    "id": "CVE-2026-89773",
+    "class": "extra_finding",
+    "reason": "Debian's tracker marks linux `<not-affected>` (vulnerable code not present) in bookworm; trivy-db drops not-affected entries, OSV.dev's Debian export still lists the release as affected (introduced 0, no fixed event)."
+  },
+  {
+    "image": "*",
+    "package": "linux-libc-dev",
+    "id": "CVE-2026-74259",
+    "class": "extra_finding",
+    "reason": "Not in Debian's security tracker any more (the tracker page has no source-package entry, i.e. the id was withdrawn), so Trivy's feed has nothing; OSV.dev's DEBIAN-CVE-2026-74259 (modified 2026-09-14) still lists linux fixed in 6.1.180-1 and the rust image ships 6.1.106-3."
+  },
+  {
+    "image": "*",
+    "package": "linux-libc-dev",
+    "id": "CVE-2026-90168",
+    "class": "extra_finding",
+    "reason": "Not in Debian's security tracker any more (withdrawn id, no source-package entry on the tracker page); OSV.dev's DEBIAN-CVE-2026-90168 (modified 2026-09-18) still lists linux in bookworm as affected."
+  },
+  {
+    "image": "*",
+    "package": "*binutils*",
+    "id": "CVE-2026-19582",
+    "class": "extra_finding",
+    "reason": "Not in Debian's security tracker any more (withdrawn id); OSV.dev's DEBIAN-CVE-2026-19582 still lists binutils in bookworm as affected (urgency unimportant, no fixed version). Covers binutils, binutils-common, binutils-x86-64-linux-gnu and libbinutils."
+  },
+  {
+    "image": "*",
+    "package": "libctf*",
+    "id": "CVE-2026-19582",
+    "class": "extra_finding",
+    "reason": "Same advisory as the binutils entry above: libctf0/libctf-nobfd0 are built from the binutils source package."
+  },
+  {
+    "image": "*",
+    "package": "libgprofng0",
+    "id": "CVE-2026-19582",
+    "class": "extra_finding",
+    "reason": "Same advisory as the binutils entry above: libgprofng0 is built from the binutils source package."
+  },
+  {
+    "image": "*",
+    "package": "libsqlite3-0",
+    "id": "CVE-2026-39113",
+    "class": "extra_finding",
+    "reason": "Debian's tracker records the trixie fix (3.46.1-7+deb13u2, exactly the installed version) that OSV.dev's DEBIAN-CVE-2026-39113 export (modified 2026-09-14) has not picked up yet: its Debian:13 range still has no fixed event. Snapshot lag on the OSV side."
+  },
+  {
+    "image": "*",
+    "package": "*",
+    "path": "*/package-lock.json",
+    "class": "extra_package",
+    "reason": "z2 inventories package-lock.json files found anywhere in the image (spec 005; production entries only, dev entries are skipped like Trivy does). Trivy's image mode reads only installed artifacts (node_modules/*/package.json) and ignores lockfiles; `trivy fs` on the same directory reports these packages too."
+  },
+  {
+    "image": "*",
+    "package": "*",
+    "path": "*/package-lock.json",
+    "class": "extra_finding",
+    "reason": "Finding on a package z2 alone inventoried from a package-lock.json (see the extra_package entry for that path)."
+  },
+  {
+    "image": "*",
+    "package": "*",
+    "path": "*/Gemfile.lock",
+    "class": "extra_package",
+    "reason": "z2 inventories Gemfile.lock files found anywhere in the image (spec 005), here the development bundles vendored inside the rbs and typeprof gem directories. Trivy's image mode reads only installed artifacts (specifications/*.gemspec) and ignores lockfiles; `trivy fs` on the same directory reports these packages too."
+  },
+  {
+    "image": "*",
+    "package": "*",
+    "path": "*/Gemfile.lock",
+    "class": "extra_finding",
+    "reason": "Finding on a package z2 alone inventoried from a Gemfile.lock (see the extra_package entry for that path)."
+  },
+  {
+    "image": "*",
+    "package": "*",
+    "path": "*/Gemfile.lock",
+    "class": "version_mismatch",
+    "reason": "z2 lists a second version of a gem that a vendored Gemfile.lock pins (rbs/typeprof development bundles) next to the installed gemspec version Trivy and z2 both report; only the lockfile version differs."
+  },
+  {
+    "image": "*",
+    "package": "*",
+    "path": "*/package.json",
+    "class": "missing_package",
+    "reason": "Trivy's node-pkg analyzer reports every package.json that carries a name and a version, including unpublished project manifests (d3-pprof inside Go's vendored pprof, yarn's own manifest under /opt/yarn-*). z2 reads installed packages from node_modules/*/package.json and lockfiles only, to avoid matching private project names against the public npm ecosystem."
+  },
+  {
+    "image": "*",
+    "package": "*.jar",
+    "path": "*.jar",
+    "class": "extra_package",
+    "reason": "A jar with no pom.properties and no version in its file name (the JDK's jrt-fs.jar) is reported by z2 as `<file>.jar` version `unknown` so the report shows it was seen (spec 005 maven analyzer); Trivy drops jars it cannot identify offline (its SHA-1 lookup needs the Java DB)."
+  },
+  {
+    "image": "ruby",
+    "package": "resolv",
+    "id": "CVE-2026-8021?",
+    "class": "missing_finding",
+    "reason": "CVE-2026-80212 and CVE-2026-80213 (resolv 0.3.1) come from rubysec/ruby-advisory-db, Trivy's RubyGems source; the 2026-09-24 OSV.dev RubyGems dump has no GHSA for either yet (its only resolv advisory is GHSA-xh69-987w-hrp8/CVE-2025-24294, fixed in 0.3.1). Feed lag on the OSV side."
+  },
+  {
+    "image": "ubuntu",
+    "package": "*",
+    "id": "CVE-2026-76642",
+    "class": "extra_finding",
+    "reason": "util-linux on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: bsdutils, libblkid1, libmount1, libsmartcols1, libuuid1, mount, util-linux)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "*",
+    "id": "CVE-2026-76642",
+    "class": "extra_finding",
+    "reason": "util-linux on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: bsdutils, libblkid1, libmount1, libsmartcols1, libuuid1, login, mount, util-linux)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "*",
+    "id": "CVE-2026-78408",
+    "class": "extra_finding",
+    "reason": "util-linux on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: bsdutils, libblkid1, libmount1, libsmartcols1, libuuid1, mount, util-linux)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "*",
+    "id": "CVE-2026-78408",
+    "class": "extra_finding",
+    "reason": "util-linux on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: bsdutils, libblkid1, libmount1, libsmartcols1, libuuid1, login, mount, util-linux)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "*",
+    "id": "CVE-2026-78409",
+    "class": "extra_finding",
+    "reason": "util-linux on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: bsdutils, libblkid1, libmount1, libsmartcols1, libuuid1, mount, util-linux)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "*",
+    "id": "CVE-2026-78409",
+    "class": "extra_finding",
+    "reason": "util-linux on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: bsdutils, libblkid1, libmount1, libsmartcols1, libuuid1, login, mount, util-linux)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "*",
+    "id": "CVE-2026-78410",
+    "class": "extra_finding",
+    "reason": "util-linux on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: bsdutils, libblkid1, libmount1, libsmartcols1, libuuid1, mount, util-linux)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "*",
+    "id": "CVE-2026-78410",
+    "class": "extra_finding",
+    "reason": "util-linux on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: bsdutils, libblkid1, libmount1, libsmartcols1, libuuid1, login, mount, util-linux)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "coreutils",
+    "id": "CVE-2016-2781",
+    "class": "extra_finding",
+    "reason": "coreutils on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker marks the source package `ignored` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: coreutils)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "dash",
+    "id": "CVE-2026-91187",
+    "class": "extra_finding",
+    "reason": "dash on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: dash)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "dash",
+    "id": "CVE-2026-91187",
+    "class": "extra_finding",
+    "reason": "dash on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: dash)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "gcc-12-base",
+    "id": "CVE-2026-95619",
+    "class": "extra_finding",
+    "reason": "gcc-12 on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: gcc-12-base, libgcc-s1, libstdc++6)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libgcc-s1",
+    "id": "CVE-2026-95619",
+    "class": "extra_finding",
+    "reason": "gcc-12 on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: gcc-12-base, libgcc-s1, libstdc++6)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libstdc++6",
+    "id": "CVE-2026-95619",
+    "class": "extra_finding",
+    "reason": "gcc-12 on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: gcc-12-base, libgcc-s1, libstdc++6)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "gpgv",
+    "id": "CVE-2022-3219",
+    "class": "extra_finding",
+    "reason": "gnupg2 on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker marks the source package `ignored` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: gpgv)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libacl1",
+    "id": "CVE-2026-54369",
+    "class": "extra_finding",
+    "reason": "acl on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker marks the source package `ignored` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libacl1)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "libacl1",
+    "id": "CVE-2026-54369",
+    "class": "extra_finding",
+    "reason": "acl on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker marks the source package `ignored` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libacl1)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libacl1",
+    "id": "CVE-2026-54370",
+    "class": "extra_finding",
+    "reason": "acl on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker marks the source package `ignored` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libacl1)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "libacl1",
+    "id": "CVE-2026-54370",
+    "class": "extra_finding",
+    "reason": "acl on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker marks the source package `ignored` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libacl1)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libc-bin",
+    "id": "CVE-2016-20013",
+    "class": "extra_finding",
+    "reason": "glibc on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker marks the source package `ignored` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libc-bin, libc6)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libc6",
+    "id": "CVE-2016-20013",
+    "class": "extra_finding",
+    "reason": "glibc on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker marks the source package `ignored` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libc-bin, libc6)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libc-bin",
+    "id": "CVE-2026-8674",
+    "class": "extra_finding",
+    "reason": "glibc on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libc-bin, libc6)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libc6",
+    "id": "CVE-2026-8674",
+    "class": "extra_finding",
+    "reason": "glibc on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libc-bin, libc6)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "*",
+    "id": "CVE-2026-8674",
+    "class": "extra_finding",
+    "reason": "glibc on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libc-bin, libc-gconv-modules-extra, libc6, locales)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libc-bin",
+    "id": "CVE-2026-86805",
+    "class": "extra_finding",
+    "reason": "glibc on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libc-bin, libc6)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libc6",
+    "id": "CVE-2026-86805",
+    "class": "extra_finding",
+    "reason": "glibc on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libc-bin, libc6)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "*",
+    "id": "CVE-2026-86805",
+    "class": "extra_finding",
+    "reason": "glibc on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libc-bin, libc-gconv-modules-extra, libc6, locales)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libc-bin",
+    "id": "CVE-2026-95818",
+    "class": "extra_finding",
+    "reason": "glibc on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libc-bin, libc6)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libc6",
+    "id": "CVE-2026-95818",
+    "class": "extra_finding",
+    "reason": "glibc on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libc-bin, libc6)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "*",
+    "id": "CVE-2026-95818",
+    "class": "extra_finding",
+    "reason": "glibc on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libc-bin, libc-gconv-modules-extra, libc6, locales)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "*",
+    "id": "CVE-2018-5709",
+    "class": "extra_finding",
+    "reason": "krb5 on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker marks the source package `ignored` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libgssapi-krb5-2, libk5crypto3, libkrb5-3, libkrb5support0)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "*",
+    "id": "CVE-2024-10041",
+    "class": "extra_finding",
+    "reason": "pam on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker marks the source package `ignored` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libpam-modules, libpam-modules-bin, libpam-runtime, libpam0g)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libpcre2-8-0",
+    "id": "CVE-2026-86145",
+    "class": "extra_finding",
+    "reason": "pcre2 on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needed` (unfixed) for this release, a status trivy-db does import; Trivy's 2026-09-25 06:36 UTC DB does not carry it, so the tracker moved it there after that snapshot. Canonical's OSV export lists the release as affected. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libpcre2-8-0)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "libpcre2-8-0",
+    "id": "CVE-2026-86145",
+    "class": "extra_finding",
+    "reason": "pcre2 on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libpcre2-8-0)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libpcre2-8-0",
+    "id": "CVE-2026-89156",
+    "class": "extra_finding",
+    "reason": "pcre2 on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libpcre2-8-0)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "libpcre2-8-0",
+    "id": "CVE-2026-89156",
+    "class": "extra_finding",
+    "reason": "pcre2 on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libpcre2-8-0)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libpcre2-8-0",
+    "id": "CVE-2026-89157",
+    "class": "extra_finding",
+    "reason": "pcre2 on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libpcre2-8-0)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "libpcre2-8-0",
+    "id": "CVE-2026-89157",
+    "class": "extra_finding",
+    "reason": "pcre2 on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libpcre2-8-0)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libpcre2-8-0",
+    "id": "CVE-2026-89158",
+    "class": "extra_finding",
+    "reason": "pcre2 on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libpcre2-8-0)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "libpcre2-8-0",
+    "id": "CVE-2026-89158",
+    "class": "extra_finding",
+    "reason": "pcre2 on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libpcre2-8-0)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libpcre2-8-0",
+    "id": "CVE-2026-89160",
+    "class": "extra_finding",
+    "reason": "pcre2 on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libpcre2-8-0)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "libpcre2-8-0",
+    "id": "CVE-2026-89160",
+    "class": "extra_finding",
+    "reason": "pcre2 on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libpcre2-8-0)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libpcre2-8-0",
+    "id": "CVE-2026-89161",
+    "class": "extra_finding",
+    "reason": "pcre2 on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needed` (unfixed) for this release, a status trivy-db does import; Trivy's 2026-09-25 06:36 UTC DB does not carry it, so the tracker moved it there after that snapshot. Canonical's OSV export lists the release as affected. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libpcre2-8-0)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "libpcre2-8-0",
+    "id": "CVE-2026-89161",
+    "class": "extra_finding",
+    "reason": "pcre2 on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needed` (unfixed) for this release, a status trivy-db does import; Trivy's 2026-09-25 06:36 UTC DB does not carry it, so the tracker moved it there after that snapshot. Canonical's OSV export lists the release as affected. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libpcre2-8-0)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libpcre2-8-0",
+    "id": "CVE-2026-89162",
+    "class": "extra_finding",
+    "reason": "pcre2 on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libpcre2-8-0)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "libpcre2-8-0",
+    "id": "CVE-2026-89162",
+    "class": "extra_finding",
+    "reason": "pcre2 on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libpcre2-8-0)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "libpcre3",
+    "id": "CVE-2017-11164",
+    "class": "extra_finding",
+    "reason": "pcre3 on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker marks the source package `ignored` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libpcre3)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "perl-base",
+    "id": "CVE-2023-31486",
+    "class": "extra_finding",
+    "reason": "perl on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker marks the source package `ignored` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: perl-base)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "perl-base",
+    "id": "CVE-2023-47039",
+    "class": "extra_finding",
+    "reason": "perl on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker marks the source package `ignored` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: perl-base)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "perl-base",
+    "id": "CVE-2025-15649",
+    "class": "extra_finding",
+    "reason": "perl on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: perl-base)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "perl-base",
+    "id": "CVE-2025-15649",
+    "class": "extra_finding",
+    "reason": "perl on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: perl-base)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "perl-base",
+    "id": "CVE-2026-42497",
+    "class": "extra_finding",
+    "reason": "perl on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: perl-base)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "perl-base",
+    "id": "CVE-2026-42497",
+    "class": "extra_finding",
+    "reason": "perl on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: perl-base)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "perl-base",
+    "id": "CVE-2026-48959",
+    "class": "extra_finding",
+    "reason": "perl on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: perl-base)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "perl-base",
+    "id": "CVE-2026-48959",
+    "class": "extra_finding",
+    "reason": "perl on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: perl-base)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "perl-base",
+    "id": "CVE-2026-48961",
+    "class": "extra_finding",
+    "reason": "perl on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: perl-base)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "perl-base",
+    "id": "CVE-2026-48961",
+    "class": "extra_finding",
+    "reason": "perl on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: perl-base)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "perl-base",
+    "id": "CVE-2026-48962",
+    "class": "extra_finding",
+    "reason": "perl on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: perl-base)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "perl-base",
+    "id": "CVE-2026-48962",
+    "class": "extra_finding",
+    "reason": "perl on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: perl-base)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "perl-base",
+    "id": "CVE-2026-7017",
+    "class": "extra_finding",
+    "reason": "perl on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: perl-base)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "perl-base",
+    "id": "CVE-2026-7017",
+    "class": "extra_finding",
+    "reason": "perl on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: perl-base)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "perl-base",
+    "id": "CVE-2026-82560",
+    "class": "extra_finding",
+    "reason": "perl on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: perl-base)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "perl-base",
+    "id": "CVE-2026-82560",
+    "class": "extra_finding",
+    "reason": "perl on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: perl-base)"
+  },
+  {
+    "image": "ubuntu",
+    "package": "perl-base",
+    "id": "CVE-2026-9538",
+    "class": "extra_finding",
+    "reason": "perl on Ubuntu 22.04 (jammy): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: perl-base)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "perl-base",
+    "id": "CVE-2026-9538",
+    "class": "extra_finding",
+    "reason": "perl on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: perl-base)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "libexpat1",
+    "id": "CVE-2026-93990",
+    "class": "extra_finding",
+    "reason": "expat on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libexpat1)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "libp11-kit0",
+    "id": "CVE-2026-18938",
+    "class": "extra_finding",
+    "reason": "p11-kit on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libp11-kit0, p11-kit, p11-kit-modules)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "p11-kit",
+    "id": "CVE-2026-18938",
+    "class": "extra_finding",
+    "reason": "p11-kit on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libp11-kit0, p11-kit, p11-kit-modules)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "p11-kit-modules",
+    "id": "CVE-2026-18938",
+    "class": "extra_finding",
+    "reason": "p11-kit on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: libp11-kit0, p11-kit, p11-kit-modules)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "rust-coreutils",
+    "id": "CVE-2026-93658",
+    "class": "extra_finding",
+    "reason": "rust-coreutils on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: rust-coreutils)"
+  },
+  {
+    "image": "eclipse-temurin",
+    "package": "wget",
+    "id": "CVE-2026-16599",
+    "class": "extra_finding",
+    "reason": "wget on Ubuntu 26.04 (resolute): Ubuntu's CVE tracker has the source package at `needs-triage` for this release; trivy-db imports only needed/deferred/pending/released statuses, while Canonical's OSV export lists the release as affected with no fixed version. (verified against ubuntu.com/security/cves on 2026-09-25; binaries: wget)"
+  }
+]

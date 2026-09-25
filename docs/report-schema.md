@@ -233,6 +233,27 @@ no single comparator to rank the two candidates against each other; the
 first one found (JSON array order) wins rather than guessing which scheme
 should take precedence.
 
+## schema_version 2 additions (spec 007, real-world validation)
+
+Still version 2: both changes below are additive.
+
+### Top-level `packages` array (`src/report.zig`)
+
+| Key        | Type               | Notes |
+|------------|--------------------|-------|
+| `packages` | array of `Package` | **Always present** (empty array when nothing was inventoried). Every package the scan found, vulnerable or not, one entry per `(name, version, path)` as the analyzers produced it, in the same shape as `findings[].package` (`name`, `version`, `ecosystem`, `epoch`, `arch`, `path`, `source_name`, `source_version`). `package_count` is kept for version-1 readers and always equals `packages.length`. |
+
+It sits between `package_count` and `findings`. The Trivy parity harness
+(`bench/parity`) diffs this list name-by-name and version-by-version
+against Trivy's `--list-all-pkgs` output; a CycloneDX consumer already had
+the same data through `--format cyclonedx`.
+
+### `Timings` gains `bytes_downloaded` (`src/scanner.zig`, `src/main.zig`)
+
+| Key                | Type              | Notes |
+|--------------------|-------------------|-------|
+| `bytes_downloaded` | integer or `null` | Compressed layer bytes a registry pull consumed (zocker's per-layer `LayerResult.bytes`, summed after the pull). `null` for a `--tar`/`--oci-layout`/`--from docker` scan, which downloads nothing. Only present with `--timings`, like every other `Timings` field. The live benchmark (`just bench-live`) records it as "bytes downloaded". |
+
 ## SARIF / CycloneDX
 
 `--format sarif` (SARIF 2.1.0) and `--format cyclonedx` (CycloneDX 1.6)

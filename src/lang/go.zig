@@ -259,7 +259,7 @@ fn parseBuildInfoBlob(gpa: std.mem.Allocator, path: []const u8, section: []const
     if (flags & flags_version_inl == 0) return &.{}; // pre-1.18 pointer format: unsupported this wave
 
     var pos = hdr_off + buildinfo_header_size;
-    _ = readVarintString(section, &pos) orelse return &.{}; // version string: not needed this wave
+    const go_version = readVarintString(section, &pos) orelse return &.{};
     var mod = readVarintString(section, &pos) orelse return &.{};
 
     // The linker frames modinfo with a 16-byte sentinel on each side
@@ -274,7 +274,88 @@ fn parseBuildInfoBlob(gpa: std.mem.Allocator, path: []const u8, section: []const
         return &.{};
     }
 
-    return parseModInfo(gpa, path, mod);
+    var packages: std.ArrayList(types.Package) = .fromOwnedSlice(try parseModInfo(gpa, path, mod));
+    errdefer packages.deinit(gpa);
+    // Spec 007 T005: the toolchain that built the binary is a dependency
+    // too — OSV's Go ecosystem files standard-library advisories under the
+    // package name `stdlib` (GO-2025-3447 and friends, most of them CVEs),
+    // and Trivy reports exactly this pseudo-package per Go binary. Without
+    // it a golang:1.22 image missed ~50 stdlib CVEs per binary.
+    if (try stdlibPackage(gpa, path, go_version)) |stdlib| try packages.append(gpa, stdlib);
+    return packages.toOwnedSlice(gpa);
+}
+
+/// The `stdlib` pseudo-package for the Go release string the linker
+/// recorded (`go1.22.12`), or `null` for a version this cannot name: a
+/// `devel` toolchain build (`devel go1.24-abcdef ...`), or anything not of
+/// the shape `go<digits>...`. The reported version is Trivy's spelling —
+/// `v` plus the release with the `go` prefix dropped — normalised to a
+/// full semver triple so OSV's SEMVER ranges (`1.22.0`, `1.22.7`, ...)
+/// compare against it: `go1.22` becomes `v1.22.0` and a pre-release
+/// `go1.22rc1` becomes `v1.22.0-rc1`.
+fn stdlibPackage(gpa: std.mem.Allocator, path: []const u8, go_version: []const u8) !?types.Package {
+    if (!std.mem.startsWith(u8, go_version, "go")) return null;
+    const rest = go_version["go".len..];
+    if (rest.len == 0 or !std.ascii.isDigit(rest[0])) return null;
+    // `go1.22.12 X:nocoverageredesign` — experiment suffixes are separated
+    // by a space; keep the release part only.
+    const release = if (std.mem.indexOfScalar(u8, rest, ' ')) |sp| rest[0..sp] else rest;
+
+    // Split into the leading dotted numeric run and whatever follows
+    // (`rc1`, `beta2`, or nothing).
+    var numeric_end: usize = 0;
+    while (numeric_end < release.len and (std.ascii.isDigit(release[numeric_end]) or release[numeric_end] == '.')) : (numeric_end += 1) {}
+    const numeric = std.mem.trimEnd(u8, release[0..numeric_end], ".");
+    const suffix = release[numeric_end..];
+    if (numeric.len == 0) return null;
+    const dots = std.mem.count(u8, numeric, ".");
+    if (dots > 2) return null;
+
+    var version: std.ArrayList(u8) = .empty;
+    errdefer version.deinit(gpa);
+    try version.append(gpa, 'v');
+    try version.appendSlice(gpa, numeric);
+    if (dots == 0) try version.appendSlice(gpa, ".0");
+    if (dots <= 1) try version.appendSlice(gpa, ".0");
+    if (suffix.len > 0) {
+        try version.append(gpa, '-');
+        try version.appendSlice(gpa, suffix);
+    }
+    return .{
+        .name = try gpa.dupe(u8, "stdlib"),
+        .version = try version.toOwnedSlice(gpa),
+        .ecosystem = .go,
+        .path = try gpa.dupe(u8, path),
+    };
+}
+
+test "stdlibPackage: release, major-only, pre-release, experiment suffix, devel" {
+    const gpa = testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const cases = [_]struct { in: []const u8, want: ?[]const u8 }{
+        .{ .in = "go1.22.12", .want = "v1.22.12" },
+        .{ .in = "go1.22", .want = "v1.22.0" },
+        .{ .in = "go1.22rc1", .want = "v1.22.0-rc1" },
+        .{ .in = "go1.21beta2", .want = "v1.21.0-beta2" },
+        .{ .in = "go1.22.12 X:nocoverageredesign", .want = "v1.22.12" },
+        .{ .in = "devel go1.24-1234abcd Mon Jan 1 00:00:00 2024 +0000", .want = null },
+        .{ .in = "", .want = null },
+        .{ .in = "gox", .want = null },
+    };
+    for (cases) |case| {
+        const pkg = try stdlibPackage(arena, "usr/bin/app", case.in);
+        if (case.want) |want| {
+            try testing.expectEqualStrings("stdlib", pkg.?.name);
+            try testing.expectEqualStrings(want, pkg.?.version);
+            try testing.expectEqual(types.Ecosystem.go, pkg.?.ecosystem);
+            try testing.expectEqualStrings("usr/bin/app", pkg.?.path);
+        } else {
+            try testing.expect(pkg == null);
+        }
+    }
 }
 
 /// Reads a Go-style (`encoding/binary.Uvarint`) unsigned LEB128 length
@@ -389,6 +470,7 @@ test "parseGoBinary reads a real go.buildinfo blob from a synthetic ELF containe
 
     var found_main = false;
     var found_dep = false;
+    var found_stdlib = false;
     for (pkgs) |p| {
         try testing.expectEqual(types.Ecosystem.go, p.ecosystem);
         try testing.expectEqualStrings("usr/bin/hello", p.path);
@@ -400,9 +482,16 @@ test "parseGoBinary reads a real go.buildinfo blob from a synthetic ELF containe
             found_dep = true;
             try testing.expectEqualStrings("v0.28.0", p.version);
         }
+        // The fixture was built by go1.25.1 (see the comment above): the
+        // toolchain shows up as the `stdlib` pseudo-package (spec 007 T005).
+        if (std.mem.eql(u8, p.name, "stdlib")) {
+            found_stdlib = true;
+            try testing.expectEqualStrings("v1.25.1", p.version);
+        }
     }
     try testing.expect(found_main);
     try testing.expect(found_dep);
+    try testing.expect(found_stdlib);
 }
 
 // `testdata/lang/go/macho-buildinfo.bin`: the identical real build-info

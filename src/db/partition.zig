@@ -258,7 +258,19 @@ fn partitionAdvisory(
                 stats.dropped_git_ranges += 1;
                 continue;
             }
-            const scheme: Scheme = if (std.mem.eql(u8, range.type, "SEMVER")) .semver else native_scheme;
+            // A `SEMVER` range takes the strict semver scheme — except for
+            // Go, whose native `gomod` scheme *is* semver plus the `v`
+            // prefix and the shorthand Go module versions carry: every Go
+            // advisory in OSV is `SEMVER`-typed, and an installed Go
+            // module (or the `stdlib` pseudo-package) is always spelled
+            // `v1.22.12`, which the strict encoder rejects. Spec 007 T005
+            // found this made every Go package "unresolvable" on the
+            // local-db path (golang:1.22 matched 0 of Trivy's 52 stdlib
+            // CVEs). Any other base ecosystem keeps strict semver.
+            const scheme: Scheme = if (std.mem.eql(u8, range.type, "SEMVER"))
+                (if (native_scheme == .gomod) .gomod else .semver)
+            else
+                native_scheme;
             if (scheme == .none) continue; // §6.1: scheme 0 rows carry no RANGE row.
             try sweepRange(gpa, sa, scheme, range.events, &rows, stats);
         }
@@ -388,19 +400,73 @@ fn flattenEvents(sa: std.mem.Allocator, raw: []const OsvEvent) ![]Event {
 }
 
 /// Stable insertion sort by the scheme's native `compare` (event counts per
-/// range are tiny — almost always 1-4 — so O(nÂ²) is irrelevant; stability
+/// range are tiny — almost always 1-4 — so O(n²) is irrelevant; stability
 /// matters for OSV's "should be sorted" events that already arrive in file
 /// order and must not be needlessly reordered when they compare equal).
+///
+/// The literal `"0"` is OSV's "since the beginning" sentinel, not a
+/// version, and sorts first unconditionally (`eventLessThan`): under
+/// semver/gomod a pre-release of 0.0.0 — every Go pseudo-version
+/// `0.0.0-2022...-abcdef` — compares *below* `0` (= `0.0.0`), so ordering
+/// by `compare` alone put `fixed 0.0.0-20220412211240-33da011f77ad`
+/// ahead of `introduced 0`, the sweep then closed an interval from below
+/// nothing and left `introduced 0` pending as an unbounded `.open` row,
+/// and every version of golang.org/x/sys matched CVE-2022-29526 (spec 007
+/// T005, eclipse-temurin's pebble binary at v0.47.0).
 fn stableSortEvents(scheme: Scheme, events: []Event) void {
     var i: usize = 1;
     while (i < events.len) : (i += 1) {
         const key = events[i];
         var j = i;
-        while (j > 0 and scheme_mod.compare(scheme, events[j - 1].value, key.value) == .gt) : (j -= 1) {
+        while (j > 0 and eventLessThan(scheme, key.value, events[j - 1].value)) : (j -= 1) {
             events[j] = events[j - 1];
         }
         events[j] = key;
     }
+}
+
+/// `a < b` for the sweep's sort: the `"0"` sentinel is below everything
+/// (and equal only to itself), otherwise the scheme's native order.
+fn eventLessThan(scheme: Scheme, a: []const u8, b: []const u8) bool {
+    const a_zero = std.mem.eql(u8, a, "0");
+    const b_zero = std.mem.eql(u8, b, "0");
+    if (a_zero or b_zero) return a_zero and !b_zero;
+    return scheme_mod.compare(scheme, a, b) == .lt;
+}
+
+test "sweepRange: `introduced 0` stays first even when the fix is a pre-release of 0.0.0 (spec 007 T005)" {
+    const gpa = testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const sa = arena_state.allocator();
+
+    // GHSA-p782-xgp4-8hr8 / GO-2022-0493 on golang.org/x/sys, verbatim.
+    const events = [_]OsvEvent{
+        .{ .introduced = "0" },
+        .{ .fixed = "0.0.0-20220412211240-33da011f77ad" },
+    };
+    var rows: std.ArrayList(Row) = .empty;
+    var stats: Stats = .{};
+    try sweepRange(sa, sa, .gomod, &events, &rows, &stats);
+    // Exactly one interval, `[0, fixed)`: lower bound unbounded, upper the
+    // pseudo-version, and no dangling `.open` row.
+    try testing.expectEqual(@as(usize, 1), rows.items.len);
+    try testing.expectEqual(format.RangeKind.fixed, rows.items[0].kind);
+    try testing.expect(rows.items[0].lo_raw == null);
+    try testing.expectEqualStrings("0.0.0-20220412211240-33da011f77ad", rows.items[0].hi_raw.?);
+    try testing.expect(rows.items[0].hi_key != null);
+
+    // The same shape under strict semver (an npm advisory fixed in a 0.0.0
+    // pre-release) and with the events given out of order.
+    const reversed = [_]OsvEvent{
+        .{ .fixed = "0.0.0-beta.1" },
+        .{ .introduced = "0" },
+    };
+    var rows2: std.ArrayList(Row) = .empty;
+    try sweepRange(sa, sa, .semver, &reversed, &rows2, &stats);
+    try testing.expectEqual(@as(usize, 1), rows2.items.len);
+    try testing.expectEqual(format.RangeKind.fixed, rows2.items[0].kind);
+    try testing.expect(rows2.items[0].lo_raw == null);
 }
 
 fn sweepRange(
@@ -736,8 +802,42 @@ test "partitionEntries: GIT range is dropped and counted" {
             try partitionEntries(gpa2, gpa2, fr, entries, &out, &stats);
             try testing.expectEqual(@as(u32, 1), stats.dropped_git_ranges);
             try testing.expectEqual(@as(usize, 1), out.items[0].rows.len);
-            try testing.expectEqual(Scheme.semver, out.items[0].rows[0].scheme);
+            // A Go SEMVER range is stored under Go's own scheme (spec 007 T005).
+            try testing.expectEqual(Scheme.gomod, out.items[0].rows[0].scheme);
         }
     };
     try withZip(gpa, io, &.{.{ .name = "GHSA-2.json", .data = adv }}, Cb.run);
+}
+
+test "partitionEntries: SEMVER ranges use gomod for Go and strict semver elsewhere (spec 007 T005)" {
+    const gpa = testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // Shape of GO-2025-3563 (stdlib, CVE-2025-22871) and of an npm advisory.
+    const go_adv =
+        \\{"id":"GO-2025-3563","modified":"2025-04-08T00:00:00Z","affected":[{"package":{"ecosystem":"Go","name":"stdlib"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.23.8"},{"introduced":"1.24.0-0"},{"fixed":"1.24.2"}]}]}]}
+    ;
+    const npm_adv =
+        \\{"id":"GHSA-npm-1","modified":"2025-04-08T00:00:00Z","affected":[{"package":{"ecosystem":"npm","name":"lodash"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"4.17.21"}]}]}]}
+    ;
+    const Cb = struct {
+        fn run(gpa2: std.mem.Allocator, fr: *Io.File.Reader, entries: []const zipcd.Entry) !void {
+            var out: std.ArrayList(Record) = .empty;
+            defer out.deinit(gpa2);
+            var stats: Stats = .{};
+            try partitionEntries(gpa2, gpa2, fr, entries, &out, &stats);
+            try testing.expectEqual(@as(usize, 2), out.items.len);
+            for (out.items) |rec| {
+                try testing.expect(rec.rows.len >= 1);
+                const want: Scheme = if (std.mem.eql(u8, rec.name, "stdlib")) .gomod else .semver;
+                for (rec.rows) |row| try testing.expectEqual(want, row.scheme);
+            }
+            // Every stdlib bound encoded (the `1.24.0-0` pre-release marker included):
+            // nothing fell back to a raw row.
+            try testing.expectEqual(@as(u32, 0), stats.raw_fallback_rows);
+        }
+    };
+    try withZip(gpa, io, &.{ .{ .name = "GO-2025-3563.json", .data = go_adv }, .{ .name = "GHSA-npm-1.json", .data = npm_adv } }, Cb.run);
 }

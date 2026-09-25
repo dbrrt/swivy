@@ -312,16 +312,27 @@ fn runStatus(
     const fresh = age_ns <= max_age_ns;
 
     var age_buf: [32]u8 = undefined;
+    var built_buf: [iso8601_len]u8 = undefined;
     try stdout.print("generation:  {d}\n", .{m.header.generation});
     try stdout.print("previous:    {d}\n", .{m.header.previous_generation});
+    // `built:` is the absolute counterpart of the relative `age:` line
+    // (spec 007 FR-003): a parity/benchmark report that records the
+    // snapshot this database represents needs a date that still means
+    // the same thing tomorrow.
+    try stdout.print("built:       {s}\n", .{formatIso8601(&built_buf, m.header.built_unix_ns / std.time.ns_per_s)});
     try stdout.print("age:         {s} ago{s}\n", .{ formatAge(&age_buf, age_ns), if (fresh) "" else " (STALE)" });
     try stdout.print("ecosystems:\n", .{});
     for (m.base_ecos) |row| {
         const name = try m.name(row.name_off);
         const status_name: []const u8 = if (format.baseEcoStatusOf(row.status)) |s| @tagName(s) else |_| "unknown";
+        // `upstream=` is OSV.dev's `Last-Modified` for this ecosystem's
+        // `all.zip` (the actual advisory snapshot date, which can be older
+        // than `built:`), or `-` when the server sent none.
+        var upstream_buf: [iso8601_len]u8 = undefined;
+        const upstream: []const u8 = if (row.upstream_last_modified_unix > 0) formatIso8601(&upstream_buf, row.upstream_last_modified_unix) else "-";
         try stdout.print(
-            "  {s:<14} status={s:<28} shards={d:<4} advisories={d:<6} packages={d:<7} ranges={d:<7} dropped_git_ranges={d:<4} raw_fallback_rows={d}\n",
-            .{ name, status_name, row.shard_count, row.advisory_count, row.package_count, row.range_count, row.dropped_git_ranges, row.raw_fallback_rows },
+            "  {s:<14} status={s:<28} shards={d:<4} advisories={d:<6} packages={d:<7} ranges={d:<7} dropped_git_ranges={d:<4} raw_fallback_rows={d:<6} upstream={s}\n",
+            .{ name, status_name, row.shard_count, row.advisory_count, row.package_count, row.range_count, row.dropped_git_ranges, row.raw_fallback_rows, upstream },
         );
     }
     if (show_ecosystems) {
@@ -339,6 +350,37 @@ fn noDatabase(stdout: *Io.Writer, dir_path: []const u8) !u8 {
     try stdout.print("no database at {s} - run `z2 db update`\n", .{dir_path});
     try stdout.flush();
     return 1;
+}
+
+/// `"YYYY-MM-DDTHH:MM:SSZ"` is exactly 20 bytes.
+const iso8601_len = 20;
+
+/// Renders a Unix timestamp (seconds, UTC) as ISO-8601
+/// `YYYY-MM-DDTHH:MM:SSZ` for `db status`'s `built:`/`upstream=` fields.
+/// The same epoch-seconds breakdown `main.zig`'s `nowIso8601` uses for
+/// CycloneDX; duplicated here because that helper lives in the executable
+/// module (and formats "now"), while this one lives in the library and
+/// formats a stored instant.
+fn formatIso8601(buf: *[iso8601_len]u8, unix_secs: u64) []const u8 {
+    const epoch_secs: std.time.epoch.EpochSeconds = .{ .secs = unix_secs };
+    const year_day = epoch_secs.getEpochDay().calculateYearDay();
+    const month_day = year_day.calculateMonthDay();
+    const day_secs = epoch_secs.getDaySeconds();
+    return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}Z", .{
+        year_day.year,
+        month_day.month.numeric(),
+        month_day.day_index + 1,
+        day_secs.getHoursIntoDay(),
+        day_secs.getMinutesIntoHour(),
+        day_secs.getSecondsIntoMinute(),
+    }) catch unreachable;
+}
+
+test "formatIso8601: epoch, a leap day, and a late-2026 instant" {
+    var buf: [iso8601_len]u8 = undefined;
+    try std.testing.expectEqualStrings("1970-01-01T00:00:00Z", formatIso8601(&buf, 0));
+    try std.testing.expectEqualStrings("2024-02-29T23:59:59Z", formatIso8601(&buf, 1709251199));
+    try std.testing.expectEqualStrings("2026-09-25T11:27:01Z", formatIso8601(&buf, 1790335621));
 }
 
 /// Renders `ns` as a compact "‹n›d‹n›h" / "‹n›h‹n›m" / "‹n›m" / "‹n›s"
@@ -788,7 +830,11 @@ test "run: db update then db status/verify against a real fixture db built via r
         const code = try run(arena, io, &args, &map, &out);
         try testing.expectEqual(@as(u8, 0), code);
         try testing.expect(std.mem.indexOf(u8, out.buffered(), "generation:  1") != null);
+        // `built_unix_ns == 0` renders as the epoch; the fixture carries
+        // no upstream Last-Modified, so `upstream=-`.
+        try testing.expect(std.mem.indexOf(u8, out.buffered(), "built:       1970-01-01T00:00:00Z") != null);
         try testing.expect(std.mem.indexOf(u8, out.buffered(), "Debian") != null);
+        try testing.expect(std.mem.indexOf(u8, out.buffered(), "upstream=-") != null);
     }
     {
         var out_buf: [8192]u8 = undefined;

@@ -76,8 +76,14 @@ const RouteEntry = struct {
     /// Row index into `db.manifest.shards`.
     shard_row_idx: u32,
     /// `null` means the bare base ecosystem was queried: match every run
-    /// of the package, not just one exact ecosystem (design.md §4.3).
+    /// of the package, not just one exact ecosystem (design.md §4.3) —
+    /// unless `eco_ids` narrows it.
     eco_id: ?u16,
+    /// Non-empty only for a prefix resolution (`reader.Db.
+    /// resolveEcosystemPrefix`, spec 007 T005): the exact ecosystems a run
+    /// may belong to, e.g. every channel of `Red Hat:enterprise_linux:9`.
+    /// Consulted only when `eco_id` is null.
+    eco_ids: []const u16 = &.{},
     name: []const u8,
 };
 
@@ -109,7 +115,15 @@ fn routeTaskFallible(db: *const reader.Db, packages: []const types.Package, lo: 
     const arena = slot.arena.allocator();
     for (packages[lo..hi], lo..) |pkg, i| {
         const eco_str = try queryEcosystemString(arena, pkg, os_release);
-        const res = db.resolveEcosystem(eco_str) orelse {
+        // Exact name, then bare base name, then a stream prefix that
+        // expands to several exact ecosystems (spec 007 T005; see
+        // `reader.Db.resolveEcosystemPrefix`).
+        var eco_ids: []const u16 = &.{};
+        const res: reader.EcoResolution = db.resolveEcosystem(eco_str) orelse blk: {
+            if (try db.resolveEcosystemPrefix(arena, eco_str)) |pre| {
+                eco_ids = pre.eco_ids;
+                break :blk .{ .base_eco_id = pre.base_eco_id, .eco_id = null };
+            }
             slot.unresolved += 1;
             std.log.warn("db match: unresolved ecosystem string \"{s}\"", .{eco_str});
             continue;
@@ -132,6 +146,7 @@ fn routeTaskFallible(db: *const reader.Db, packages: []const types.Package, lo: 
             .pkg_index = i,
             .shard_row_idx = shard_row,
             .eco_id = res.eco_id,
+            .eco_ids = eco_ids,
             .name = owned_name,
         });
     }
@@ -348,6 +363,8 @@ fn matchOnePackage(
         const run = try checkedRow(format.RunRow, shard, bits, .runs, p.run_first + ri);
         if (entry.eco_id) |want| {
             if (run.eco_id != want) continue;
+        } else if (entry.eco_ids.len > 0) {
+            if (std.mem.indexOfScalar(u16, entry.eco_ids, run.eco_id) == null) continue;
         }
 
         var xi: u32 = 0;
@@ -617,6 +634,7 @@ pub fn match(
                     .pkg_index = e.pkg_index,
                     .shard_row_idx = e.shard_row_idx,
                     .eco_id = e.eco_id,
+                    .eco_ids = try arena.dupe(u16, e.eco_ids),
                     .name = try arena.dupe(u8, e.name),
                 };
                 idx += 1;
@@ -867,6 +885,87 @@ test "match: an unresolved ecosystem string is counted, never a silent miss (FR-
     const result = try match(arena, testing.allocator, io, &db, &packages, null, .{});
     try testing.expectEqual(@as(usize, 0), result.findings.len);
     try testing.expectEqual(@as(usize, 1), result.stats.unresolved_ecosystems);
+}
+
+test "match: a stream prefix resolves to every channel of that stream and nothing else (spec 007 T005, RHEL)" {
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    // OSV's real Red Hat naming: the RHEL 9 stream has one exact ecosystem
+    // per channel, and the EUS 9.4 stream its own set with different fixes.
+    _ = try testutil.buildFixtureDb(testing.allocator, io, tmp.dir, .{
+        .generation = 1,
+        .base_ecos = &.{.{
+            .name = "Red Hat",
+            .default_scheme = .rpm,
+            .ecos = &.{
+                .{ .name = "Red Hat:enterprise_linux:9::baseos", .scheme = .rpm },
+                .{ .name = "Red Hat:enterprise_linux:9::appstream", .scheme = .rpm },
+                .{ .name = "Red Hat:rhel_eus:9.4::baseos", .scheme = .rpm },
+            },
+            .packages = &.{
+                .{
+                    .name = "glibc",
+                    .runs = &.{
+                        // Fixed in the main stream at 2.34-100; the EUS 9.4 stream fixed it at 2.34-200.
+                        .{ .eco_id = 0, .scheme = .rpm, .ranges = &.{.{ .advisory = 0, .bound = .{ .fixed = "0:2.34-100.el9" }, .scheme = .rpm }} },
+                        .{ .eco_id = 2, .scheme = .rpm, .ranges = &.{.{ .advisory = 1, .bound = .{ .fixed = "0:2.34-200.el9_4" }, .scheme = .rpm }} },
+                    },
+                },
+                .{
+                    .name = "curl",
+                    .runs = &.{
+                        .{ .eco_id = 1, .scheme = .rpm, .ranges = &.{.{ .advisory = 2, .bound = .{ .fixed = "0:7.76.1-50.el9" }, .scheme = .rpm }} },
+                    },
+                },
+            },
+            .advisories = &.{ .{ .id = "RHSA-2026:0001" }, .{ .id = "RHSA-2026:0002" }, .{ .id = "RHSA-2026:0003" } },
+        }},
+    });
+
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try tmpDirPath(&path_buf, &tmp);
+    var db = try reader.open(testing.allocator, io, path, .{});
+    defer db.close();
+
+    var arena_instance: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    // `Red Hat:enterprise_linux:9` is neither an exact nor a base name:
+    // only the prefix step resolves it, to eco ids {0, 1}.
+    try testing.expect(db.resolveEcosystem("Red Hat:enterprise_linux:9") == null);
+    const pre = (try db.resolveEcosystemPrefix(arena, "Red Hat:enterprise_linux:9")).?;
+    try testing.expectEqualSlices(u16, &.{ 0, 1 }, pre.eco_ids);
+
+    const rel: osrelease.OsRelease = .{ .family = "rhel", .version_id = "9.8", .pretty_name = "", .id_like = "fedora" };
+    const packages = [_]types.Package{
+        // Below the main-stream fix (and the EUS one): exactly one finding,
+        // from the baseos run — the EUS run must not contribute a second.
+        .{ .name = "glibc", .version = "2.34-90.el9", .ecosystem = .rpm },
+        // At the main-stream fix but below the EUS 9.4 fix: not affected on
+        // RHEL 9 proper — the EUS range must not fire.
+        .{ .name = "glibc", .version = "2.34-150.el9", .ecosystem = .rpm },
+        // appstream channel, matched through the same prefix.
+        .{ .name = "curl", .version = "7.76.1-40.el9_8.7", .ecosystem = .rpm },
+    };
+    const result = try match(arena, testing.allocator, io, &db, &packages, rel, .{});
+    try testing.expectEqual(@as(usize, 0), result.stats.unresolved_ecosystems);
+    try testing.expectEqual(@as(usize, 2), result.findings.len);
+    for (result.findings) |f| {
+        try testing.expectEqual(@as(usize, 1), f.vulns.len);
+        if (std.mem.eql(u8, f.package.name, "glibc")) {
+            try testing.expectEqualStrings("2.34-90.el9", f.package.version);
+            try testing.expectEqualStrings("RHSA-2026:0001", f.vulns[0].id);
+        } else {
+            try testing.expectEqualStrings("curl", f.package.name);
+            try testing.expectEqualStrings("RHSA-2026:0003", f.vulns[0].id);
+        }
+    }
 }
 
 test "match: a corrupted page CRC is caught and reported CorruptShard (FR-014)" {

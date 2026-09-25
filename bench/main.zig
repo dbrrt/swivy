@@ -1,7 +1,7 @@
 //! bench — reproducible benchmark harness for z2 (and Trivy when installed).
 //!
 //! Usage:
-//!   bench [--manifest bench/images.json] [--iterations 5] [--set ci|local]
+//!   bench [--manifest bench/images.json] [--iterations 5] [--set ci|local|live]
 //!         [--z2 <path>] [--offline|--online] [--timings]
 //!         [--json <out path>] [--check bench/budget.json]
 //!
@@ -12,6 +12,20 @@
 //! If `trivy` is on PATH it is measured the same way; otherwise its columns
 //! read "n/a". Medians are the gated statistic; min/max are reported for
 //! context. `--check` compares z2 medians against `bench/budget.json`.
+//!
+//! Live set (spec 007 T006): a manifest entry with a `ref` and a pinned
+//! `digest` (and no `path`) is a registry image. It is measured with four
+//! tool variants instead of the tarball pair: `z2-registry-cold` (`z2 scan
+//! <repo>@<digest> --offline --no-cache --timings` with `XDG_CACHE_HOME`,
+//! `XDG_DATA_HOME` and `ZOCKER_ROOT` pointed at a directory that is wiped
+//! before every iteration, so z2's layer cache and zocker's blob/token/
+//! manifest caches are cold), `z2-registry-warm` (the same command without
+//! `--no-cache`, in a cache directory primed by one untimed run),
+//! `z2-docker` (`z2 scan <repo>@<digest> --from docker`) and `trivy` on the
+//! image `docker pull`ed once, untimed, before the docker-side variants.
+//! Registry images need the network, so they only run when `--set` names
+//! their set explicitly and never under `--check`: `bench-check`/CI use the
+//! `ci` set and can never reach them.
 //!
 //! The bench tool is deliberately independent of the `z2` module: it only
 //! talks to the z2 binary through its CLI and JSON output, so a change in z2
@@ -25,7 +39,9 @@ const usage =
     \\usage: bench [options]
     \\
     \\  --manifest <path>    image manifest (default: bench/images.json)
-    \\  --set <name>         set from the manifest to run (default: ci)
+    \\  --set <name>         set from the manifest to run (default: ci);
+    \\                       registry images (`live`) need the network and
+    \\                       run only when --set names them explicitly
     \\  --iterations <n>     runs per image and tool (default: 5)
     \\  --z2 <path>          z2 binary to measure (default: zig-out/bin/z2)
     \\  --offline            z2 --offline, trivy --offline-scan (default)
@@ -52,10 +68,40 @@ const default_json = "bench/results/latest.json";
 
 const Image = struct {
     name: []const u8,
-    path: []const u8,
-    /// Registry reference, only for images fetched by `bench/fetch.sh`.
+    /// `docker save` tarball to scan; absent for a registry image.
+    path: ?[]const u8 = null,
+    /// Registry reference: the pull source for `bench/fetch.sh` (`local`
+    /// set) or, with `digest`, the image the live variants scan.
     ref: ?[]const u8 = null,
+    /// Pinned manifest (index) digest, `sha256:<hex>`. Its presence makes
+    /// the entry a registry image (spec 007 T006).
+    digest: ?[]const u8 = null,
+
+    fn isRegistry(image: Image) bool {
+        return image.digest != null;
+    }
+
+    /// `<repository>@<digest>`: the tag is dropped because a digest pins
+    /// the image on its own, and `docker save`/`trivy image` resolve a
+    /// digest-pulled image by `repo@digest` (a pull by digest tags
+    /// nothing). Requires `isRegistry()`.
+    fn pinnedRef(image: Image, arena: std.mem.Allocator) ![]const u8 {
+        const ref = image.ref orelse return error.MissingRef;
+        const digest = image.digest orelse return error.MissingDigest;
+        const repo = repository(ref);
+        return std.fmt.allocPrint(arena, "{s}@{s}", .{ repo, digest });
+    }
 };
+
+/// `ref` without its `:tag` or `@digest` suffix. A `:` after the last `/`
+/// is a tag separator; before it, it is a registry port.
+fn repository(ref: []const u8) []const u8 {
+    const end_at = std.mem.indexOfScalar(u8, ref, '@') orelse ref.len;
+    const name = ref[0..end_at];
+    const last_slash = std.mem.lastIndexOfScalar(u8, name, '/') orelse 0;
+    const colon = std.mem.indexOfScalarPos(u8, name, last_slash, ':') orelse return name;
+    return name[0..colon];
+}
 
 const Manifest = struct {
     sets: std.json.ArrayHashMap([]Image),
@@ -90,6 +136,10 @@ const Timings = struct {
     layer_tasks: u64 = 0,
     osv_tasks: u64 = 0,
     bytes_extracted: u64 = 0,
+    /// Compressed bytes pulled from the registry (spec 007 T006); only a
+    /// registry scan can report it, and only once z2 emits the key. `null`
+    /// when the JSON has no `bytes_downloaded`.
+    bytes_downloaded: ?u64 = null,
 };
 
 /// One iteration of one tool on one image.
@@ -117,6 +167,7 @@ const TimingStats = struct {
     layer_tasks: Stat,
     osv_tasks: Stat,
     bytes_extracted: Stat,
+    bytes_downloaded: ?Stat,
 };
 
 const ToolStats = struct {
@@ -137,7 +188,10 @@ const ToolReport = struct {
 
 const ImageReport = struct {
     name: []const u8,
-    path: []const u8,
+    /// Tarball scanned, null for a registry image.
+    path: ?[]const u8,
+    /// `<repo>@<digest>` every live variant scanned, null for a tarball.
+    ref: ?[]const u8 = null,
     tools: []const ToolReport,
 };
 
@@ -156,7 +210,9 @@ const Host = struct {
 };
 
 const Report = struct {
-    schema: u32 = 1,
+    /// 2: `images[].path` may be null and `images[].ref` exists (registry
+    /// images); `timings.bytes_downloaded` may be present.
+    schema: u32 = 2,
     set: []const u8,
     iterations: usize,
     offline: bool,
@@ -168,6 +224,9 @@ const Report = struct {
 const Options = struct {
     manifest: []const u8 = default_manifest,
     set: []const u8 = "ci",
+    /// `--set` was given on the command line: the only way a set with
+    /// registry images may run.
+    set_explicit: bool = false,
     iterations: usize = 5,
     z2: []const u8 = default_z2,
     offline: bool = true,
@@ -238,22 +297,30 @@ pub fn main(init: std.process.Init) !void {
         trivy_version orelse "n/a", host.cpu_count,  host.git_sha,
     });
 
+    if (liveRefusal(opts, images)) |reason| return fail("{s}\n", .{reason});
+
     var image_reports: std.ArrayList(ImageReport) = .empty;
     for (images) |image| {
-        Io.Dir.cwd().access(io, image.path, .{}) catch {
-            std.log.warn("skipping {s}: {s} not present (run bench/fetch.sh for the local set)", .{ image.name, image.path });
+        if (image.isRegistry()) {
+            try image_reports.append(arena, try benchRegistryImage(arena, gpa, io, init.environ_map, opts, image, trivy_version != null));
+            continue;
+        }
+        const path = image.path orelse
+            return fail("manifest {s}: image {s} has neither a path nor a digest\n", .{ opts.manifest, image.name });
+        Io.Dir.cwd().access(io, path, .{}) catch {
+            std.log.warn("skipping {s}: {s} not present (run bench/fetch.sh for the local set)", .{ image.name, path });
             continue;
         };
         var tool_reports: std.ArrayList(ToolReport) = .empty;
-        try tool_reports.append(arena, try benchTool(arena, gpa, io, .z2, opts, image));
+        try tool_reports.append(arena, try benchTool(arena, gpa, io, .z2, opts, image, null));
         if (trivy_version != null) {
-            try tool_reports.append(arena, try benchTool(arena, gpa, io, .trivy, opts, image));
+            try tool_reports.append(arena, try benchTool(arena, gpa, io, .trivy, opts, image, null));
         } else {
-            try tool_reports.append(arena, .{ .tool = "trivy", .available = false, .samples = &.{}, .stats = null });
+            try tool_reports.append(arena, unavailable(.trivy));
         }
         try image_reports.append(arena, .{
             .name = image.name,
-            .path = image.path,
+            .path = path,
             .tools = tool_reports.items,
         });
     }
@@ -295,6 +362,7 @@ fn parseArgs(args: []const [:0]const u8) !Options {
             opts.manifest = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--set")) {
             opts.set = try nextArg(args, &i);
+            opts.set_explicit = true;
         } else if (std.mem.eql(u8, arg, "--iterations")) {
             const value = try nextArg(args, &i);
             opts.iterations = std.fmt.parseInt(usize, value, 10) catch
@@ -334,11 +402,119 @@ fn fail(comptime fmt: []const u8, args: anytype) error{Usage} {
     return error.Usage;
 }
 
+/// Why the chosen set may not run, or null when it may. A set with a
+/// registry image needs the network, so it runs only when `--set` named it
+/// explicitly and never under `--check`: `bench-check`/CI run the default
+/// `ci` set with a budget and can never reach the live images.
+fn liveRefusal(opts: Options, images: []const Image) ?[]const u8 {
+    var any_registry = false;
+    for (images) |image| any_registry = any_registry or image.isRegistry();
+    if (!any_registry) return null;
+    if (!opts.set_explicit) return "the default set contains registry images; pass --set explicitly to run them (they need the network)";
+    if (opts.check != null) return "--check cannot gate a set with registry images: the live set needs the network and has no budget";
+    return null;
+}
+
+fn unavailable(tool: Tool) ToolReport {
+    return .{ .tool = tool.name(), .available = false, .samples = &.{}, .stats = null };
+}
+
+/// Spec 007 T006: one registry image through every live variant. Cold and
+/// warm registry runs come first (they need nothing but the network), then
+/// the image is `docker pull`ed once, untimed, so `z2 --from docker` and
+/// `trivy image` measure the scan of an image the daemon already holds.
+fn benchRegistryImage(
+    arena: std.mem.Allocator,
+    gpa: std.mem.Allocator,
+    io: Io,
+    parent_env: *const std.process.Environ.Map,
+    opts: Options,
+    image: Image,
+    have_trivy: bool,
+) !ImageReport {
+    const pinned = try image.pinnedRef(arena);
+    const cwd = try std.process.currentPathAlloc(io, arena);
+    const cache_root_rel = try std.fs.path.join(arena, &.{ "bench", "cache", "live-cache", image.name });
+    const cache_root_abs = try std.fs.path.join(arena, &.{ cwd, cache_root_rel });
+    defer Io.Dir.cwd().deleteTree(io, cache_root_rel) catch |err| {
+        std.log.warn("cannot remove {s}: {t}", .{ cache_root_rel, err });
+    };
+
+    var tool_reports: std.ArrayList(ToolReport) = .empty;
+    for ([_]Tool{ .z2_registry_cold, .z2_registry_warm }) |tool| {
+        const sub = try std.fs.path.join(arena, &.{ cache_root_rel, tool.name() });
+        var env = try parent_env.clone(gpa);
+        defer env.deinit();
+        const dir_abs = try std.fs.path.join(arena, &.{ cache_root_abs, tool.name() });
+        // z2's layer-metadata cache lives under $XDG_CACHE_HOME/z2/layers;
+        // zocker's blob/token/manifest caches under $ZOCKER_ROOT, else
+        // $XDG_DATA_HOME/zocker. Pointing all three at the same scratch
+        // directory makes "cold" mean cold for every cache a scan can hit.
+        try env.put("XDG_CACHE_HOME", dir_abs);
+        try env.put("XDG_DATA_HOME", dir_abs);
+        try env.put("ZOCKER_ROOT", dir_abs);
+        try tool_reports.append(arena, try benchTool(arena, gpa, io, tool, opts, image, .{ .env = &env, .cache_dir = sub, .pinned = pinned }));
+    }
+
+    std.log.info("docker pull {s} (untimed)", .{pinned});
+    const pull = try runMeasured(gpa, io, &.{ "docker", "pull", pinned }, null);
+    defer gpa.free(pull.stdout);
+    defer gpa.free(pull.stderr);
+    const pulled = switch (pull.term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+    if (!pulled) {
+        std.debug.print("docker pull {s} failed\n{s}", .{ pinned, pull.stderr });
+        return error.ChildFailed;
+    }
+
+    try tool_reports.append(arena, try benchTool(arena, gpa, io, .z2_docker, opts, image, .{ .pinned = pinned }));
+    if (have_trivy) {
+        try tool_reports.append(arena, try benchTool(arena, gpa, io, .trivy, opts, image, .{ .pinned = pinned }));
+    } else {
+        try tool_reports.append(arena, unavailable(.trivy));
+    }
+    return .{ .name = image.name, .path = null, .ref = pinned, .tools = tool_reports.items };
+}
+
 // ---------------------------------------------------------------------------
 // Running child processes
 // ---------------------------------------------------------------------------
 
-const Tool = enum { z2, trivy };
+const Tool = enum {
+    z2,
+    trivy,
+    z2_registry_cold,
+    z2_registry_warm,
+    z2_docker,
+
+    /// Report/table name: the tag with hyphens.
+    fn name(tool: Tool) []const u8 {
+        return switch (tool) {
+            .z2 => "z2",
+            .trivy => "trivy",
+            .z2_registry_cold => "z2-registry-cold",
+            .z2_registry_warm => "z2-registry-warm",
+            .z2_docker => "z2-docker",
+        };
+    }
+
+    fn isZ2(tool: Tool) bool {
+        return tool != .trivy;
+    }
+};
+
+/// How a live variant runs (spec 007 T006); null for a tarball image.
+const LiveRun = struct {
+    /// `<repo>@<digest>` handed to the tool.
+    pinned: []const u8,
+    /// Child environment (cache locations); null inherits the parent's.
+    env: ?*const std.process.Environ.Map = null,
+    /// Scratch cache directory: wiped before every cold iteration, primed
+    /// by one untimed run before the warm iterations.
+    cache_dir: ?[]const u8 = null,
+};
 
 const RunOutcome = struct {
     term: std.process.Child.Term,
@@ -351,13 +527,14 @@ const RunOutcome = struct {
 /// Spawns `argv`, collects stdout/stderr and returns wall time (monotonic
 /// clock around spawn..wait) plus the child's rusage when the platform
 /// provides it. Like `std.process.run` but with resource statistics.
-fn runMeasured(gpa: std.mem.Allocator, io: Io, argv: []const []const u8) !RunOutcome {
+fn runMeasured(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, environ_map: ?*const std.process.Environ.Map) !RunOutcome {
     const start = Io.Clock.awake.now(io);
     var child = try std.process.spawn(io, .{
         .argv = argv,
         .stdin = .ignore,
         .stdout = .pipe,
         .stderr = .pipe,
+        .environ_map = environ_map,
         .request_resource_usage_statistics = true,
     });
     defer child.kill(io);
@@ -407,7 +584,7 @@ fn timevalNs(tv: anytype) u64 {
 /// `error.FileNotFound` propagates so callers can tell "absent" from
 /// "present but has no --version".
 fn toolVersion(arena: std.mem.Allocator, gpa: std.mem.Allocator, io: Io, argv: []const []const u8) ![]const u8 {
-    const out = try runMeasured(gpa, io, argv);
+    const out = try runMeasured(gpa, io, argv, null);
     defer gpa.free(out.stdout);
     defer gpa.free(out.stderr);
     switch (out.term) {
@@ -435,6 +612,7 @@ fn benchTool(
     tool: Tool,
     opts: Options,
     image: Image,
+    live: ?LiveRun,
 ) !ToolReport {
     var argv: std.ArrayList([]const u8) = .empty;
     switch (tool) {
@@ -444,51 +622,67 @@ fn benchTool(
             // hit the layer-metadata cache (wave 3) and skip decompress+
             // tar-walk+classify entirely, so the "layers" stage this
             // benchmark exists to guard would silently stop being measured.
-            try argv.appendSlice(arena, &.{ opts.z2, "scan", "--tar", image.path, "--format", "json", "--no-cache" });
-            if (opts.db_dir) |dir| {
-                try argv.appendSlice(arena, &.{ "--db-only", "--db-dir", dir });
-            } else if (opts.offline) {
-                try argv.append(arena, "--offline");
-            }
-            if (opts.timings) try argv.append(arena, "--timings");
+            try argv.appendSlice(arena, &.{ opts.z2, "scan", "--tar", image.path.?, "--format", "json", "--no-cache" });
+            try appendZ2Options(arena, &argv, opts);
+        },
+        .z2_registry_cold => {
+            try argv.appendSlice(arena, &.{ opts.z2, "scan", live.?.pinned, "--format", "json", "--no-cache", "--timings" });
+            try appendZ2Options(arena, &argv, opts);
+        },
+        .z2_registry_warm => {
+            try argv.appendSlice(arena, &.{ opts.z2, "scan", live.?.pinned, "--format", "json", "--timings" });
+            try appendZ2Options(arena, &argv, opts);
+        },
+        .z2_docker => {
+            try argv.appendSlice(arena, &.{ opts.z2, "scan", live.?.pinned, "--from", "docker", "--format", "json", "--no-cache", "--timings" });
+            try appendZ2Options(arena, &argv, opts);
         },
         .trivy => {
-            try argv.appendSlice(arena, &.{ "trivy", "image", "--input", image.path, "--skip-db-update", "--format", "json" });
+            try argv.appendSlice(arena, &.{ "trivy", "image" });
+            if (live) |l| {
+                try argv.append(arena, l.pinned);
+            } else {
+                try argv.appendSlice(arena, &.{ "--input", image.path.? });
+            }
+            try argv.appendSlice(arena, &.{ "--skip-db-update", "--format", "json" });
             if (opts.offline) try argv.append(arena, "--offline-scan");
         },
+    }
+    const env: ?*const std.process.Environ.Map = if (live) |l| l.env else null;
+
+    if (tool == .z2_registry_warm) {
+        // Prime the cache with one untimed run: the cold variant ran with
+        // --no-cache and wrote nothing, so the first cached run is a miss.
+        const dir = live.?.cache_dir.?;
+        try Io.Dir.cwd().createDirPath(io, dir);
+        std.log.info("{s} {s}: priming {s} (untimed)", .{ tool.name(), image.name, dir });
+        const primed = try runMeasured(gpa, io, argv.items, env);
+        defer gpa.free(primed.stdout);
+        defer gpa.free(primed.stderr);
+        _ = try expectExit(tool, image, 0, primed);
     }
 
     const samples = try arena.alloc(Sample, opts.iterations);
     for (samples, 0..) |*sample, iteration| {
-        const out = try runMeasured(gpa, io, argv.items);
+        if (tool == .z2_registry_cold) {
+            const dir = live.?.cache_dir.?;
+            // deleteTree tolerates a missing path.
+            try Io.Dir.cwd().deleteTree(io, dir);
+            try Io.Dir.cwd().createDirPath(io, dir);
+        }
+        const out = try runMeasured(gpa, io, argv.items, env);
         defer gpa.free(out.stdout);
         defer gpa.free(out.stderr);
-
-        const code: u8 = switch (out.term) {
-            .exited => |c| c,
-            else => {
-                std.debug.print("{s} on {s} (iteration {d}) terminated abnormally\n{s}", .{ @tagName(tool), image.name, iteration + 1, out.stderr });
-                return error.ChildFailed;
-            },
-        };
-        // z2 exits 1 when findings exist; that is a successful scan.
-        const ok = switch (tool) {
-            .z2 => code == 0 or code == 1,
-            .trivy => code == 0,
-        };
-        if (!ok) {
-            std.debug.print("{s} on {s} (iteration {d}) exited with {d}\n{s}", .{ @tagName(tool), image.name, iteration + 1, code, out.stderr });
-            return error.ChildFailed;
-        }
+        const code = try expectExit(tool, image, iteration + 1, out);
 
         const parsed = parseToolOutput(arena, tool, out.stdout) catch |err| {
-            std.debug.print("{s} on {s}: cannot parse JSON output: {s}\n", .{ @tagName(tool), image.name, @errorName(err) });
+            std.debug.print("{s} on {s}: cannot parse JSON output: {s}\n", .{ tool.name(), image.name, @errorName(err) });
             return error.ChildFailed;
         };
         // z2 also exits 1 on a usage error, which prints no JSON: a scan that
         // produced no `findings` array did not happen.
-        if (tool == .z2 and parsed.findings == null) {
-            std.debug.print("z2 on {s} (iteration {d}) produced no JSON report\n{s}", .{ image.name, iteration + 1, out.stderr });
+        if (tool.isZ2() and parsed.findings == null) {
+            std.debug.print("{s} on {s} (iteration {d}) produced no JSON report\n{s}", .{ tool.name(), image.name, iteration + 1, out.stderr });
             return error.ChildFailed;
         }
         sample.* = .{
@@ -500,15 +694,55 @@ fn benchTool(
             .exit_code = code,
             .timings = parsed.timings,
         };
-        std.log.debug("{s} {s} #{d}: {d:.1} ms, findings={?d}", .{ @tagName(tool), image.name, iteration + 1, nsToMs(out.wall_ns), parsed.findings });
+        std.log.debug("{s} {s} #{d}: {d:.1} ms, findings={?d}", .{ tool.name(), image.name, iteration + 1, nsToMs(out.wall_ns), parsed.findings });
     }
 
     return .{
-        .tool = @tagName(tool),
+        .tool = tool.name(),
         .available = true,
         .samples = samples,
         .stats = try computeStats(arena, samples),
     };
+}
+
+/// The scan options every z2 variant shares: the vulnerability source
+/// (`--db-only --db-dir`, `--offline` or online) and `--timings`.
+fn appendZ2Options(arena: std.mem.Allocator, argv: *std.ArrayList([]const u8), opts: Options) !void {
+    if (opts.db_dir) |dir| {
+        try argv.appendSlice(arena, &.{ "--db-only", "--db-dir", dir });
+    } else if (opts.offline) {
+        try argv.append(arena, "--offline");
+    }
+    // Live variants already carry --timings (bytes downloaded); avoid a
+    // duplicate flag when --timings was also given.
+    if (opts.timings and !hasArg(argv.items, "--timings")) {
+        try argv.append(arena, "--timings");
+    }
+}
+
+fn hasArg(argv: []const []const u8, arg: []const u8) bool {
+    for (argv) |a| if (std.mem.eql(u8, a, arg)) return true;
+    return false;
+}
+
+/// Exit code of a run that counts as a successful scan, or
+/// `error.ChildFailed` after printing the child's stderr. z2 exits 1 when
+/// findings exist; that is a successful scan. `iteration` 0 is the untimed
+/// priming run.
+fn expectExit(tool: Tool, image: Image, iteration: usize, out: RunOutcome) !u8 {
+    const code: u8 = switch (out.term) {
+        .exited => |c| c,
+        else => {
+            std.debug.print("{s} on {s} (iteration {d}) terminated abnormally\n{s}", .{ tool.name(), image.name, iteration, out.stderr });
+            return error.ChildFailed;
+        },
+    };
+    const ok = if (tool.isZ2()) code == 0 or code == 1 else code == 0;
+    if (!ok) {
+        std.debug.print("{s} on {s} (iteration {d}) exited with {d}\n{s}", .{ tool.name(), image.name, iteration, code, out.stderr });
+        return error.ChildFailed;
+    }
+    return code;
 }
 
 fn maxRssKb(out: *const RunOutcome) ?u64 {
@@ -537,12 +771,10 @@ fn parseToolOutput(arena: std.mem.Allocator, tool: Tool, stdout: []const u8) !Pa
     if (trimmed.len == 0) return .{ .findings = null, .timings = null };
     const root = try std.json.parseFromSliceLeaky(std.json.Value, arena, trimmed, .{});
     if (root != .object) return error.UnexpectedJson;
-    return switch (tool) {
-        .z2 => .{
-            .findings = if (root.object.get("findings")) |f| (if (f == .array) f.array.items.len else null) else null,
-            .timings = if (root.object.get("timings")) |t| parseTimings(t) else null,
-        },
-        .trivy => .{ .findings = trivyFindings(root), .timings = null },
+    if (!tool.isZ2()) return .{ .findings = trivyFindings(root), .timings = null };
+    return .{
+        .findings = if (root.object.get("findings")) |f| (if (f == .array) f.array.items.len else null) else null,
+        .timings = if (root.object.get("timings")) |t| parseTimings(t) else null,
     };
 }
 
@@ -551,7 +783,7 @@ fn parseTimings(value: std.json.Value) ?Timings {
     var t: Timings = .{};
     inline for (@typeInfo(Timings).@"struct".fields) |field| {
         if (value.object.get(field.name)) |v| {
-            if (v == .integer and v.integer >= 0) @field(t, field.name) = @intCast(v.integer);
+            if (v == .integer and v.integer >= 0) @field(t, field.name) = @as(u64, @intCast(v.integer));
         }
     }
     return t;
@@ -634,6 +866,10 @@ fn computeStats(arena: std.mem.Allocator, samples: []const Sample) !?ToolStats {
         fn bytes(s: Sample) ?f64 {
             return if (s.timings) |t| @floatFromInt(t.bytes_extracted) else null;
         }
+        fn downloaded(s: Sample) ?f64 {
+            const t = s.timings orelse return null;
+            return if (t.bytes_downloaded) |b| @floatFromInt(b) else null;
+        }
     };
     const timings: ?TimingStats = if (try collect(arena, samples, G.manifest)) |manifest| .{
         .manifest_ms = manifest,
@@ -643,6 +879,7 @@ fn computeStats(arena: std.mem.Allocator, samples: []const Sample) !?ToolStats {
         .layer_tasks = (try collect(arena, samples, G.layerTasks)).?,
         .osv_tasks = (try collect(arena, samples, G.osvTasks)).?,
         .bytes_extracted = (try collect(arena, samples, G.bytes)).?,
+        .bytes_downloaded = try collect(arena, samples, G.downloaded),
     } else null;
     return .{
         .wall_ms = (try collect(arena, samples, G.wall)).?,
@@ -665,12 +902,12 @@ fn writeTable(w: *Io.Writer, report: Report) !void {
     for (report.tools) |tool| {
         try w.print("  {s}: {s} ({s})\n", .{ tool.name, if (tool.available) tool.path else "not found", tool.version });
     }
-    try w.print("\n{s:<14} {s:<6} {s:>26} {s:>10} {s:>10} {s:>12} {s:>9}\n", .{
+    try w.print("\n{s:<14} {s:<16} {s:>26} {s:>10} {s:>10} {s:>12} {s:>9}\n", .{
         "IMAGE", "TOOL", "WALL ms (med/min/max)", "USER ms", "SYS ms", "MAX RSS kB", "FINDINGS",
     });
     for (report.images) |image| {
         for (image.tools) |tool| {
-            try w.print("{s:<14} {s:<6} ", .{ image.name, tool.tool });
+            try w.print("{s:<14} {s:<16} ", .{ image.name, tool.tool });
             const stats = tool.stats orelse {
                 try w.writeAll("n/a\n");
                 continue;
@@ -684,11 +921,15 @@ fn writeTable(w: *Io.Writer, report: Report) !void {
             try printMedian(w, stats.findings, 9, 0);
             try w.writeByte('\n');
             if (stats.timings) |t| {
-                try w.print("{s:<14} {s:<6} stages ms: manifest {d:.1}, layers {d:.1}, inventory {d:.1}, match {d:.1}; tasks: layers {d}, osv {d}; extracted {d} bytes\n", .{
+                try w.print("{s:<14} {s:<16} stages ms: manifest {d:.1}, layers {d:.1}, inventory {d:.1}, match {d:.1}; tasks: layers {d}, osv {d}; extracted {d} bytes", .{
                     "",                                                "",                t.manifest_ms.median,                          t.layers_ms.median,
                     t.inventory_ms.median,                             t.match_ms.median, @as(u64, @intFromFloat(t.layer_tasks.median)), @as(u64, @intFromFloat(t.osv_tasks.median)),
                     @as(u64, @intFromFloat(t.bytes_extracted.median)),
                 });
+                if (t.bytes_downloaded) |d| {
+                    try w.print(", downloaded {d} bytes", .{@as(u64, @intFromFloat(d.median))});
+                }
+                try w.writeByte('\n');
             }
         }
     }
@@ -920,12 +1161,93 @@ test "checkBudget: violations use ceiling*(1+tolerance), missing budget warns" {
 }
 
 test "parseArgs: defaults and overrides" {
+    const defaults = try parseArgs(&[_][:0]const u8{"bench"});
+    try testing.expectEqualStrings("ci", defaults.set);
+    try testing.expect(!defaults.set_explicit);
+
     const argv = [_][:0]const u8{ "bench", "--set", "local", "--iterations", "3", "--online", "--check", "b.json" };
     const opts = try parseArgs(&argv);
     try testing.expectEqualStrings("local", opts.set);
+    try testing.expect(opts.set_explicit);
     try testing.expectEqual(@as(usize, 3), opts.iterations);
     try testing.expect(!opts.offline);
     try testing.expectEqualStrings("b.json", opts.check.?);
     try testing.expectEqualStrings(default_z2, opts.z2);
     try testing.expectEqualStrings(default_manifest, opts.manifest);
+}
+
+test "repository: strips tag and digest, keeps a registry port" {
+    try testing.expectEqualStrings("docker.io/library/alpine", repository("docker.io/library/alpine:3.20"));
+    try testing.expectEqualStrings("docker.io/library/alpine", repository("docker.io/library/alpine:3.20@sha256:abc"));
+    try testing.expectEqualStrings("docker.io/library/alpine", repository("docker.io/library/alpine@sha256:abc"));
+    try testing.expectEqualStrings("localhost:5000/app", repository("localhost:5000/app:v1"));
+    try testing.expectEqualStrings("alpine", repository("alpine"));
+}
+
+test "Image.pinnedRef: repo@digest, registry only" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const live: Image = .{ .name = "alpine-3.20", .ref = "docker.io/library/alpine:3.20", .digest = "sha256:d9e8" };
+    try testing.expect(live.isRegistry());
+    try testing.expectEqualStrings("docker.io/library/alpine@sha256:d9e8", try live.pinnedRef(arena));
+
+    const tar: Image = .{ .name = "alpine", .path = "testdata/alpine/image.tar" };
+    try testing.expect(!tar.isRegistry());
+    try testing.expectError(error.MissingRef, tar.pinnedRef(arena));
+}
+
+test "Tool.name: hyphenated variant names, trivy is the only non-z2 tool" {
+    try testing.expectEqualStrings("z2-registry-cold", Tool.z2_registry_cold.name());
+    try testing.expectEqualStrings("z2-registry-warm", Tool.z2_registry_warm.name());
+    try testing.expectEqualStrings("z2-docker", Tool.z2_docker.name());
+    try testing.expectEqualStrings("z2", Tool.z2.name());
+    try testing.expectEqualStrings("trivy", Tool.trivy.name());
+    inline for (@typeInfo(Tool).@"enum".fields) |field| {
+        const tool: Tool = @enumFromInt(field.value);
+        try testing.expectEqual(tool != .trivy, tool.isZ2());
+    }
+}
+
+test "liveRefusal: registry images need an explicit --set and no --check" {
+    const tar_only = [_]Image{.{ .name = "alpine", .path = "testdata/alpine/image.tar" }};
+    const with_live = [_]Image{
+        .{ .name = "alpine", .path = "testdata/alpine/image.tar" },
+        .{ .name = "alpine-3.20", .ref = "docker.io/library/alpine:3.20", .digest = "sha256:d9e8" },
+    };
+    // bench-check: default set, --check.
+    try testing.expect(liveRefusal(.{ .check = "bench/budget.json" }, &tar_only) == null);
+    // A registry image in a set that was not named explicitly is refused.
+    try testing.expect(liveRefusal(.{ .set = "live" }, &with_live) != null);
+    // ... and so is gating it with a budget.
+    try testing.expect(liveRefusal(.{ .set = "live", .set_explicit = true, .check = "b.json" }, &with_live) != null);
+    try testing.expect(liveRefusal(.{ .set = "live", .set_explicit = true }, &with_live) == null);
+}
+
+test "parseTimings: bytes_downloaded is optional and survives into the stats" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const without = try parseToolOutput(arena, .z2_registry_cold,
+        \\{"findings": [], "timings": {"manifest_ns": 1, "layers_ns": 2, "inventory_ns": 3,
+        \\ "match_ns": 4, "layer_tasks": 1, "osv_tasks": 0, "bytes_extracted": 10}}
+    );
+    try testing.expect(without.timings.?.bytes_downloaded == null);
+
+    const with = try parseToolOutput(arena, .z2_registry_warm,
+        \\{"findings": [], "timings": {"manifest_ns": 1, "layers_ns": 2, "inventory_ns": 3,
+        \\ "match_ns": 4, "layer_tasks": 1, "osv_tasks": 0, "bytes_extracted": 10, "bytes_downloaded": 3456}}
+    );
+    try testing.expectEqual(@as(?u64, 3456), with.timings.?.bytes_downloaded);
+
+    const samples = [_]Sample{
+        .{ .wall_ns = 1, .user_ns = null, .sys_ns = null, .max_rss_kb = null, .findings = 0, .exit_code = 0, .timings = with.timings },
+        .{ .wall_ns = 1, .user_ns = null, .sys_ns = null, .max_rss_kb = null, .findings = 0, .exit_code = 0, .timings = without.timings },
+    };
+    const stats = (try computeStats(arena, &samples)).?;
+    try testing.expectEqual(@as(f64, 3456), stats.timings.?.bytes_downloaded.?.median);
+    const none = (try computeStats(arena, samples[1..])).?;
+    try testing.expect(none.timings.?.bytes_downloaded == null);
 }
