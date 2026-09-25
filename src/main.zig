@@ -226,18 +226,125 @@ pub fn main(init: std.process.Init) !void {
         break :blk try scanRegistry(arena, gpa, io, ref, platform, credentials, bearer_token, parallel, options);
     };
 
+    // spec 006 US2: apply the policy filters, in this order:
+    // severity -> --ignore-unfixed -> ignorefile. Severity first, since
+    // it's the coarsest "do I even care about this class of bug" cut and
+    // narrows `vulns` per finding, which the other two then just read
+    // (`fixed_version`/`id`/`aliases`) without needing to reconsider
+    // anything severity already dropped. `--ignore-unfixed` next, since
+    // like the ignorefile it's a per-finding "does this finding still
+    // need reporting" decision (see `policy.zig`'s doc comments) — it's
+    // cheaper to compute (no rule lookup) than the ignorefile pass, and
+    // ordering between two per-finding filters that never re-add a
+    // finding the other removed doesn't otherwise change the final
+    // result, only which one does slightly less work when the other has
+    // already shrunk the list. Ignorefile last, since it is the only
+    // stage that produces the `ignored` accounting the JSON report needs.
+    var findings: []const z2.types.Finding = result.findings;
+    if (severity_allow) |allowed| findings = try z2.policy.filterBySeverity(arena, findings, allowed);
+    if (ignore_unfixed) findings = try z2.policy.filterIgnoreUnfixed(arena, findings);
+    var ignored: []const z2.policy.IgnoredFinding = &.{};
+    if (ignore_rules.len > 0) {
+        const applied = try z2.policy.applyIgnoreFile(arena, findings, ignore_rules, try todayDate(arena, io));
+        findings = applied.kept;
+        ignored = applied.ignored;
+        if (applied.expired_count > 0) {
+            std.log.warn("{d} ignorefile entr{s} expired and were not applied", .{
+                applied.expired_count,
+                @as([]const u8, if (applied.expired_count == 1) "y has" else "ies have"),
+            });
+        }
+    }
+
+    // Feed `report.write` a copy of `result` with `findings` replaced by
+    // the post-filter slice, so every existing format (table/json) shows
+    // exactly what survived filtering — `report.zig`/`scanner.ScanResult`
+    // are untouched by this wave's T006-T008 (see `policy.zig`'s
+    // `IgnoredFinding` doc comment), so a top-level JSON `ignored` key
+    // is spliced in below rather than added to `ScanResult` itself.
+    var filtered_result = result;
+    filtered_result.findings = findings;
+
     // The report stage is timed here rather than in the scanner because the
     // scanner never sees the writer; it is only measured with --timings.
     var report_start: Io.Timestamp = .zero;
     if (options.timings) report_start = Io.Clock.awake.now(io);
-    try z2.report.write(stdout, result, format);
+    if (format == .json and ignored.len > 0) {
+        try writeJsonWithIgnored(arena, stdout, filtered_result, ignored);
+    } else {
+        try z2.report.write(stdout, filtered_result, format);
+    }
     try stdout.flush();
     if (result.timings) |t| {
         const report_ns: u64 = @intCast(@max(report_start.durationTo(Io.Clock.awake.now(io)).toNanoseconds(), 0));
         printTimings(t, report_ns);
     }
 
-    if (result.findings.len > 0) std.process.exit(1);
+    const code = exitCodeForFindings(findings.len, exit_code);
+    if (code != 0) std.process.exit(code);
+}
+
+/// Pure FR-005 exit-code decision for the "findings remain after
+/// filtering" vs. "none do" cases (the other two — 64 usage, 2 scan
+/// error — are decided by `main`'s own `catch`, before this is ever
+/// reached): 0 when nothing survived filtering, `configured` (the
+/// `--exit-code` value, default 1) otherwise. Kept as its own function,
+/// rather than inlined at the `std.process.exit` call site, purely so a
+/// test can exercise it without a real process actually exiting.
+fn exitCodeForFindings(findings_len: usize, configured: u8) u8 {
+    return if (findings_len == 0) 0 else configured;
+}
+
+/// Today's date as `"YYYY-MM-DD"` (UTC), computed once here from the
+/// `.real` wall clock and handed to `policy.applyIgnoreFile` as a plain
+/// string — `policy.zig` itself has no time source of its own (see its
+/// module doc comment), precisely so its expiry logic stays testable
+/// with a fixed date.
+fn todayDate(arena: std.mem.Allocator, io: Io) ![]const u8 {
+    const ns = Io.Clock.real.now(io).nanoseconds;
+    const secs: u64 = @intCast(@divFloor(ns, std.time.ns_per_s));
+    const epoch_secs: std.time.epoch.EpochSeconds = .{ .secs = secs };
+    const year_day = epoch_secs.getEpochDay().calculateYearDay();
+    const month_day = year_day.calculateMonthDay();
+    return std.fmt.allocPrint(arena, "{d:0>4}-{d:0>2}-{d:0>2}", .{
+        year_day.year,
+        month_day.month.numeric(),
+        month_day.day_index + 1,
+    });
+}
+
+/// Writes the ordinary JSON report, then splices in a top-level `ignored`
+/// array (`docs/report-schema.md`'s forward-looking shape: `{ id,
+/// package, reason }` per entry) — done by parsing `report.write`'s own
+/// JSON output back into a dynamic `std.json.Value` and adding one key,
+/// rather than by teaching `report.zig`/`scanner.ScanResult` about
+/// `ignored` themselves, which is out of this wave's T006-T008 scope (see
+/// `policy.zig`'s `IgnoredFinding` doc comment). This keeps the rest of
+/// `report.zig`'s JSON shape (schema_version, findings, os, timings, ...)
+/// exactly as that file produces it, additive-only per FR-002, and only
+/// runs at all when there's something to add (`ignored.len > 0`, checked
+/// by the caller) — an ordinary scan with no ignorefile pays nothing extra.
+fn writeJsonWithIgnored(arena: std.mem.Allocator, w: *Io.Writer, result: z2.scanner.ScanResult, ignored: []const z2.policy.IgnoredFinding) !void {
+    var buf: Io.Writer.Allocating = .init(arena);
+    try z2.report.write(&buf.writer, result, .json);
+
+    var parsed = try std.json.parseFromSlice(std.json.Value, arena, buf.written(), .{});
+    var ignored_arr: std.json.Array = .init(arena);
+    for (ignored) |entry| {
+        var pkg_obj: std.json.ObjectMap = .init(arena);
+        try pkg_obj.put("name", .{ .string = entry.package.name });
+        try pkg_obj.put("version", .{ .string = entry.package.version });
+
+        var obj: std.json.ObjectMap = .init(arena);
+        try obj.put("id", .{ .string = entry.id });
+        try obj.put("package", .{ .object = pkg_obj });
+        try obj.put("reason", .{ .string = entry.reason });
+        try ignored_arr.append(.{ .object = obj });
+    }
+    try parsed.value.object.put("ignored", .{ .array = ignored_arr });
+
+    try std.json.Stringify.value(parsed.value, .{ .whitespace = .indent_2 }, w);
+    try w.writeByte('\n');
 }
 
 /// A whole-layer-stream failure inside `pullStream` (a transient mid-stream
