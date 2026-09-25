@@ -222,10 +222,86 @@ riskiest body of code; do not shortcut the reference-vector gate)
       failures, zero generation mismatches, zero crashes. Failure-path
       self-test (deliberately wrong expected match result) confirmed the
       harness correctly detects and reports a failure with exit code 1.
-- [ ] T032 `just bench`/`--timings` validation against SC-001–SC-005 on the
+- [x] T032 `just bench`/`--timings` validation against SC-001–SC-005 on the
       fixture corpus plus a synthetic 100k-advisory corpus generator for
       local (non-CI) SC-005 validation (design.md §11 item 9); record a
-      baseline in `bench/baseline.json` the way waves 2–3 did.
+      baseline in `bench/baseline.json` the way waves 2–3 did. Implemented
+      as `tools/synth_corpus_bench.zig`, wired to its own opt-in `zig build
+      synth-corpus-bench` step (offline: every "upstream" byte comes from a
+      loopback `std.http.Server` this same process serves, never the real
+      OSV.dev — same isolation as `verify-online`/`db-mp-stress`, never part
+      of `test`/`ci`). It generates ~100k synthetic OSV-shaped advisories
+      across the same 9 base ecosystems `db/cli.zig`'s `default_ecosystems`
+      fetches, packages them into `all.zip`s, and drives three real `z2 db
+      update` child processes (1-core and N-core via `taskset` CPU-affinity,
+      not `--parallel` — that flag only controls S3/S4 shard-count
+      *planning*, design.md §8.4, not actual thread-pool width) plus an
+      in-process `db/match.zig` benchmark (SC-003) against the resulting
+      database. Also added `bench/main.zig --db-dir <dir>` (measures z2 with
+      `--db-only --db-dir <dir>` instead of `--offline`, since `--offline`
+      skips Stage 3 — local db included — entirely) and used it to build a
+      real local database from `testdata/osv-corpus/` (`bench/fixturedb/`,
+      git-ignored, regenerable) and re-run `just bench`'s `ci` set against
+      it: findings still 0 (the miniature corpus doesn't cover the
+      reference images' real packages, expected), median wall 1.2–2.1ms and
+      peak RSS 2084–2796kB — both comfortably inside the existing
+      `bench/budget.json` ceilings (25ms / 2300–3100kB), no regression, so
+      `bench/budget.json` was left unchanged; `bench/baseline.json`
+      re-recorded from a fresh `--offline` run (same host, sha `442df1f`).
+      Measured on this 22-core dev host, ReleaseFast, 100 000 synthetic
+      advisories (seed fixed, `0x5a321009c0de1234` — reproducible):
+      - **SC-001** (full <60s from scratch, CPU phases alone <30s, unchanged
+        <10s): PASS on all three — 147ms full (8-core fresh), 46ms CPU
+        phases (`partition_ns+shard_build_ns`, cli.zig's `--timings` line),
+        10ms unchanged (every ecosystem's zip byte-identical → `304`,
+        carried forward via hard-link).
+      - **SC-002** (1-to-8-core speedup on the CPU phases >= 5x): **FAIL,
+        measured 3.22x** (148ms at 1 core vs 46ms at 8 cores, CPU affinity
+        pinned both ways via `taskset`, actually restricting the real
+        thread-pool width via `std.Thread.getCpuCount()`, not merely the
+        `--parallel` shard-planning knob). Root cause, not a bug in this
+        harness: `db/update.zig`'s own file-doc-comment-documented deviation
+        from design.md §8.3 runs S2 (JSON parse+partition) as exactly one
+        *unsplit* task per base ecosystem (`K = 1`, not `K =
+        clamp(entries/2000, 1, parallel)`), so with only 9 base ecosystems
+        the parse phase's parallelism is architecturally capped at 9-way
+        fan-out regardless of core count or corpus size — closing this gap
+        would mean implementing design.md's intra-ecosystem parse splitting
+        in `update.zig`/`partition.zig`, out of this task's scope (recording
+        the honest measurement, not re-architecting S2). Reported as
+        measured, not fudged to a pass.
+      - **SC-003** (10 000-package inventory match, warm <50ms / cold
+        <500ms): PASS on both — warm 17.8ms, cold 17.9ms (findings: 9462).
+        Caveat: "cold" here is `posix_fadvise(..., DONTNEED)` on every
+        shard/manifest file between close and reopen — a real, root-free
+        page-cache-eviction technique, but weaker than a true system-wide
+        `drop_caches`, and on this run it made no measurable difference
+        (warm ≈ cold), most likely because the shard files are small enough
+        (tens of MB) that even a "cold" re-fault from this host's local
+        disk/OS cache layer is still fast — SC-003's cold-cache number
+        should be treated as *not independently confirmed* on this
+        environment, only warm-cache is a clean pass.
+      - **SC-005** (peak RSS <512MB at 8 cores, independent of corpus size):
+        PASS at 100 000 advisories (273MB) but **FAIL at 400 000** (987MB,
+        re-run with `--advisories 400000` as an extra data point) — RSS
+        scales roughly linearly with corpus size (~3.6x RSS for 4x
+        advisories), the opposite of "independent of corpus size". Root
+        cause, not a bug in this harness: `db/partition.zig`'s own
+        file-doc-comment-documented deviation from design.md §3.6/§8.3 keeps
+        every parsed `Record` for a whole ecosystem in memory for the
+        duration of S2/S4 rather than streaming counting-sorted rows to a
+        bounded on-disk pack file as originally designed — that file's own
+        doc comment already flags this ("peak RSS during S2 scales with one
+        ecosystem's uncompressed corpus rather than with a fixed
+        pack-buffer size... a later pass can reintroduce on-disk packs");
+        this benchmark is what confirms that trade-off now costs SC-005 at
+        real scale, and is deliberately reported rather than re-architected
+        here (a real fix is on-disk packs in `partition.zig`, a
+        substantial, separate change).
+      Run it yourself: `zig build -Doptimize=ReleaseFast && zig build
+      synth-corpus-bench -Doptimize=ReleaseFast -- --advisories 100000`
+      (needs `taskset`, Linux-only; `--advisories 400000` reproduces the
+      SC-005 scale-dependence finding above).
 - [x] T033 `zig fmt`, `zig build test` full pass, update
       `specs/ROADMAP.md` and this file.
 

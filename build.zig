@@ -262,6 +262,44 @@ pub fn build(b: *std.Build) void {
     }
     db_mp_stress_step.dependOn(&db_mp_stress_cmd.step);
 
+    // Opt-in synthetic 100k-advisory corpus generator + SC-001/002/003/005
+    // validation harness (spec 004 T032, design.md §11 item 9): generates a
+    // large synthetic OSV-shaped corpus, serves it from a loopback HTTP
+    // server (no live network), drives real `z2 db update` child processes
+    // at 1 core and N cores via `taskset`, and validates a real `db/match.zig`
+    // in-process against the resulting database. Deliberately its own
+    // top-level step, never added to `test_step`: it is slow by design (a
+    // real end-to-end pipeline run over ~100k advisories) and spawns
+    // `taskset`, both squarely outside Constitution IV's "well under a
+    // minute, fully offline" budget for `zig build test`/`just ci` — see
+    // `tools/synth_corpus_bench.zig`'s doc comment for the full protocol.
+    // Imports `mod` (unlike `bench_exe`/`verify_online_exe`) because its
+    // SC-003 match benchmark links `db/reader.zig`/`db/match.zig` directly,
+    // matching design.md §10.4's own "bench gains a match mode that links
+    // the library directly".
+    const synth_corpus_bench_exe = b.addExecutable(.{
+        .name = "synth-corpus-bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/synth_corpus_bench.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "z2", .module = mod },
+            },
+        }),
+    });
+    b.installArtifact(synth_corpus_bench_exe);
+    const synth_corpus_bench_step = b.step(
+        "synth-corpus-bench",
+        "Opt-in: synthetic 100k-advisory corpus + SC-001/002/003/005 validation (spec 004 T032, offline loopback only, NOT part of test/ci)",
+    );
+    const synth_corpus_bench_cmd = b.addRunArtifact(synth_corpus_bench_exe);
+    synth_corpus_bench_cmd.step.dependOn(b.getInstallStep());
+    if (b.args) |args| {
+        synth_corpus_bench_cmd.addArgs(args);
+    }
+    synth_corpus_bench_step.dependOn(&synth_corpus_bench_cmd.step);
+
     // Just like flags, top level steps are also listed in the `--help` menu.
     //
     // The Zig build system is entirely implemented in userland, which means

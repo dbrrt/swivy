@@ -2,3 +2,7 @@
 zig-out/
 bench/cache/
 bench/results/
+# Local vuln database built ad hoc from testdata/osv-corpus/ for `just bench
+# -- --db-dir bench/fixturedb` (spec 004 T032) — derived, regenerable, never
+# committed, same as bench/cache/ above.
+bench/fixturedb/

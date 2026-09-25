@@ -34,6 +34,10 @@ const usage =
     \\  --json <path>        results file (default: bench/results/latest.json)
     \\  --check <budget>     compare z2 medians to bench/budget.json ceilings;
     \\                       exit 1 on any violation
+    \\  --db-dir <dir>       measure z2 against this local vulnerability
+    \\                       database instead: `--db-only --db-dir <dir>`
+    \\                       replaces `--offline` (spec 004 T032); trivy is
+    \\                       unaffected
     \\  --help               this text
     \\
 ;
@@ -170,6 +174,15 @@ const Options = struct {
     timings: bool = false,
     json_out: []const u8 = default_json,
     check: ?[]const u8 = null,
+    /// spec 004 T032: when set, z2 is measured against a local vulnerability
+    /// database instead of `--offline` (which skips Stage 3 — both the
+    /// local-db and online paths — entirely, `scanner.zig`'s `mergeAndScan`
+    /// gates it on `!options.offline`). `--db-only` makes this a strict,
+    /// no-network local-db-or-fail run (never a silent online fallback),
+    /// matching design.md §10.4's "the existing `ci` image set runs with
+    /// `--db-only` against the miniature database so the end-to-end budget
+    /// includes the local match stage".
+    db_dir: ?[]const u8 = null,
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -299,6 +312,8 @@ fn parseArgs(args: []const [:0]const u8) !Options {
             opts.json_out = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--check")) {
             opts.check = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--db-dir")) {
+            opts.db_dir = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
             return error.Help;
         } else {
@@ -430,7 +445,11 @@ fn benchTool(
             // tar-walk+classify entirely, so the "layers" stage this
             // benchmark exists to guard would silently stop being measured.
             try argv.appendSlice(arena, &.{ opts.z2, "scan", "--tar", image.path, "--format", "json", "--no-cache" });
-            if (opts.offline) try argv.append(arena, "--offline");
+            if (opts.db_dir) |dir| {
+                try argv.appendSlice(arena, &.{ "--db-only", "--db-dir", dir });
+            } else if (opts.offline) {
+                try argv.append(arena, "--offline");
+            }
             if (opts.timings) try argv.append(arena, "--timings");
         },
         .trivy => {
