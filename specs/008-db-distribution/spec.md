@@ -70,6 +70,16 @@ rejected.
   built time, not download time.
 
 ## Requirements *(mandatory)*
+- **FR-000a** (wave 4 follow-up, measured by T032): the S2 parse stage MUST
+  split each base ecosystem's central directory into `K = clamp(entries /
+  2000, 1, parallel)` slices with one task per slice (design.md §8.3), so
+  build speed-up from 1 to 8 cores reaches the wave 4 SC-002 bar of 5x
+  (measured 3.2x with one task per ecosystem).
+- **FR-000b** (wave 4 follow-up, measured by T032): S2 MUST stream records
+  into bounded 16 MiB pack buffers written to `tmp/<gen>/<eco>/pKK-NNNN.pack`
+  as they fill (design.md §8.3/§8.9) instead of holding an ecosystem's
+  records in memory, so peak RSS stays under the wave 4 SC-005 bound of
+  512 MB independent of corpus size (measured 987 MB at 400k advisories).
 - **FR-001**: `z2 db pack` MUST write a mirror layout: `index.json`,
   `gen-<seq>/MANIFEST.z2m`, `gen-<seq>/MANIFEST.sig`, `shards/<blake3>.z2s`.
 - **FR-002**: `z2 db update --mirror <url|dir>` MUST fetch the index, pick the

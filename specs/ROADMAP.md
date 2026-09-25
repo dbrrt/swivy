@@ -16,8 +16,26 @@ from `.specify/feature.json`).
 | 4 | `004-local-vuln-db` | Fully parallel local threat database: sharded download, index build and matching with no shared lock | 001, 002 |
 | 5 | `005-language-ecosystems` | npm, Python, Go binaries, Java, Ruby, Rust analyzers run in parallel with OS analyzers | 001, 003 |
 | 6 | `006-reporting-policy` | Severity/fix enrichment, `--severity`, ignore files, SARIF, CycloneDX, exit-code contract | 004 |
+| 7 | `007-real-world-validation` | Trivy parity harness on real images, live registry benchmarks, `--version`, release binaries, CI re-enabled with zocker pinned | 001-006 |
+| 8 | `008-db-distribution` | Prebuilt signed Strata generations from a mirror, per-advisory incremental updates; fixes the wave 4 scale gaps (parse-stage slicing, streaming packs) | 004, 007 |
+| 9 | `009-scan-targets` | Filesystem, rootfs, git repository and SBOM-input targets | 003, 005 |
+| 10 | `010-more-ecosystems` | Composer, NuGet, Conan, Dart, Swift, Cocoapods; Wolfi, Chainguard, Azure Linux; rpm source-name policy | 005, 007 |
+| 11 | `011-secrets-scanning` | Streaming secret detection across layer contents | 003, 006 |
+| 12 | `012-misconfiguration` | Image-config and Kubernetes manifest checks | 003, 009 |
 
-## Why this order
+## Why this order (waves 7-12, added 2026-09-25)
+
+Waves 1-6 were built against synthetic fixtures. Wave 7 validates them
+against real images and Trivy (Docker, Trivy and network are available on
+the maintainer machine) and makes z2 shippable, so every later wave is
+measured, not assumed. Wave 8 makes the database practical for CI users and
+closes the two scale gaps T032 measured. Waves 9-10 widen targets and
+ecosystems on the validated engine; waves 11-12 add the two scanner types
+Trivy users rely on beyond vulnerabilities. Backlog after 12: license
+detection, Terraform/CloudFormation/compose checks, client-server mode,
+OCI-artifact database publishing.
+
+## Why this order (waves 1-6)
 
 1. **Correctness before speed.** Wave 1 closes the known gaps (`TODO`s in
    `src/`) so that later benchmarks compare like with like against Trivy.
@@ -38,3 +56,9 @@ from `.specify/feature.json`).
 | 4 | drafted | design done (see design.md) | done | done | fully done (T001-T033 complete: format, 8 version schemes, read path, build pipeline, publish/GC, db update/status/verify/gc/rollback CLI, scanner integration, all 6 crash-injection fault points tested against the full protocol, opt-in `zig build verify-online`/`db-mp-stress` steps added and both run clean — the multi-process stress test was independently re-run: 4 readers, ~9900 combined iterations across 20 generations with `--gc-grace 0`, zero failures. Real online testing during T030 caught and fixed two live bugs: a process-abort on any Go/gomod-scheme advisory (`schemes_mask` u3 overflow) and an unescaped space in the "Red Hat"/"Rocky Linux"/etc. ecosystem-slug download URL. T032's opt-in `zig build synth-corpus-bench` (100k synthetic advisories, offline loopback only) validated SC-001 and SC-003 (warm-cache) clean; SC-002 measured 3.22x, not the 5x target, traced to `update.zig`'s own documented one-task-per-ecosystem S2 parse granularity (9-way cap, not a bug in the benchmark); SC-005 held at 100k advisories (273MB) but failed at 400k (987MB), showing peak RSS is not actually independent of corpus size — traced to `partition.zig`'s own documented in-memory-records deviation (no on-disk packs yet). Both are real, honestly-reported gaps in the current build pipeline, not benchmark artifacts — see tasks.md's T032 note for the full numbers and root causes; closing them is future work, out of this task's scope) |
 | 5 | drafted | done | done | done | done |
 | 6 | drafted | done | done | done | fully done (T001-T018 complete: severity/CVSS/fixed-version/alias/reference enrichment on both match paths, `--severity`/`--ignore-unfixed`/`--ignorefile`/`--exit-code` policy filters, SARIF 2.1.0 and CycloneDX 1.6 writers, `schema_version` 2, `--output`/`--quiet`, table grouped by target and sorted by severity with TTY-only colour, `--timings` policy-filter counts. Both gaps the first adversarial verify pass found are now closed: local-db and online severity precedence agree (`database_specific.severity` wins when present, on both paths; an existing local database needs `z2 db update` to rebuild under the corrected classification); the online path now populates `fixed_version` via its own interval-sweep, so `--ignore-unfixed` no longer silently drops every online-path finding) |
+| 7 | drafted | | done | done | not started |
+| 8 | drafted | | | | not started |
+| 9 | drafted | | | | not started |
+| 10 | drafted | | | | not started |
+| 11 | drafted | | | | not started |
+| 12 | drafted | | | | not started |
