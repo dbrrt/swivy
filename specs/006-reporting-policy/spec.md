@@ -15,6 +15,15 @@ versions, links, filters that turn findings into a pass/fail decision, and
 machine formats that plug into GitHub code scanning and SBOM tooling. This
 wave finishes the user-facing contract.
 
+## Clarifications
+
+### Session 2026-09-25
+
+- Q: How is enrichment sourced for the local-db path vs the online path? → A: local db already stores CVSS score/vector/severity_source/aliases/references per advisory (wave 4's AdvisoryRow/ALIASES/STRINGS sections) — read directly, no extra parsing; the online path's OSV.dev `querybatch` response is extended to request/parse the same fields (`severity[]`, `database_specific.severity`, `references[]`, `aliases[]`) that OSV already returns, so both paths populate one shared `types.Finding` shape.
+- Q: What is the JSON report's schema_version and compatibility policy? → A: integer `schema_version` starting at 2 (the existing unversioned shape from waves 1-5 is implicitly version 1); a field is only ever added, never removed or repurposed, within a major `schema_version`; a breaking change bumps it and is called out in CLAUDE.md.
+- Q: SARIF rule stability — what is the rule id? → A: the advisory's primary id (CVE when present in aliases, else the advisory's own id) — stable across runs and across the local-db/online paths for the same advisory.
+- Q: CycloneDX bom-ref scheme? → A: `pkg:<ecosystem>/<name>@<version>` (PURL-shaped, not a strict PURL for ecosystems without a registered PURL type) so component and vulnerability cross-references are stable across runs.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Severity and fix information (Priority: P1)

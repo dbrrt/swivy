@@ -37,4 +37,4 @@ from `.specify/feature.json`).
 | 3 | drafted | done | done | done | done |
 | 4 | drafted | design done (see design.md) | done | done | core engine done (T001-T029: format, 8 version schemes, read path, build pipeline, publish/GC, db update/status/verify/gc/rollback CLI, scanner integration); T030-T033 open (opt-in live-OSV verification, multi-process concurrency test, synthetic-corpus bench validation, 3 of 6 crash-injection fault points still untested) |
 | 5 | drafted | done | done | done | done |
-| 6 | drafted | | | | |
+| 6 | drafted | done | done | done | in progress |
