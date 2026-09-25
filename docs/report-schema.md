@@ -76,10 +76,50 @@ listed here for completeness, not repeated field-by-field since
 
 ## schema_version 2 (spec 006, this wave)
 
-A later task in this wave (`src/report.zig`, not `types.zig`/this doc)
-adds a top-level `"schema_version": 2` integer key so a reader can tell
+`src/report.zig` adds a top-level `"schema_version": 2` integer key
+(`report.schema_version`, always written first) so a reader can tell
 versions 1 and 2 apart programmatically. Everything from version 1 above
 is unchanged; version 2 only *adds* keys.
+
+### Top-level `ignored` array (`src/policy.zig`, `src/main.zig`)
+
+| Key       | Type                  | Notes |
+|-----------|-----------------------|-------|
+| `ignored` | array of `IgnoredFinding` | **Present only when at least one `.z2ignore`/`--ignorefile` rule actually suppressed something** (`ignored.length > 0`); omitted entirely otherwise — same "absent, not an empty array" convention as `timings`. |
+
+`IgnoredFinding`:
+
+| Key       | Type              | Notes |
+|-----------|-------------------|-------|
+| `id`      | string            | The suppressed vulnerability's id (post primary-id selection). |
+| `package` | `{name, version}` | The finding's package; only these two fields, not the full `Package` object. |
+| `reason`  | string            | The matching `.z2ignore` line's own `reason=` text, or `""` when the line gave none. **Never** the literal string `"ignorefile"`, `"severity"` or `"unfixed"` — see the note below. |
+
+One entry per suppressed *vulnerability* (a finding whose several vulns
+are all separately ignorefile-matched yields one `IgnoredFinding` per
+vuln id, all sharing the same `package`), not per `Finding`.
+
+**Only ignorefile suppressions are accounted for here.** `--severity` and
+`--ignore-unfixed` are coarser policy cuts applied earlier in the same
+pipeline (`main.zig`'s `runScan`, order: severity → ignore-unfixed →
+ignorefile) and drop findings/vulnerabilities with **no per-item record
+at all** — a vulnerability filtered out by `--severity` or dropped by
+`--ignore-unfixed` appears in neither `findings` nor `ignored`; it is
+simply absent from the report. Their only accounting is the *aggregate*
+counters in `timings` below (`--timings` only). An earlier draft of this
+document (written before T006-T008/T013/T015 landed) described a single
+`ignored` array covering all three filters with a `reason` of
+`"severity"`/`"unfixed"`/`"ignorefile"` — that shape was never
+implemented; the table above is what `src/policy.zig`'s `IgnoredFinding`
+and `main.zig`'s `writeJsonWithIgnored` actually produce.
+
+### `Timings` gains (`src/scanner.zig`, T015)
+
+Four more fields, alongside `Timings`'s existing ones (still only present
+under `--timings`, same as version 1): `findings_found` (the pre-filter
+count), `findings_severity_filtered`, `findings_ignore_unfixed_filtered`,
+`findings_ignorefile_filtered` (how many findings each stage removed;
+all `0` when the corresponding flag wasn't given).
 
 ### `Vulnerability` gains (this task, `src/types.zig`)
 
@@ -111,39 +151,49 @@ the advisory's own native id (GHSA/DSA/PYSEC/...); this is what makes
 same underlying advisory. `aliases` lists every *other* identifier, so
 `id` is never duplicated inside `aliases`.
 
-### Fields expected from later tasks in this wave (not yet present)
+### Target grouping is table-only
 
-These are named here so this document stays the single source of truth
-for schema_version 2 as the wave completes them; each lands in its own
-task, not this one, and this document is expected to be updated (not
-re-versioned — still schema_version 2, purely additive) as they do:
+`src/report.zig` (T013, US4)'s table writer groups by target (OS, then
+each language-ecosystem path). The JSON writer does **not** nest
+`findings` by target: flat `findings` plus each `Finding.package.path`
+already identifies the target, so no `targets` key exists in the JSON
+report — spec's `Report` key entity ("schema version, image metadata,
+os, targets, findings, ignored") is satisfied by `package.path`, not by a
+separate structural grouping.
 
-- **Policy/ignore accounting** (`src/policy.zig`, T006-T008): findings
-  suppressed by `--severity`, `--ignore-unfixed` or a `.z2ignore` file are
-  removed from the top-level `findings` array and instead reported under
-  a new top-level `ignored` array (per spec's `Report` key entity:
-  "schema version, image metadata, os, targets, findings, ignored"),
-  entries shaped like `{ id, package, reason }` where `reason` is one of
-  `severity`, `unfixed`, or `ignorefile` (plus the `.z2ignore` entry's own
-  `reason` text when one was given). An **expired** `.z2ignore` entry is
-  *not* suppressed (spec Edge Cases) and therefore never appears in
-  `ignored` — it stays in `findings` and a one-line warning is emitted
-  instead, counted but not itemised in the JSON.
-- **Target grouping** (`src/report.zig`, T013, US4): the table writer
-  groups by target (OS, then each language-ecosystem path); the JSON
-  writer is not required to nest `findings` by target to satisfy this
-  (flat `findings` plus each `Finding.package.path` already identifies
-  the target), so this is expected to remain a table-only change unless
-  a later task in this wave decides otherwise — if it does, that change
-  is additive (a new optional grouping key), not a restructuring of
-  `findings`.
-- **`schema_version` key itself** (`src/report.zig`, T011): the literal
-  `"schema_version": 2` top-level integer.
+### Known gap: local-db-path severity precedence
 
-None of the above are implemented by this task (T001/T002); they are
-listed so the field table above has one place to reconcile against once
-they land, per FR-002's requirement that this document describe the
-wave's *actual* final shape.
+Spec 006's Acceptance Scenario US1-1 ("distro-specific severity from the
+ecosystem is preferred when present") is fully implemented for the
+**online** path (`src/osv.zig`'s `buildVulnerability`: a co-present
+`database_specific.severity` always wins over a CVSS-derived class). The
+**local-db** path's precedence is decided once, at `z2 db update`
+ingest time, by `src/db/partition.zig`'s `pickCvss` — a wave-4 file this
+wave's task list (T003) never touched — which still prefers CVSS v3/v4
+*over* `database_specific.severity`, the opposite order. `db/match.zig`
+only reads whichever `severity_class`/`severity_source` the shard already
+committed to and cannot recover the discarded alternative (the shard
+format has no field for the value `pickCvss` didn't pick), so this is not
+fixable by editing the match/read path; a corrected `pickCvss` plus a
+`z2 db update` rebuild is needed. Tracked here rather than silently
+assumed fixed.
+
+### Known gap: `fixed_version` is always absent on the online path
+
+`src/osv.zig`'s `buildVulnerability` always sets `fixed_version = null`
+(the OSV.dev querybatch response's `affected[].ranges[].events[].fixed`
+is never requested or parsed at all) — a scan that falls back to OSV.dev
+online (`--online`, or no fresh local database present) reports **every**
+vulnerability as `"not fixed"` regardless of what OSV.dev actually knows,
+unlike the local-db path (`src/db/match.zig`), which does populate this
+field from the shard's range data. This is more than a cosmetic gap:
+since `--ignore-unfixed` (`src/policy.zig`) drops a finding only when
+*none* of its vulnerabilities carry a `fixed_version`, an online-path
+scan run with `--ignore-unfixed` drops every finding, unconditionally.
+Reproducing the local-db path's interval-sweep-and-pick-the-lowest-fix
+logic (`db/partition.zig`'s `sweepRange`) against OSV's differently-
+shaped online JSON is real, scoped work, not a one-line fix — tracked
+here rather than silently assumed equivalent to the local-db path.
 
 ## SARIF / CycloneDX
 

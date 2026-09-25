@@ -15,6 +15,14 @@ pub const scanner = @import("scanner.zig");
 pub const metadatasink = @import("metadatasink.zig");
 pub const layercache = @import("layercache.zig");
 pub const report = @import("report.zig");
+pub const policy = @import("policy.zig");
+pub const report_cyclonedx = @import("report/cyclonedx.zig");
+// SARIF output (spec 006 T009): not yet re-exported from `report.zig`
+// itself (that wiring is T011, out of this task's file scope) so this
+// flat top-level import is what makes `std.testing.refAllDecls` below
+// reach `report/sarif.zig`'s tests -- same reason as the db_*/lang_*
+// blocks further down.
+pub const report_sarif = @import("report/sarif.zig");
 
 // Local vulnerability database (spec 004). Flat top-level imports, one per
 // file, so `std.testing.refAllDecls` below reaches each file's tests --

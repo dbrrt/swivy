@@ -145,6 +145,40 @@ const Hit = struct {
     pkg_index: usize,
     id: []const u8,
     modified: []const u8,
+    /// Task-arena-owned; see `types.Vulnerability.aliases`'s doc comment.
+    /// Does not yet exclude whichever alias the merge step in `match()`
+    /// promotes to `Vulnerability.id` (spec 006's CVE-preferred primary-id
+    /// rule) — `pickPrimaryId` does that once, at merge time, against the
+    /// final `arena`, rather than here per-hit against the task arena.
+    aliases: []const []const u8,
+    severity_class: format.SeverityClass,
+    /// `null` when `AdvisoryRow.cvss_x10 == 0` (no CVSS score at all —
+    /// either no CVSS vector, or a distro-only `database_specific`
+    /// severity with no numeric score attached).
+    cvss_score: ?f32,
+    cvss_vector: []const u8,
+    /// The matched range's own raw upper bound (`RANGE_RAW.hi_str`), only
+    /// for a `.fixed`/`.limit` range (design.md's RangeKind — `.limit` is
+    /// OSV's "affected up to but not including" bound, which is exactly as
+    /// good a "fixed version" as `.fixed`'s). `null` for `.open`/
+    /// `.last_affected`/`.exact_list` hits, or when the range had no raw
+    /// upper bound stored at all.
+    ///
+    /// Known simplification (spec 006 Edge Cases asks for "the smallest
+    /// fix above the installed version" across *every* affected range for
+    /// this advisory/package pair): `seen_adv` already collapses every
+    /// range that matches a given advisory down to the *first* one found
+    /// (one `Hit`/advisory/package, matching wave 4's dedup), so this is
+    /// that first matching range's fixed version, not a minimum over all
+    /// of them. Ranges are stored sorted by `(advisory_idx, lo_key)`, not
+    /// by fix version, so two ranges of the same advisory with different
+    /// fixes (rare — usually a multi-branch backport) could pick either
+    /// one. Comparing every range before dedup would need `scheme_mod`'s
+    /// per-scheme ordering here too, which is enough additional surface
+    /// that it is left as a documented gap rather than guessed at within
+    /// this task's match.zig/osv.zig-only scope.
+    fixed_version: ?[]const u8,
+    summary: []const u8,
 };
 
 const KeyEntry = struct {
@@ -227,6 +261,17 @@ fn checkedKey8(shard: *const reader.ShardView, bits: []u64, off: u32) ![]const u
     const s = try format.readKey8(section_bytes, off);
     try checkPages(shard, bits, entry.off + off, 1 + s.len);
     return s;
+}
+
+/// Reads an advisory's ALIASES entries (STRINGS offsets), page-verifying
+/// exactly the bytes read (design.md §5.3), mirroring `checkedList`'s
+/// shape for the LISTS section.
+fn checkedAliasOffsets(shard: *const reader.ShardView, bits: []u64, alias_first: u32, alias_count: u16) ![]const u32 {
+    const entry = shard.section_table[@intFromEnum(format.Section.aliases)];
+    const section_bytes = try shard.section(.aliases);
+    const offs = try format.readAliases(section_bytes, alias_first, alias_count);
+    try checkPages(shard, bits, entry.off + @as(u64, alias_first) * @sizeOf(u32), @as(u64, alias_count) * @sizeOf(u32));
+    return offs;
 }
 
 fn checkedList(shard: *const reader.ShardView, bits: []u64, off: u32) ![]const u32 {
@@ -392,10 +437,52 @@ fn matchOnePackage(
                 try checkedString16(shard, bits, .strings, adv.modified_str_off)
             else
                 "";
+            const summary = if (adv.summary_off != format.absent_offset)
+                try checkedString16(shard, bits, .strings, adv.summary_off)
+            else
+                "";
+            const cvss_vector = if (adv.cvss_vector_off != format.absent_offset)
+                try checkedString16(shard, bits, .strings, adv.cvss_vector_off)
+            else
+                "";
+            // `cvss_x10 == 0` means "no CVSS score" (design.md §3.5's own
+            // doc comment on `AdvisoryRow.cvss_x10`) — including a
+            // `database_specific`-only severity with no numeric score,
+            // which is exactly `Vulnerability.cvss_score`'s documented
+            // `null` case.
+            const cvss_score: ?f32 = if (adv.cvss_x10 > 0)
+                @as(f32, @floatFromInt(adv.cvss_x10)) / 10.0
+            else
+                null;
+            const severity_class = try format.severityClassOf(adv.severity_class);
+
+            const alias_offs = try checkedAliasOffsets(shard, bits, adv.alias_first, adv.alias_count);
+            const aliases = try task_arena.alloc([]const u8, alias_offs.len);
+            for (alias_offs, aliases) |off, *o| {
+                o.* = try task_arena.dupe(u8, try checkedString16(shard, bits, .strings, off));
+            }
+
+            // RANGE_RAW is parallel to RANGES (same index, design.md §3.5):
+            // the raw upper-bound string of *this* matching range, when its
+            // kind closed the interval from above at all.
+            var fixed_version: ?[]const u8 = null;
+            if (kind == .fixed or kind == .limit) {
+                const raw_row = try checkedRow(format.RangeRawRow, shard, bits, .range_raw, run.range_first + xi);
+                if (raw_row.hi_str != format.absent_offset) {
+                    fixed_version = try task_arena.dupe(u8, try checkedString16(shard, bits, .strings, raw_row.hi_str));
+                }
+            }
+
             try slot.hits.append(task_arena, .{
                 .pkg_index = entry.pkg_index,
                 .id = try task_arena.dupe(u8, id),
                 .modified = try task_arena.dupe(u8, modified),
+                .aliases = aliases,
+                .severity_class = severity_class,
+                .cvss_score = cvss_score,
+                .cvss_vector = try task_arena.dupe(u8, cvss_vector),
+                .fixed_version = fixed_version,
+                .summary = try task_arena.dupe(u8, summary),
             });
         }
     }
@@ -422,6 +509,56 @@ fn matchTaskFallible(db: *const reader.Db, all_entries: []const RouteEntry, pack
         const bits = try getBitmap(task_arena, &bitmaps, shard, entry.shard_row_idx);
         try matchOnePackage(task_arena, shard, bits, entry, pkg.source_version orelse pkg.version, &key_cache, &seen_adv, slot);
     }
+}
+
+/// Converts a shard-stored `format.SeverityClass` to `types.Vulnerability`'s
+/// own (structurally identical, but distinct-type) inline severity enum.
+/// Written as an explicit switch, not an `@enumFromInt`/`@intFromEnum`
+/// round-trip, so a future reordering of either enum's variants fails to
+/// compile here instead of silently relabelling severities.
+fn toVulnSeverity(c: format.SeverityClass) @FieldType(types.Vulnerability, "severity_class") {
+    return switch (c) {
+        .unknown => .unknown,
+        .low => .low,
+        .medium => .medium,
+        .high => .high,
+        .critical => .critical,
+    };
+}
+
+/// Picks the primary identifier for an advisory (spec 006 clarification:
+/// "the advisory's primary id (CVE when present in aliases, else the
+/// advisory's own id)"). When a CVE alias is promoted to `id`, the
+/// advisory's own (non-CVE) id moves into the returned alias list in its
+/// place, and the chosen CVE is removed from it — so the result never
+/// repeats `id` inside `aliases`, matching `Vulnerability.aliases`'s doc
+/// comment. `raw_id`/`raw_aliases` must already be owned by `arena` (or
+/// live at least as long as it); every returned slice is `arena`-owned.
+///
+/// Duplicated (not shared) between `match.zig` and `osv.zig`: both files
+/// are this wave's entire scope (spec 006 T003-T005), and factoring this
+/// out to a shared module is a one-line-per-call-site change a later,
+/// broader-scoped pass can make (Constitution VI's "plain function until
+/// a second caller exists" already has its second caller here, but adding
+/// a *new* shared file was left to that pass rather than this one).
+fn pickPrimaryId(arena: std.mem.Allocator, raw_id: []const u8, raw_aliases: []const []const u8) !struct {
+    id: []const u8,
+    aliases: []const []const u8,
+} {
+    if (std.mem.startsWith(u8, raw_id, "CVE-")) return .{ .id = raw_id, .aliases = raw_aliases };
+    for (raw_aliases, 0..) |a, i| {
+        if (!std.mem.startsWith(u8, a, "CVE-")) continue;
+        const out = try arena.alloc([]const u8, raw_aliases.len);
+        out[0] = raw_id;
+        var w: usize = 1;
+        for (raw_aliases, 0..) |a2, j| {
+            if (j == i) continue;
+            out[w] = a2;
+            w += 1;
+        }
+        return .{ .id = a, .aliases = out[0..w] };
+    }
+    return .{ .id = raw_id, .aliases = raw_aliases };
 }
 
 // ---------------------------------------------------------------------
@@ -544,7 +681,26 @@ pub fn match(
 
             const vulns = try arena.alloc(types.Vulnerability, j - i);
             for (slot.hits.items[i..j], vulns) |hit, *v| {
-                v.* = .{ .id = try arena.dupe(u8, hit.id), .modified = try arena.dupe(u8, hit.modified) };
+                const dup_aliases = try arena.alloc([]const u8, hit.aliases.len);
+                for (hit.aliases, dup_aliases) |a, *o| o.* = try arena.dupe(u8, a);
+                const picked = try pickPrimaryId(arena, try arena.dupe(u8, hit.id), dup_aliases);
+                v.* = .{
+                    .id = picked.id,
+                    .modified = try arena.dupe(u8, hit.modified),
+                    .aliases = picked.aliases,
+                    .severity_class = toVulnSeverity(hit.severity_class),
+                    .cvss_score = hit.cvss_score,
+                    .cvss_vector = try arena.dupe(u8, hit.cvss_vector),
+                    .fixed_version = if (hit.fixed_version) |fv| try arena.dupe(u8, fv) else null,
+                    .summary = try arena.dupe(u8, hit.summary),
+                    // Scope gap (see this task's final report): wave 4's
+                    // `partition.zig`/`shard_writer.zig` never parses or
+                    // stores OSV's `references[]` at all — no section, no
+                    // row field holds it — so the local-db path has
+                    // nothing to populate this from. Left at the type's
+                    // own zero-value default rather than invented.
+                    .references = &.{},
+                };
             }
             try findings.append(arena, .{ .package = packages[pkg_index], .vulns = vulns });
             i = j;
@@ -831,12 +987,150 @@ test "match task allocation does not scale with the number of range rows probed"
     // id copies + 100 `seen_adv` appends is the expected, bounded cost —
     // dominated by `std.ArrayList`'s geometric growth (which, backed by an
     // arena, never frees an intermediate buffer, so the running total
-    // includes every doubling step, not just the final capacity — measured
-    // at ~204 B/row here). What this guards against is the property the
-    // probe *loop itself* must not have: a per-row allocation whose size
-    // scales with the row's own data (re-encoding a version key, growing a
-    // bitmap, re-deriving a name) repeated 100 times — that would show up
-    // as many multiples of this, not a small constant per hit.
-    try testing.expect(grown < 100 * 512);
+    // includes every doubling step, not just the final capacity). What
+    // this guards against is the property the probe *loop itself* must
+    // not have: a per-row allocation whose size scales with the row's own
+    // data (re-encoding a version key, growing a bitmap, re-deriving a
+    // name) repeated 100 times — that would show up as many multiples of
+    // this, not a small constant per hit.
+    //
+    // Threshold updated for spec 006 (T003): each hit now also copies
+    // `summary`/`cvss_vector` (empty here, still one `dupe` call each),
+    // an `aliases` slice (zero-length here — this fixture's advisories
+    // carry none), and `fixed_version` (~9 bytes, this fixture's ranges
+    // are all `.fixed`) into the task arena — four more small, constant-
+    // size `alloc`/`dupe` calls per hit than wave 4 had, each potentially
+    // forcing one more of `ArenaAllocator`'s buffer-doubling steps.
+    // Measured at ~715 B/row with these fields added (was ~204 B/row
+    // before); the threshold keeps roughly the same ~2.2x headroom over
+    // the measured value that the original 512-over-204 ratio had, not a
+    // number picked to just barely pass.
+    try testing.expect(grown < 100 * 1600);
     try testing.expectEqual(@as(usize, 100), slot.hits.items.len);
+}
+
+test "match: spec 006 T003/T005 - CVSS vector, fixed version, and a CVE alias promoted to primary id all come from the local db" {
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    _ = try testutil.buildFixtureDb(testing.allocator, io, tmp.dir, .{
+        .generation = 1,
+        .base_ecos = &.{.{
+            .name = "Debian",
+            .default_scheme = .dpkg,
+            .ecos = &.{.{ .name = "Debian:12", .scheme = .dpkg }},
+            .packages = &.{.{
+                .name = "openssl",
+                .runs = &.{.{
+                    .eco_id = 0,
+                    .scheme = .dpkg,
+                    .ranges = &.{.{ .advisory = 0, .bound = .{ .fixed = "3.0.11-1~deb12u2" }, .scheme = .dpkg }},
+                }},
+            }},
+            .advisories = &.{.{
+                .id = "GHSA-aaaa-bbbb-cccc",
+                .aliases = &.{"CVE-2024-0001"},
+                .summary = "openssl: fixed-range advisory",
+                .cvss_vector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                .cvss_x10 = 98,
+                .severity_class = .critical,
+                .severity_source = .cvss_v3,
+            }},
+        }},
+    });
+
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try tmpDirPath(&path_buf, &tmp);
+    var db = try reader.open(testing.allocator, io, path, .{});
+    defer db.close();
+
+    var arena_instance: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    const packages = [_]types.Package{
+        .{ .name = "openssl", .version = "3.0.9-1", .ecosystem = .debian },
+    };
+    const result = try match(arena, testing.allocator, io, &db, &packages, null, .{});
+
+    try testing.expectEqual(@as(usize, 1), result.findings.len);
+    const vulns = result.findings[0].vulns;
+    try testing.expectEqual(@as(usize, 1), vulns.len);
+    const v = vulns[0];
+
+    // Primary-id selection (spec 006 clarification): the CVE alias wins
+    // over the advisory's own GHSA id, and the GHSA id moves into
+    // `aliases` in its place.
+    try testing.expectEqualStrings("CVE-2024-0001", v.id);
+    try testing.expectEqual(@as(usize, 1), v.aliases.len);
+    try testing.expectEqualStrings("GHSA-aaaa-bbbb-cccc", v.aliases[0]);
+
+    try testing.expectEqual(@as(@TypeOf(v.severity_class), .critical), v.severity_class);
+    try testing.expect(v.cvss_score != null);
+    try testing.expectApproxEqAbs(@as(f32, 9.8), v.cvss_score.?, 0.001);
+    try testing.expectEqualStrings("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", v.cvss_vector);
+    try testing.expectEqualStrings("openssl: fixed-range advisory", v.summary);
+    try testing.expect(v.fixed_version != null);
+    try testing.expectEqualStrings("3.0.11-1~deb12u2", v.fixed_version.?);
+
+    // Scope gap (this task's final report): wave 4 never stores OSV's
+    // `references[]` at all, so the local-db path always reports none.
+    try testing.expectEqual(@as(usize, 0), v.references.len);
+}
+
+test "match: an advisory with no CVSS/severity data anywhere reports .unknown, not a default that looks like data" {
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    _ = try testutil.buildFixtureDb(testing.allocator, io, tmp.dir, .{
+        .generation = 1,
+        .base_ecos = &.{.{
+            .name = "Alpine",
+            .default_scheme = .apk,
+            .ecos = &.{.{ .name = "Alpine:v3.20", .scheme = .apk }},
+            .packages = &.{.{
+                .name = "musl",
+                .runs = &.{.{
+                    .eco_id = 0,
+                    .scheme = .apk,
+                    .ranges = &.{.{ .advisory = 0, .bound = .{ .last_affected = "1.2.5-r0" }, .scheme = .apk }},
+                }},
+            }},
+            .advisories = &.{.{ .id = "CVE-7777-7777" }},
+        }},
+    });
+
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try tmpDirPath(&path_buf, &tmp);
+    var db = try reader.open(testing.allocator, io, path, .{});
+    defer db.close();
+
+    var arena_instance: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    const packages = [_]types.Package{
+        .{ .name = "musl", .version = "1.2.5-r0", .ecosystem = .alpine },
+    };
+    const result = try match(arena, testing.allocator, io, &db, &packages, null, .{});
+    try testing.expectEqual(@as(usize, 1), result.findings.len);
+    const v = result.findings[0].vulns[0];
+
+    try testing.expectEqualStrings("CVE-7777-7777", v.id);
+    try testing.expectEqual(@as(usize, 0), v.aliases.len);
+    try testing.expectEqual(@as(@TypeOf(v.severity_class), .unknown), v.severity_class);
+    try testing.expect(v.cvss_score == null);
+    try testing.expectEqualStrings("", v.cvss_vector);
+    try testing.expectEqualStrings("", v.summary);
+    // `.last_affected` closes the interval from above but is not a
+    // "fixed" bound (design.md's own distinction) — no fixed_version.
+    try testing.expect(v.fixed_version == null);
 }

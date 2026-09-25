@@ -1,20 +1,130 @@
 //! Output formatting for scan results.
+//!
+//! Spec 006 T011: `Format` gains `.sarif`/`.cyclonedx`, dispatching to
+//! `report/sarif.zig`/`report/cyclonedx.zig` (T009/T010, already landed);
+//! the JSON report gains a top-level `schema_version` key (FR-002,
+//! `docs/report-schema.md`); `main.zig` owns `--output`/`--quiet` (where
+//! the bytes below go, and whether a redundant table summary also prints)
+//! since this file has no `Io` handle of its own.
+//!
+//! Spec 006 T013 (US4): the table writer groups findings by target (OS
+//! packages first, then each distinct language-ecosystem package path —
+//! `types.Package.path`, spec 005 FR-006) and, within a target, sorts by
+//! severity (critical > high > medium > low > unknown) then package name.
+//! Rows are per-(package, vulnerability) pair, not per-package, because a
+//! single package can carry vulnerabilities of differing severity and
+//! differing fixed versions (spec's Edge Cases) — a per-package row can't
+//! show either column accurately.
 
 const std = @import("std");
 const Io = std.Io;
 const types = @import("types.zig");
 const scanner = @import("scanner.zig");
+const sarif = @import("report/sarif.zig");
+const cyclonedx = @import("report/cyclonedx.zig");
 
-pub const Format = enum { table, json };
+/// JSON report shape version (spec 006 FR-002). The implicit pre-wave-6
+/// shape (no `schema_version` key at all) is retroactively "1"; this is
+/// the first version that says so explicitly. Every field this wave adds
+/// to `types.Vulnerability` carries a zero-value default (additive-only,
+/// `docs/report-schema.md`), so a version-1 consumer that ignores unknown
+/// keys parses a version-2 report unchanged. A future breaking change
+/// bumps this integer and is called out in `CLAUDE.md`.
+pub const schema_version = 2;
 
-pub fn write(w: *Io.Writer, result: scanner.ScanResult, format: Format) !void {
+pub const Format = enum { table, json, sarif, cyclonedx };
+
+const SeverityClass = @FieldType(types.Vulnerability, "severity_class");
+
+/// Extra inputs the newer formats need beyond `scanner.ScanResult` itself.
+/// One struct rather than growing `write`'s positional parameter list per
+/// format: every caller already computes all three once per scan
+/// regardless of which format is selected, and `table`/`json` simply
+/// ignore the fields that aren't theirs (`color` is `.table`-only;
+/// `tool_version`/`timestamp` are `.sarif`/`.cyclonedx`-only).
+pub const WriteOptions = struct {
+    /// ANSI-colour the table's SEVERITY column (spec 006 T013/US4).
+    /// `report.zig` has no `Io` handle and no `--no-progress` flag of its
+    /// own, so the caller decides this (TTY check via `Io.File.isTty`,
+    /// ANDed with `!no_progress`) and passes the answer down.
+    color: bool = false,
+    /// SARIF `tool.driver.version` / CycloneDX `metadata.tools[0].version`.
+    tool_version: []const u8 = "0.0.0",
+    /// CycloneDX `metadata.timestamp` (ISO-8601 UTC). Ignored by every
+    /// other format.
+    timestamp: []const u8 = "",
+};
+
+/// Writes `result` to `w` in `format`. `arena` backs the `.table` writer's
+/// grouping/sort scratch state and `.sarif`/`.cyclonedx`'s own scratch
+/// allocations (see their doc comments) — nothing returned escapes it;
+/// `.json` needs no allocation beyond what `w` itself buffers.
+pub fn write(arena: std.mem.Allocator, w: *Io.Writer, result: scanner.ScanResult, format: Format, opts: WriteOptions) !void {
     switch (format) {
-        .table => try writeTable(w, result),
+        .table => try writeTable(arena, w, result, opts.color),
         .json => try writeJson(w, result),
+        .sarif => try sarif.write(arena, w, result.findings, opts.tool_version),
+        .cyclonedx => try cyclonedx.write(arena, w, result.packages, result.findings, opts.timestamp, opts.tool_version),
     }
 }
 
-fn writeTable(w: *Io.Writer, result: scanner.ScanResult) !void {
+/// SARIF `error`/`warning`/`note` reuses this same critical>high>medium>low
+/// bucket ordering (see `report/sarif.zig`'s `levelFor`); this file's own
+/// use is purely for table sort order and the printed label, not a level.
+fn severityLabel(class: SeverityClass) []const u8 {
+    return switch (class) {
+        .unknown => "UNKNOWN",
+        .low => "LOW",
+        .medium => "MEDIUM",
+        .high => "HIGH",
+        .critical => "CRITICAL",
+    };
+}
+
+/// ANSI 16-colour code for a severity bucket (spec's Assumptions: ANSI
+/// 16-colour only). `.unknown` gets no colour — left at the terminal's
+/// default rather than a sixth colour, since "no severity data" isn't a
+/// distinct alert level the way low/medium/high/critical are.
+fn severityColor(class: SeverityClass) []const u8 {
+    return switch (class) {
+        .critical => "\x1b[1;31m", // bold red
+        .high => "\x1b[31m", // red
+        .medium => "\x1b[33m", // yellow
+        .low => "\x1b[34m", // blue
+        .unknown => "",
+    };
+}
+const ansi_reset = "\x1b[0m";
+
+const Row = struct {
+    package: types.Package,
+    vuln: types.Vulnerability,
+};
+
+/// OS packages (`Package.path == ""`, spec 005 FR-006 — apk/dpkg/rpm never
+/// record a per-package source location) sort before every named path;
+/// named paths sort lexically among themselves.
+fn targetKeyLessThan(_: void, a: []const u8, b: []const u8) bool {
+    if (a.len == 0) return b.len != 0;
+    if (b.len == 0) return false;
+    return std.mem.order(u8, a, b) == .lt;
+}
+
+/// Severity (critical>high>medium>low>unknown — `severity_class`'s own
+/// declaration order in `types.zig` is ascending, so a plain descending
+/// `@intFromEnum` comparison is exactly this ranking) then package name,
+/// then vulnerability id as a final tiebreaker so the order is fully
+/// deterministic for two vulns on the same package with equal severity.
+fn rowLessThan(_: void, a: Row, b: Row) bool {
+    const ra = @intFromEnum(a.vuln.severity_class);
+    const rb = @intFromEnum(b.vuln.severity_class);
+    if (ra != rb) return ra > rb;
+    const name_order = std.mem.order(u8, a.package.name, b.package.name);
+    if (name_order != .eq) return name_order == .lt;
+    return std.mem.order(u8, a.vuln.id, b.vuln.id) == .lt;
+}
+
+fn writeTable(arena: std.mem.Allocator, w: *Io.Writer, result: scanner.ScanResult, color: bool) !void {
     try w.print("scanned {d} layer(s), {d} package(s)\n\n", .{
         result.layers_scanned,
         result.packages.len,
@@ -24,26 +134,62 @@ fn writeTable(w: *Io.Writer, result: scanner.ScanResult) !void {
         return;
     }
     try w.print("{d} vulnerable package(s):\n\n", .{result.findings.len});
-    try w.print("{s:<30} {s:<20} {s:<40} {s}\n", .{ "PACKAGE", "VERSION", "PATH", "VULNERABILITIES" });
+
+    // Flatten to one row per (package, vulnerability) pair.
+    var rows: std.ArrayList(Row) = .empty;
     for (result.findings) |finding| {
-        // `Package.path` (spec 005 FR-006) is empty for OS packages
-        // (apk/dpkg/rpm never recorded a per-package source location) and
-        // set for every language-ecosystem package — shown as "-" rather
-        // than a blank column so the table stays aligned and it's obvious
-        // "no path" was a deliberate value, not a formatting bug.
-        const path: []const u8 = if (finding.package.path.len > 0) finding.package.path else "-";
-        try w.print("{s:<30} {s:<20} {s:<40} ", .{ finding.package.name, finding.package.version, path });
-        for (finding.vulns, 0..) |vuln, i| {
-            if (i != 0) try w.writeAll(", ");
-            try w.writeAll(vuln.id);
+        for (finding.vulns) |vuln| {
+            try rows.append(arena, .{ .package = finding.package, .vuln = vuln });
+        }
+    }
+
+    // Distinct target keys, OS (`""`) first, then each language path
+    // lexically (spec 006 T013).
+    var seen_keys: std.StringArrayHashMapUnmanaged(void) = .empty;
+    for (rows.items) |row| try seen_keys.put(arena, row.package.path, {});
+    const keys = seen_keys.keys();
+    std.mem.sort([]const u8, keys, {}, targetKeyLessThan);
+
+    for (keys) |key| {
+        var bucket: std.ArrayList(Row) = .empty;
+        for (rows.items) |row| {
+            if (std.mem.eql(u8, row.package.path, key)) try bucket.append(arena, row);
+        }
+        std.mem.sort(Row, bucket.items, {}, rowLessThan);
+
+        if (key.len == 0) {
+            try w.writeAll("== OS packages ==\n");
+        } else {
+            try w.print("== {s} ==\n", .{key});
+        }
+        try w.print("{s:<24} {s:<16} {s:<10} {s:<16} {s}\n", .{ "PACKAGE", "VERSION", "SEVERITY", "FIXED VERSION", "VULNERABILITY" });
+        for (bucket.items) |row| {
+            const fixed: []const u8 = row.vuln.fixed_version orelse "not fixed";
+            // Pad the label to a fixed width *before* wrapping it in ANSI
+            // colour codes, so the escape bytes never count toward
+            // `{s:<10}`'s width and columns stay aligned whether or not
+            // `color` is on.
+            var label_buf: [10]u8 = undefined;
+            const padded_label = std.fmt.bufPrint(&label_buf, "{s:<10}", .{severityLabel(row.vuln.severity_class)}) catch severityLabel(row.vuln.severity_class);
+            if (color) {
+                try w.print("{s:<24} {s:<16} {s}{s}{s} {s:<16} {s}\n", .{
+                    row.package.name, row.package.version, severityColor(row.vuln.severity_class), padded_label, ansi_reset, fixed, row.vuln.id,
+                });
+            } else {
+                try w.print("{s:<24} {s:<16} {s} {s:<16} {s}\n", .{
+                    row.package.name, row.package.version, padded_label, fixed, row.vuln.id,
+                });
+            }
         }
         try w.writeByte('\n');
     }
 }
 
-/// JSON report. The optional `timings` object (`scanner.Timings`) is emitted
-/// only when the scan ran with `Options.timings`; the key is absent
-/// otherwise, so the wave 1 report shape is unchanged for ordinary scans.
+/// JSON report. `schema_version` (spec 006 FR-002) is always present now;
+/// the optional `timings` object (`scanner.Timings`) is emitted only when
+/// the scan ran with `Options.timings` — the key is absent otherwise, so
+/// an ordinary scan's report shape is unchanged from before this field
+/// existed, save for the new `schema_version` key itself.
 fn writeJson(w: *Io.Writer, result: scanner.ScanResult) !void {
     const OsInfo = struct { family: []const u8, version: []const u8 };
     const os_info: ?OsInfo = if (result.os_release) |rel|
@@ -52,6 +198,8 @@ fn writeJson(w: *Io.Writer, result: scanner.ScanResult) !void {
         null;
     var s: std.json.Stringify = .{ .writer = w, .options = .{ .whitespace = .indent_2 } };
     try s.beginObject();
+    try s.objectField("schema_version");
+    try s.write(schema_version);
     try s.objectField("layers_scanned");
     try s.write(result.layers_scanned);
     try s.objectField("package_count");
@@ -68,7 +216,7 @@ fn writeJson(w: *Io.Writer, result: scanner.ScanResult) !void {
     try w.writeByte('\n');
 }
 
-test "writeJson emits timings object when present and omits the key otherwise" {
+test "writeJson emits schema_version, and timings only when present" {
     const gpa = std.testing.allocator;
 
     var without: Io.Writer.Allocating = .init(gpa);
@@ -78,7 +226,8 @@ test "writeJson emits timings object when present and omits the key otherwise" {
         .findings = &.{},
         .layers_scanned = 1,
     });
-    try std.testing.expect(std.mem.indexOf(u8, without.written(), "timings") == null);
+    try std.testing.expect(std.mem.indexOf(u8, without.written(), "\"schema_version\": 2") != null);
+    try std.testing.expect(std.mem.indexOf(u8, without.written(), "\"timings\"") == null);
     try std.testing.expect(std.mem.indexOf(u8, without.written(), "\"os\": null") != null);
 
     var with: Io.Writer.Allocating = .init(gpa);
@@ -111,59 +260,112 @@ test "writeJson emits timings object when present and omits the key otherwise" {
 
     // Round-trip through the parser to make sure the shape is stable.
     const Parsed = struct {
+        schema_version: u32,
         findings: []const types.Finding,
         timings: ?scanner.Timings,
     };
     const parsed = try std.json.parseFromSlice(Parsed, gpa, out, .{ .ignore_unknown_fields = true });
     defer parsed.deinit();
+    try std.testing.expectEqual(@as(u32, 2), parsed.value.schema_version);
     try std.testing.expectEqual(@as(usize, 0), parsed.value.findings.len);
     try std.testing.expectEqual(@as(u64, 300), parsed.value.timings.?.bytes_extracted);
 }
 
-test "writeTable shows each finding's source path, and '-' for a pathless OS package (FR-006)" {
+test "writeTable groups OS packages before language paths, sorted by severity then name" {
     const gpa = std.testing.allocator;
-    var out: Io.Writer.Allocating = .init(gpa);
-    defer out.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
 
     const findings = [_]types.Finding{
         .{
             .package = .{ .name = "musl", .version = "1.2.5-r0", .ecosystem = .alpine },
-            .vulns = &.{.{ .id = "CVE-2024-0001" }},
+            .vulns = &.{.{ .id = "CVE-2024-0001", .severity_class = .medium }},
+        },
+        .{
+            .package = .{ .name = "openssl", .version = "3.0.0", .ecosystem = .alpine },
+            .vulns = &.{.{ .id = "CVE-2024-0002", .severity_class = .critical }},
         },
         .{
             .package = .{ .name = "leftpad", .version = "1.0.0", .ecosystem = .npm, .path = "app/package-lock.json" },
-            .vulns = &.{.{ .id = "GHSA-aaaa-bbbb-cccc" }},
+            .vulns = &.{.{ .id = "GHSA-aaaa-bbbb-cccc", .severity_class = .high, .fixed_version = "1.0.1" }},
+        },
+        .{
+            .package = .{ .name = "requests", .version = "2.0.0", .ecosystem = .pypi, .path = "app/requirements.txt" },
+            .vulns = &.{.{ .id = "PYSEC-2024-1", .severity_class = .low }},
         },
     };
-    try write(&out.writer, .{
+
+    var out: Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try write(arena, &out.writer, .{
         .packages = &.{},
         .findings = &findings,
         .layers_scanned = 1,
-    }, .table);
+    }, .table, .{});
 
     const text = out.written();
-    try std.testing.expect(std.mem.indexOf(u8, text, "PATH") != null);
-    // The OS package (no path) renders as "-", not a blank/misaligned column.
-    try std.testing.expect(std.mem.indexOf(u8, text, "musl") != null);
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    var found_musl_dash = false;
-    var found_leftpad_path = false;
-    while (lines.next()) |line| {
-        if (std.mem.startsWith(u8, line, "musl")) {
-            try std.testing.expect(std.mem.indexOf(u8, line, " - ") != null);
-            found_musl_dash = true;
-        }
-        if (std.mem.startsWith(u8, line, "leftpad")) {
-            try std.testing.expect(std.mem.indexOf(u8, line, "app/package-lock.json") != null);
-            found_leftpad_path = true;
-        }
-    }
-    try std.testing.expect(found_musl_dash);
-    try std.testing.expect(found_leftpad_path);
+
+    // Group headers: OS packages first, then paths in lexical order.
+    const os_hdr = std.mem.indexOf(u8, text, "== OS packages ==").?;
+    const pkg_lock_hdr = std.mem.indexOf(u8, text, "== app/package-lock.json ==").?;
+    const req_hdr = std.mem.indexOf(u8, text, "== app/requirements.txt ==").?;
+    try std.testing.expect(os_hdr < pkg_lock_hdr);
+    try std.testing.expect(pkg_lock_hdr < req_hdr);
+
+    // Within the OS bucket, openssl (critical) sorts before musl (medium).
+    const openssl_pos = std.mem.indexOf(u8, text, "openssl").?;
+    const musl_pos = std.mem.indexOf(u8, text, "musl").?;
+    try std.testing.expect(openssl_pos < musl_pos);
+    try std.testing.expect(musl_pos < pkg_lock_hdr);
+
+    // Fixed version and severity columns are present.
+    try std.testing.expect(std.mem.indexOf(u8, text, "1.0.1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "not fixed") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "CRITICAL") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "HIGH") != null);
+
+    // No ANSI escape bytes without `color = true` (default `WriteOptions{}`).
+    try std.testing.expect(std.mem.indexOf(u8, text, "\x1b") == null);
+}
+
+test "writeTable emits ANSI colour codes only when color = true" {
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const findings = [_]types.Finding{
+        .{
+            .package = .{ .name = "musl", .version = "1.2.5-r0", .ecosystem = .alpine },
+            .vulns = &.{.{ .id = "CVE-2024-0001", .severity_class = .critical }},
+        },
+    };
+
+    var colored: Io.Writer.Allocating = .init(gpa);
+    defer colored.deinit();
+    try write(arena, &colored.writer, .{
+        .packages = &.{},
+        .findings = &findings,
+        .layers_scanned = 1,
+    }, .table, .{ .color = true });
+    try std.testing.expect(std.mem.indexOf(u8, colored.written(), "\x1b[") != null);
+
+    var plain: Io.Writer.Allocating = .init(gpa);
+    defer plain.deinit();
+    try write(arena, &plain.writer, .{
+        .packages = &.{},
+        .findings = &findings,
+        .layers_scanned = 1,
+    }, .table, .{ .color = false });
+    try std.testing.expect(std.mem.indexOf(u8, plain.written(), "\x1b") == null);
 }
 
 test "writeJson includes each finding's package.path (FR-006)" {
     const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
     var out: Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
 
@@ -173,11 +375,11 @@ test "writeJson includes each finding's package.path (FR-006)" {
             .vulns = &.{.{ .id = "GHSA-aaaa-bbbb-cccc" }},
         },
     };
-    try write(&out.writer, .{
+    try write(arena, &out.writer, .{
         .packages = &.{},
         .findings = &findings,
         .layers_scanned = 1,
-    }, .json);
+    }, .json, .{});
 
     const text = out.written();
     try std.testing.expect(std.mem.indexOf(u8, text, "\"path\": \"app/package-lock.json\"") != null);

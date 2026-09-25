@@ -129,6 +129,25 @@ pub const Timings = struct {
     /// either need a shared atomic counter or a per-slot wrapper, neither
     /// of which this instrumentation justifies yet.
     alloc_bytes: u64 = 0,
+    /// Findings present before any spec 006 policy filter ran, i.e.
+    /// `ScanResult.findings.len` as Stage 3 produced it. Filled in by
+    /// `main.zig` after the scan returns (this struct's other fields are
+    /// all written by the scanner itself; this one and the three below
+    /// are the exception, since the scanner has no policy flags of its
+    /// own to filter by) — zero when `Options.timings` is unset, same as
+    /// every other field here. Spec 006 T015: "--timings gains counts for
+    /// severity-filtered/ignore-unfixed-filtered/ignorefile-filtered
+    /// findings, separate from the raw 'found' count."
+    findings_found: usize = 0,
+    /// Findings dropped by `--severity` (0 when the flag wasn't given).
+    findings_severity_filtered: usize = 0,
+    /// Findings dropped by `--ignore-unfixed` (0 when the flag wasn't
+    /// given).
+    findings_ignore_unfixed_filtered: usize = 0,
+    /// Findings suppressed by the ignorefile (0 when no ignorefile rule
+    /// applied to anything). Does not count expired entries, which are
+    /// never applied at all (see `policy.ApplyIgnoreFileResult.expired_count`).
+    findings_ignorefile_filtered: usize = 0,
 };
 
 pub const ScanResult = struct {
@@ -1588,8 +1607,13 @@ test "scanImageTar Stage 3 matches against a real local database built by db/upd
         try std.testing.expectEqual(@as(usize, 1), f.vulns.len);
         try seen.put(f.package.name, f.vulns[0].id);
     }
-    try std.testing.expectEqualStrings("DSA-1234-1", seen.get("openssl").?);
-    try std.testing.expectEqualStrings("GHSA-multi-eco", seen.get("curl").?);
+    // spec 006 T003: `db/match.zig` now reports the CVE alias as the
+    // primary id when one is present (DSA-1234-1's/GHSA-multi-eco's own
+    // `testdata/osv-corpus` fixtures both carry a `"CVE-…"` alias) — this
+    // wave-4 test predates that rule and asserted the bare advisory id;
+    // updated to match spec 006's contract rather than left stale.
+    try std.testing.expectEqualStrings("CVE-2024-0001", seen.get("openssl").?);
+    try std.testing.expectEqualStrings("CVE-2024-0099", seen.get("curl").?);
 }
 
 test "scanImageTar Stage 3 falls back to OSV.dev online (mocked, loopback-only) when no local database exists, with a hint logged (T029, US1 scenario 2)" {

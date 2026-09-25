@@ -10,6 +10,8 @@ const std = @import("std");
 const Io = std.Io;
 const types = @import("types.zig");
 const osrelease = @import("osrelease.zig");
+const cvss = @import("db/cvss.zig");
+const db_format = @import("db/format.zig");
 
 pub const querybatch_url = "https://api.osv.dev/v1/querybatch";
 
@@ -42,9 +44,36 @@ const Query = struct {
 
 const Payload = struct { queries: []const Query };
 
+/// One OSV.dev `severity[]` entry (spec 006 clarification): `type` is
+/// `"CVSS_V3"` or `"CVSS_V4"` (any other value is ignored — OSV.dev's
+/// schema also allows `"Ubuntu"` for a distro-native scale we don't parse
+/// here), `score` the CVSS vector string itself (OSV.dev's naming, despite
+/// holding a vector rather than a bare number).
+const SeverityEntry = struct {
+    type: []const u8 = "",
+    score: []const u8 = "",
+};
+
+/// OSV.dev `database_specific.severity`: a plain distro-assigned string
+/// (`"CRITICAL"`/`"HIGH"`/`"MEDIUM"`/`"LOW"`/`"NEGLIGIBLE"`/...), never a
+/// CVSS vector. Every other `database_specific` key is ignored (parsing
+/// already sets `ignore_unknown_fields`).
+const DatabaseSpecific = struct {
+    severity: ?[]const u8 = null,
+};
+
+const Reference = struct {
+    url: []const u8 = "",
+};
+
 const VulnRef = struct {
     id: []const u8 = "",
     modified: []const u8 = "",
+    summary: []const u8 = "",
+    severity: []const SeverityEntry = &.{},
+    database_specific: ?DatabaseSpecific = null,
+    references: []const Reference = &.{},
+    aliases: []const []const u8 = &.{},
 };
 
 const QueryResult = struct {
@@ -123,10 +152,177 @@ pub fn queryBatch(
     for (packages, vulns) |pkg, list| {
         if (list.items.len == 0) continue;
         const out = try arena.alloc(types.Vulnerability, list.items.len);
-        for (list.items, out) |v, *o| o.* = .{ .id = v.id, .modified = v.modified };
+        for (list.items, out) |v, *o| o.* = try buildVulnerability(arena, v);
         try findings.append(arena, .{ .package = pkg, .vulns = out });
     }
     return findings.toOwnedSlice(arena);
+}
+
+/// Converts a `db/cvss.zig`/`db/format.zig`-flavoured severity class to
+/// `types.Vulnerability`'s own (structurally identical, but distinct-type)
+/// inline enum. Same explicit-switch shape as `db/match.zig`'s
+/// `toVulnSeverity` (see that file's doc comment on why this is
+/// duplicated rather than shared, given this task's match.zig/osv.zig-only
+/// scope).
+fn toVulnSeverity(c: db_format.SeverityClass) @FieldType(types.Vulnerability, "severity_class") {
+    return switch (c) {
+        .unknown => .unknown,
+        .low => .low,
+        .medium => .medium,
+        .high => .high,
+        .critical => .critical,
+    };
+}
+
+/// Picks the primary identifier for an advisory — see `db/match.zig`'s
+/// `pickPrimaryId` doc comment (same rule, same "duplicated on purpose for
+/// this wave" note); `raw_id`/`raw_aliases` must already be `arena`-owned.
+fn pickPrimaryId(arena: std.mem.Allocator, raw_id: []const u8, raw_aliases: []const []const u8) !struct {
+    id: []const u8,
+    aliases: []const []const u8,
+} {
+    if (std.mem.startsWith(u8, raw_id, "CVE-")) return .{ .id = raw_id, .aliases = raw_aliases };
+    for (raw_aliases, 0..) |a, i| {
+        if (!std.mem.startsWith(u8, a, "CVE-")) continue;
+        const out = try arena.alloc([]const u8, raw_aliases.len);
+        out[0] = raw_id;
+        var w: usize = 1;
+        for (raw_aliases, 0..) |a2, j| {
+            if (j == i) continue;
+            out[w] = a2;
+            w += 1;
+        }
+        return .{ .id = a, .aliases = out[0..w] };
+    }
+    return .{ .id = raw_id, .aliases = raw_aliases };
+}
+
+/// Picks one CVSS vector to score out of OSV's `severity[]` array
+/// (spec 006 clarification): CVSS v3 preferred over v4 when both are
+/// present, mirroring `db/partition.zig`'s `pickCvss` build-time
+/// precedence for the local-db path (design.md/wave 4), so the two paths
+/// agree whenever an advisory carries both.
+fn pickSeverityVector(list: []const SeverityEntry) ?[]const u8 {
+    var v4: ?[]const u8 = null;
+    for (list) |s| {
+        if (s.score.len == 0) continue;
+        if (std.mem.eql(u8, s.type, "CVSS_V3")) return s.score;
+        if (v4 == null and std.mem.eql(u8, s.type, "CVSS_V4")) v4 = s.score;
+    }
+    return v4;
+}
+
+/// Maps OSV's `database_specific.severity` free-text string to a severity
+/// bucket, `null` when it doesn't match a known value. Same case-
+/// insensitive mapping `db/partition.zig`'s `pickCvss` uses for the
+/// local-db path's own `database_specific.severity` fallback.
+fn severityClassFromString(s: []const u8) ?@FieldType(types.Vulnerability, "severity_class") {
+    if (std.ascii.eqlIgnoreCase(s, "low")) return .low;
+    if (std.ascii.eqlIgnoreCase(s, "medium") or std.ascii.eqlIgnoreCase(s, "moderate")) return .medium;
+    if (std.ascii.eqlIgnoreCase(s, "high")) return .high;
+    if (std.ascii.eqlIgnoreCase(s, "critical")) return .critical;
+    return null;
+}
+
+/// Builds one `types.Vulnerability` from a raw, already-`arena`-owned
+/// `VulnRef` (spec 006 T004): CVSS score/vector from `severity[]` (via
+/// `db/cvss.zig` — never re-implemented here), severity class preferring
+/// `database_specific.severity` over the CVSS-derived class when both are
+/// present (spec 006 clarification — the *opposite* precedence from wave
+/// 4's `db/partition.zig`, which is a build-time decision on the local-db
+/// path outside this file's/`db/match.zig`'s scope to change; see this
+/// task's final report), and the CVE-preferred primary id.
+///
+/// `fixed_version` is always `null`: a known parity gap against the
+/// local-db path, not a shortcut. OSV's online response carries a fix
+/// only buried in `affected[].ranges[].events[].fixed`, which needs
+/// exactly the interval-sweep-and-pick-the-lowest-fix logic
+/// `db/partition.zig` already implements for the local-db build path
+/// (`sweepRange`) — reimplementing that here, against a differently-
+/// shaped JSON payload, for one field, would either duplicate that
+/// algorithm or produce a shortcut that's wrong on any advisory with more
+/// than one affected range. Documented here rather than guessed at,
+/// per this task's instructions.
+fn buildVulnerability(arena: std.mem.Allocator, v: VulnRef) !types.Vulnerability {
+    var cvss_vector: []const u8 = "";
+    var cvss_score: ?f32 = null;
+    if (pickSeverityVector(v.severity)) |vec| {
+        if (cvss.baseScore(vec)) |score| {
+            cvss_vector = vec;
+            cvss_score = @floatCast(score);
+        } else |_| {
+            // An unparsable vector (spec doesn't require rejecting the
+            // whole finding over one bad string): leave score/vector
+            // unset, same as "no CVSS data at all".
+        }
+    }
+
+    var severity_class: @FieldType(types.Vulnerability, "severity_class") = .unknown;
+    const distro_class: ?@FieldType(types.Vulnerability, "severity_class") = if (v.database_specific) |ds|
+        (if (ds.severity) |sev| severityClassFromString(sev) else null)
+    else
+        null;
+    if (distro_class) |c| {
+        severity_class = c;
+    } else if (cvss_score) |s| {
+        severity_class = toVulnSeverity(cvss.severityClass(s));
+    }
+
+    const aliases = try arena.alloc([]const u8, v.aliases.len);
+    @memcpy(aliases, v.aliases);
+    const picked = try pickPrimaryId(arena, v.id, aliases);
+
+    const references = try arena.alloc([]const u8, v.references.len);
+    for (v.references, references) |r, *o| o.* = r.url;
+
+    return .{
+        .id = picked.id,
+        .modified = v.modified,
+        .aliases = picked.aliases,
+        .severity_class = severity_class,
+        .cvss_score = cvss_score,
+        .cvss_vector = cvss_vector,
+        .fixed_version = null,
+        .summary = v.summary,
+        .references = references,
+    };
+}
+
+/// Deep-copies a `VulnRef` (including every nested slice/string) into
+/// `arena`. Needed only for a pagination follow-up's result (`slot.vulns`
+/// lives in that follow-up task's own arena, which is deinitialised right
+/// after `followPagination`'s merge loop — design.md-style exclusive-slot
+/// ownership, same reason `id`/`modified` were already deep-copied here
+/// before this task). The very first page's results need no such copy:
+/// they already live in `queryBatch`'s own `arena` straight out of
+/// `parseFromSliceLeaky`.
+fn dupeVulnRef(arena: std.mem.Allocator, v: VulnRef) !VulnRef {
+    const severity = try arena.alloc(SeverityEntry, v.severity.len);
+    for (v.severity, severity) |s, *o| o.* = .{
+        .type = try arena.dupe(u8, s.type),
+        .score = try arena.dupe(u8, s.score),
+    };
+
+    const database_specific: ?DatabaseSpecific = if (v.database_specific) |ds|
+        .{ .severity = if (ds.severity) |sev| try arena.dupe(u8, sev) else null }
+    else
+        null;
+
+    const references = try arena.alloc(Reference, v.references.len);
+    for (v.references, references) |r, *o| o.* = .{ .url = try arena.dupe(u8, r.url) };
+
+    const aliases = try arena.alloc([]const u8, v.aliases.len);
+    for (v.aliases, aliases) |a, *o| o.* = try arena.dupe(u8, a);
+
+    return .{
+        .id = try arena.dupe(u8, v.id),
+        .modified = try arena.dupe(u8, v.modified),
+        .summary = try arena.dupe(u8, v.summary),
+        .severity = severity,
+        .database_specific = database_specific,
+        .references = references,
+        .aliases = aliases,
+    };
 }
 
 /// Picks one package's OSV.dev ecosystem query string (spec 005 T014, see
@@ -201,10 +397,7 @@ fn followPagination(
             if (slot.err) |err| return err;
             if (slot.vulns.len > 0) {
                 const out = try arena.alloc(VulnRef, slot.vulns.len);
-                for (slot.vulns, out) |v, *o| o.* = .{
-                    .id = try arena.dupe(u8, v.id),
-                    .modified = try arena.dupe(u8, v.modified),
-                };
+                for (slot.vulns, out) |v, *o| o.* = try dupeVulnRef(arena, v);
                 try vulns[p.idx].appendSlice(arena, out);
             }
             if (slot.next_page_token) |tok| {
@@ -540,4 +733,115 @@ test "queryBatch fails after exhausting retries" {
     );
 
     try srv.finish(io);
+}
+
+test "queryBatch (spec 006 T004/T005): database_specific.severity wins over a co-present CVSS-derived class, and a CVE alias is promoted to primary id" {
+    var arena_instance: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H scores 9.8 (critical) on
+    // its own — `database_specific.severity: "MEDIUM"` must still win.
+    const body =
+        \\{"results":[{"vulns":[{
+        \\  "id":"GHSA-xxxx-yyyy-zzzz",
+        \\  "modified":"2024-01-01T00:00:00Z",
+        \\  "summary":"test advisory",
+        \\  "aliases":["CVE-2024-9999"],
+        \\  "severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
+        \\  "database_specific":{"severity":"MEDIUM"},
+        \\  "references":[{"url":"https://example.com/advisory"},{"url":"https://example.com/patch"}]
+        \\}]}]}
+    ;
+    const responses = [_]TestResponse{.{ .status = .ok, .body = body }};
+
+    var srv = try TestServer.start(arena, io);
+    srv.serve(io, &responses);
+
+    const packages = [_]types.Package{.{ .name = "libqux", .version = "1.0.0", .ecosystem = .npm }};
+    const findings = try queryBatch(arena, io, &packages, null, .{ .base_url = srv.base_url });
+    try srv.finish(io);
+
+    try testing.expectEqual(@as(usize, 1), findings.len);
+    try testing.expectEqual(@as(usize, 1), findings[0].vulns.len);
+    const v = findings[0].vulns[0];
+
+    try testing.expectEqualStrings("CVE-2024-9999", v.id);
+    try testing.expectEqual(@as(usize, 1), v.aliases.len);
+    try testing.expectEqualStrings("GHSA-xxxx-yyyy-zzzz", v.aliases[0]);
+    try testing.expectEqualStrings("test advisory", v.summary);
+
+    // database_specific wins the *class*, but the CVSS vector/score are
+    // still surfaced (spec 006's Vulnerability shape keeps both).
+    try testing.expectEqual(@as(@TypeOf(v.severity_class), .medium), v.severity_class);
+    try testing.expect(v.cvss_score != null);
+    try testing.expectApproxEqAbs(@as(f32, 9.8), v.cvss_score.?, 0.001);
+    try testing.expectEqualStrings("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", v.cvss_vector);
+
+    try testing.expectEqual(@as(usize, 2), v.references.len);
+    try testing.expectEqualStrings("https://example.com/advisory", v.references[0]);
+    try testing.expectEqualStrings("https://example.com/patch", v.references[1]);
+
+    // Known parity gap (this task's final report): the online path never
+    // fills `fixed_version` (see `buildVulnerability`'s doc comment).
+    try testing.expect(v.fixed_version == null);
+}
+
+test "queryBatch: severity/database_specific/references/aliases survive a paginated follow-up page's arena being freed" {
+    var arena_instance: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // Page 1 has no severity data at all (CVSS-less, database_specific-less
+    // GHSA-only finding); page 2 (the paginated follow-up, parsed into a
+    // per-task arena `followPagination` frees right after merging) is the
+    // one that actually carries every spec 006 field, so this test only
+    // passes if `dupeVulnRef` deep-copies all of them into the outer arena
+    // before that per-task arena is torn down.
+    const page1 =
+        \\{"results":[{"vulns":[{"id":"GHSA-aaaa-bbbb-cccc","modified":"2024-01-01T00:00:00Z"}],"next_page_token":"TOKEN1"}]}
+    ;
+    const page2 =
+        \\{"results":[{"vulns":[{
+        \\  "id":"GHSA-dddd-eeee-ffff",
+        \\  "modified":"2024-02-01T00:00:00Z",
+        \\  "summary":"page 2 advisory",
+        \\  "aliases":["CVE-2024-1234"],
+        \\  "severity":[{"type":"CVSS_V4","score":"CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"}],
+        \\  "database_specific":{"severity":"LOW"},
+        \\  "references":[{"url":"https://example.com/p2"}]
+        \\}]}]}
+    ;
+    const responses = [_]TestResponse{
+        .{ .status = .ok, .body = page1 },
+        .{ .status = .ok, .body = page2 },
+    };
+
+    var srv = try TestServer.start(arena, io);
+    srv.serve(io, &responses);
+
+    const packages = [_]types.Package{.{ .name = "libfoo", .version = "1.0.0", .ecosystem = .alpine }};
+    const findings = try queryBatch(arena, io, &packages, null, .{ .base_url = srv.base_url });
+    try srv.finish(io);
+
+    try testing.expectEqual(@as(usize, 1), findings.len);
+    try testing.expectEqual(@as(usize, 2), findings[0].vulns.len);
+    const v = findings[0].vulns[1];
+
+    try testing.expectEqualStrings("CVE-2024-1234", v.id);
+    try testing.expectEqual(@as(usize, 1), v.aliases.len);
+    try testing.expectEqualStrings("GHSA-dddd-eeee-ffff", v.aliases[0]);
+    try testing.expectEqualStrings("page 2 advisory", v.summary);
+    try testing.expectEqual(@as(@TypeOf(v.severity_class), .low), v.severity_class);
+    try testing.expectEqualStrings("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N", v.cvss_vector);
+    try testing.expectEqual(@as(usize, 1), v.references.len);
+    try testing.expectEqualStrings("https://example.com/p2", v.references[0]);
 }

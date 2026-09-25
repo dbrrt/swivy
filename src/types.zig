@@ -108,9 +108,40 @@ pub const Package = struct {
 };
 
 /// A vulnerability reference returned by OSV.dev.
+///
+/// Spec 006 (reporting, enrichment and policy) extends this struct in
+/// place, purely additively: every new field carries a default so every
+/// existing call site across waves 1-5 that constructs a `Vulnerability`
+/// with only `{ .id = ..., .modified = ... }` (or `.id` alone) keeps
+/// compiling and behaving unchanged. The two match paths (`db/match.zig`'s
+/// local-db path and `osv.zig`'s online path) populate the new fields from
+/// their respective sources — see `docs/report-schema.md` for the full
+/// `schema_version` 2 field list and the additive-only compatibility rule.
 pub const Vulnerability = struct {
     id: []const u8,
     modified: []const u8 = "",
+    /// Other identifiers for the same advisory (e.g. a GHSA id when `id`
+    /// is a CVE, or vice versa). Does not repeat `id` itself.
+    aliases: []const []const u8 = &.{},
+    /// CVSS-derived or distro-specific severity bucket. `.unknown` when no
+    /// severity information is available anywhere (spec 006 Edge Cases).
+    severity_class: enum { unknown, low, medium, high, critical } = .unknown,
+    /// CVSS base score (0.0-10.0), when a CVSS vector was available.
+    /// `null` when severity came from a distro-specific field with no
+    /// numeric score, or when no severity information exists at all.
+    cvss_score: ?f32 = null,
+    /// The CVSS vector string (e.g. "CVSS:3.1/AV:N/AC:L/..."), when one
+    /// backed `cvss_score`. Empty when absent.
+    cvss_vector: []const u8 = "",
+    /// The smallest fixed version above the installed version, across all
+    /// affected ranges for this advisory/package pair (spec 006 Edge
+    /// Cases). `null` when no range carries a `fixed` event, i.e. "not
+    /// fixed".
+    fixed_version: ?[]const u8 = null,
+    /// Human-readable one-line advisory summary. Empty when absent.
+    summary: []const u8 = "",
+    /// Reference URLs (advisory page, patch, etc.).
+    references: []const []const u8 = &.{},
 };
 
 /// A vulnerable package together with its known vulnerabilities.

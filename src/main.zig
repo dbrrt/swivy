@@ -20,7 +20,10 @@
 //!                         manifest or OCI layout index (default linux/amd64)
 //!   --username <user>     registry Basic credentials, used to answer a
 //!   --password <pass>     Basic or Bearer challenge (both must be given)
-//!   --format table|json   output format (default: table)
+//!   --format table|json|sarif|cyclonedx
+//!                         output format (default: table); sarif is SARIF
+//!                         2.1.0, cyclonedx is a CycloneDX 1.6 JSON BOM
+//!                         (spec 006 US3)
 //!   --chunk <n>           packages per OSV.dev request (default: 100)
 //!   --offline             inventory packages only, skip OSV.dev
 //!   --timings             print a per-stage timing breakdown on stderr and
@@ -49,6 +52,40 @@
 //!                         online fallback) when it's missing/stale/corrupt
 //!   --online              always match against OSV.dev online, even when
 //!                         a fresh local database is present
+//!   --severity <list>     comma-separated, case-insensitive allow-list of
+//!                         UNKNOWN|LOW|MEDIUM|HIGH|CRITICAL (spec 006 US2);
+//!                         only vulnerabilities in the list are reported;
+//!                         a package finding whose vulnerabilities are all
+//!                         filtered out is dropped entirely; an
+//!                         unrecognised value is a usage error (exit 64)
+//!   --ignore-unfixed      drop findings with no fixed version anywhere in
+//!                         them (spec 006 US2; see `policy.zig`'s doc
+//!                         comment for the exact per-finding semantics)
+//!   --ignorefile <path>   `.z2ignore`-style suppression list (default:
+//!                         `.z2ignore` in the current directory, if it
+//!                         exists; an explicitly-given path that can't be
+//!                         read is a usage error). Lines are
+//!                         "<id> [expiry=YYYY-MM-DD] [reason=...]"; `#`
+//!                         comments and blank lines are skipped. An
+//!                         expired entry is not applied and is counted
+//!                         toward a one-time warning instead.
+//!   --exit-code <n>       process exit code when findings remain after
+//!                         every filter above (default: 1); 0 always means
+//!                         no findings survived filtering, 2 means the
+//!                         scan itself failed, 64 means a usage error
+//!   --output <file>       write the selected --format report to <file>
+//!                         instead of stdout (spec 006 US3 acceptance #3);
+//!                         a short table summary is still printed to
+//!                         stdout afterwards, unless --quiet
+//!   --quiet               suppress the report normally printed to
+//!                         stdout: with --output, the extra table summary;
+//!                         without it, the report itself. The file written
+//!                         by --output is never affected by --quiet.
+//!   --no-progress         disable ANSI colour in the table's SEVERITY
+//!                         column, the same as when stdout isn't a real
+//!                         TTY (spec 006 US4 acceptance #2); z2 has no
+//!                         progress spinner today; this flag only ever
+//!                         affects colour
 //!
 //! Environment:
 //!   Z2_REGISTRY_TOKEN     bearer token for a registry pull, used as-is (no
@@ -62,13 +99,29 @@ const Io = std.Io;
 const z2 = @import("z2");
 const zocker = @import("zocker");
 
+/// Default `--ignorefile` path (spec 006 US2 acceptance #3): read only
+/// when it exists — an absent default file is not an error, unlike an
+/// explicitly-given `--ignorefile` path that can't be read.
+const default_ignorefile_name = ".z2ignore";
+
+/// SARIF `tool.driver.version` / CycloneDX `metadata.tools[0].version`
+/// (spec 006 T011). `build.zig.zon`'s own `.version` is still the
+/// placeholder `"0.0.0"` (no release process exists yet to bump it), and
+/// there is no other version constant anywhere in this codebase to reuse
+/// instead of inventing a second source of truth — see
+/// `report/sarif.zig`/`report/cyclonedx.zig`'s doc comments, which take
+/// this as a plain caller-supplied string for exactly this reason.
+const tool_version = "0.0.0";
+
 const usage =
     \\usage: z2 scan (<image-ref> | --tar <path> | --oci-layout <dir>) [--from docker]
     \\                [--platform os/arch] [--username <user> --password <pass>]
-    \\                [--format table|json] [--chunk <n>] [--offline] [--timings]
-    \\                [--no-cache] [--parallel <n>] [--scanners os|<list>]
+    \\                [--format table|json|sarif|cyclonedx] [--chunk <n>] [--offline]
+    \\                [--timings] [--no-cache] [--parallel <n>] [--scanners os|<list>]
     \\                [--skip-dirs <list>] [--skip-files <list>]
     \\                [--db-dir <dir>] [--db-max-age <secs>] [--db-only] [--online]
+    \\                [--severity <list>] [--ignore-unfixed] [--ignorefile <path>]
+    \\                [--exit-code <n>] [--output <file>] [--quiet] [--no-progress]
     \\       z2 db update|status|verify|gc|rollback [options]
     \\
 ;
@@ -85,6 +138,53 @@ pub fn main(init: std.process.Init) !void {
 
     const args = try init.minimal.args.toSlice(arena);
 
+    // `z2 db <subcommand>` (spec 004 T026) is a separate command tree from
+    // `scan`, dispatched straight to `db/cli.zig` before `scan`'s own
+    // argument loop below even looks at `args[1]`.
+    if (args.len >= 2 and std.mem.eql(u8, args[1], "db")) {
+        const code = try z2.db_cli.run(arena, io, args, init.environ_map, stdout);
+        try stdout.flush();
+        std.process.exit(code);
+    }
+
+    // `runScan` (not `main` itself) owns everything past the `db` dispatch
+    // above, purely so this `catch` can translate its error into spec
+    // 006 FR-005's exit-code contract: `error.Usage` (every argument-
+    // validation failure in `runScan`, via `fail()`) is 64, anything else
+    // (a scan failure — bad tarball, registry error, etc.) is 2. Letting
+    // an error simply propagate out of `main` instead would fall through
+    // to Zig's own `wrapMain`, which exits 1 for *any* error regardless
+    // of kind — too coarse for FR-005's four distinct exit codes.
+    runScan(init, arena, io, gpa, stdout, args) catch |err| {
+        if (err != error.Usage) std.log.err("scan failed: {t}", .{err});
+        std.process.exit(exitCodeForError(err));
+    };
+}
+
+/// Pure FR-005 exit-code decision for the two error-carrying cases:
+/// `error.Usage` (every argument-validation failure in `runScan`, via
+/// `fail()`, which has already printed its own message — see the call
+/// site) is 64; anything else (a scan failure) is 2. Kept as its own
+/// function, alongside `exitCodeForFindings` below, so both halves of
+/// FR-005's four-way exit-code contract are covered by a test without a
+/// real process actually exiting.
+fn exitCodeForError(err: anyerror) u8 {
+    return if (err == error.Usage) 64 else 2;
+}
+
+/// Everything `z2 scan ...` does once `main` has ruled out the `db`
+/// subcommand: parse `scan`'s own flags, run the scan, apply spec 006's
+/// policy filters, write the report, and exit per FR-005 — see `main`'s
+/// doc comment on why this is split out rather than being `main`'s own
+/// body.
+fn runScan(
+    init: std.process.Init,
+    arena: std.mem.Allocator,
+    io: Io,
+    gpa: std.mem.Allocator,
+    stdout: *Io.Writer,
+    args: []const [:0]const u8,
+) !void {
     var image_ref: ?[]const u8 = null;
     var tar_path: ?[]const u8 = null;
     var oci_layout_dir: ?[]const u8 = null;
@@ -97,15 +197,13 @@ pub fn main(init: std.process.Init) !void {
     var no_cache = false;
     var parallel: ?usize = null;
     var db_dir_flag: ?[]const u8 = null;
-
-    // `z2 db <subcommand>` (spec 004 T026) is a separate command tree from
-    // `scan`, dispatched straight to `db/cli.zig` before `scan`'s own
-    // argument loop below even looks at `args[1]`.
-    if (args.len >= 2 and std.mem.eql(u8, args[1], "db")) {
-        const code = try z2.db_cli.run(arena, io, args, init.environ_map, stdout);
-        try stdout.flush();
-        std.process.exit(code);
-    }
+    var severity_flag: ?[]const u8 = null;
+    var ignore_unfixed = false;
+    var ignorefile_flag: ?[]const u8 = null;
+    var exit_code: u8 = 1;
+    var output_path: ?[]const u8 = null;
+    var quiet = false;
+    var no_progress = false;
 
     if (args.len < 2 or !std.mem.eql(u8, args[1], "scan")) return fail(usage, .{});
     var i: usize = 2;
@@ -157,6 +255,21 @@ pub fn main(init: std.process.Init) !void {
             options.db_only = true;
         } else if (std.mem.eql(u8, arg, "--online")) {
             options.online = true;
+        } else if (std.mem.eql(u8, arg, "--severity")) {
+            severity_flag = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--ignore-unfixed")) {
+            ignore_unfixed = true;
+        } else if (std.mem.eql(u8, arg, "--ignorefile")) {
+            ignorefile_flag = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--exit-code")) {
+            exit_code = std.fmt.parseInt(u8, try nextArg(args, &i), 10) catch
+                return fail("invalid --exit-code value\n", .{});
+        } else if (std.mem.eql(u8, arg, "--output")) {
+            output_path = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--quiet")) {
+            quiet = true;
+        } else if (std.mem.eql(u8, arg, "--no-progress")) {
+            no_progress = true;
         } else if (std.mem.startsWith(u8, arg, "--")) {
             return fail("unknown option: {s}\n{s}", .{ arg, usage });
         } else {
@@ -172,6 +285,33 @@ pub fn main(init: std.process.Init) !void {
         return fail("--from docker requires an image reference, not --tar/--oci-layout\n{s}", .{usage});
     if (options.db_only and options.online)
         return fail("--db-only and --online are mutually exclusive\n", .{});
+
+    // spec 006 US2: resolve `--severity`/`--ignorefile` before the (possibly
+    // slow) scan even starts, matching `--scanners`/`--platform`/etc.'s
+    // existing "validate every option up front" convention above.
+    const severity_allow: ?[]const z2.policy.SeverityClass = if (severity_flag) |value|
+        z2.policy.parseSeverityList(arena, value) catch |err| switch (err) {
+            error.UnknownSeverity => return fail("unknown --severity value in: {s}\n", .{value}),
+            else => return err,
+        }
+    else
+        null;
+
+    // `--ignorefile <path>` must exist when given explicitly (a typo'd
+    // path is a usage error, exit 64, same as any other bad option value);
+    // the default `.z2ignore` is silently skipped when absent, since most
+    // scans have no ignorefile at all and that's not an error.
+    const ignore_rules: []const z2.policy.IgnoreRule = blk: {
+        const data: ?[]const u8 = if (ignorefile_flag) |path|
+            Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited) catch |err|
+                return fail("failed to read --ignorefile {s}: {t}\n", .{ path, err })
+        else
+            Io.Dir.cwd().readFileAlloc(io, default_ignorefile_name, arena, .unlimited) catch |err| switch (err) {
+                error.FileNotFound => null,
+                else => return fail("failed to read {s}: {t}\n", .{ default_ignorefile_name, err }),
+            };
+        break :blk if (data) |d| try z2.policy.parseIgnoreFile(arena, d) else &.{};
+    };
 
     // spec 004 FR-010: resolve the local database directory the same way
     // `cache_dir` above resolves the layer-metadata cache — an explicit
@@ -241,11 +381,27 @@ pub fn main(init: std.process.Init) !void {
     // already shrunk the list. Ignorefile last, since it is the only
     // stage that produces the `ignored` accounting the JSON report needs.
     var findings: []const z2.types.Finding = result.findings;
-    if (severity_allow) |allowed| findings = try z2.policy.filterBySeverity(arena, findings, allowed);
-    if (ignore_unfixed) findings = try z2.policy.filterIgnoreUnfixed(arena, findings);
+    // spec 006 T015: `--timings` gains counts for each policy stage,
+    // separate from the raw "found" count (`ScanResult.findings.len`
+    // before any filter ran) — a copy of `result.timings` (itself only
+    // non-null when `Options.timings` was set) mutated in step with
+    // `findings` below, then handed to `filtered_result` further down.
+    var timings = result.timings;
+    if (timings) |*t| t.findings_found = findings.len;
+    if (severity_allow) |allowed| {
+        const before = findings.len;
+        findings = try z2.policy.filterBySeverity(arena, findings, allowed);
+        if (timings) |*t| t.findings_severity_filtered = before - findings.len;
+    }
+    if (ignore_unfixed) {
+        const before = findings.len;
+        findings = try z2.policy.filterIgnoreUnfixed(arena, findings);
+        if (timings) |*t| t.findings_ignore_unfixed_filtered = before - findings.len;
+    }
     var ignored: []const z2.policy.IgnoredFinding = &.{};
     if (ignore_rules.len > 0) {
         const applied = try z2.policy.applyIgnoreFile(arena, findings, ignore_rules, try todayDate(arena, io));
+        if (timings) |*t| t.findings_ignorefile_filtered = findings.len - applied.kept.len;
         findings = applied.kept;
         ignored = applied.ignored;
         if (applied.expired_count > 0) {
@@ -256,26 +412,66 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    // Feed `report.write` a copy of `result` with `findings` replaced by
-    // the post-filter slice, so every existing format (table/json) shows
-    // exactly what survived filtering — `report.zig`/`scanner.ScanResult`
-    // are untouched by this wave's T006-T008 (see `policy.zig`'s
-    // `IgnoredFinding` doc comment), so a top-level JSON `ignored` key
-    // is spliced in below rather than added to `ScanResult` itself.
+    // Feed `report.write` a copy of `result` with `findings`/`timings`
+    // replaced by the post-filter versions, so every format (table/json/
+    // sarif/cyclonedx) shows exactly what survived filtering —
+    // `scanner.ScanResult` itself is untouched by this wave (see
+    // `policy.zig`'s `IgnoredFinding` doc comment), so a top-level JSON
+    // `ignored` key is spliced in below rather than added to `ScanResult`.
     var filtered_result = result;
     filtered_result.findings = findings;
+    filtered_result.timings = timings;
+
+    // spec 006 T013/US4: colour the table's SEVERITY column only when
+    // stdout is really a terminal and `--no-progress` wasn't given (z2
+    // has no progress spinner today — see that flag's doc comment above,
+    // this is its only real effect). `isTty` failing (redirected to a
+    // file or pipe, or a test's own `Io`) is "not a TTY", never a scan
+    // failure.
+    const is_tty = if (no_progress) false else (Io.File.stdout().isTty(io) catch false);
+    const write_opts: z2.report.WriteOptions = .{
+        .color = is_tty,
+        .tool_version = tool_version,
+        .timestamp = try nowIso8601(arena, io),
+    };
 
     // The report stage is timed here rather than in the scanner because the
     // scanner never sees the writer; it is only measured with --timings.
     var report_start: Io.Timestamp = .zero;
     if (options.timings) report_start = Io.Clock.awake.now(io);
-    if (format == .json and ignored.len > 0) {
-        try writeJsonWithIgnored(arena, stdout, filtered_result, ignored);
-    } else {
-        try z2.report.write(stdout, filtered_result, format);
+
+    // spec 006 US3 acceptance #3: `--output <file>` writes the selected
+    // `--format` report there, and a plain table summary still goes to
+    // stdout afterwards (so a human always sees a summary even when the
+    // machine-readable report went to a file) unless `--quiet`. With no
+    // `--output`, the selected format itself goes straight to stdout, as
+    // before this wave, again unless `--quiet` — `--quiet` never affects
+    // the file `--output` writes, only what (if anything) also reaches
+    // stdout.
+    if (output_path) |path| {
+        const file = try Io.Dir.cwd().createFile(io, path, .{});
+        defer file.close(io);
+        var file_buffer: [4096]u8 = undefined;
+        var file_writer: Io.File.Writer = .init(file, io, &file_buffer);
+        if (format == .json and ignored.len > 0) {
+            try writeJsonWithIgnored(arena, &file_writer.interface, filtered_result, ignored);
+        } else {
+            try z2.report.write(arena, &file_writer.interface, filtered_result, format, write_opts);
+        }
+        try file_writer.interface.flush();
+        if (!quiet) {
+            try z2.report.write(arena, stdout, filtered_result, .table, write_opts);
+            try stdout.flush();
+        }
+    } else if (!quiet) {
+        if (format == .json and ignored.len > 0) {
+            try writeJsonWithIgnored(arena, stdout, filtered_result, ignored);
+        } else {
+            try z2.report.write(arena, stdout, filtered_result, format, write_opts);
+        }
+        try stdout.flush();
     }
-    try stdout.flush();
-    if (result.timings) |t| {
+    if (filtered_result.timings) |t| {
         const report_ns: u64 = @intCast(@max(report_start.durationTo(Io.Clock.awake.now(io)).toNanoseconds(), 0));
         printTimings(t, report_ns);
     }
@@ -313,6 +509,29 @@ fn todayDate(arena: std.mem.Allocator, io: Io) ![]const u8 {
     });
 }
 
+/// The current UTC instant as `"YYYY-MM-DDTHH:MM:SSZ"` (ISO-8601), for
+/// CycloneDX's `metadata.timestamp` (spec 006 T011/T010). A sibling of
+/// `todayDate` above (same `.real` clock, same epoch-seconds breakdown),
+/// kept as its own function rather than folded into `todayDate` since
+/// `policy.applyIgnoreFile` specifically wants a bare date and no other
+/// caller wants both strings computed together.
+fn nowIso8601(arena: std.mem.Allocator, io: Io) ![]const u8 {
+    const ns = Io.Clock.real.now(io).nanoseconds;
+    const secs: u64 = @intCast(@divFloor(ns, std.time.ns_per_s));
+    const epoch_secs: std.time.epoch.EpochSeconds = .{ .secs = secs };
+    const year_day = epoch_secs.getEpochDay().calculateYearDay();
+    const month_day = year_day.calculateMonthDay();
+    const day_secs = epoch_secs.getDaySeconds();
+    return std.fmt.allocPrint(arena, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}Z", .{
+        year_day.year,
+        month_day.month.numeric(),
+        month_day.day_index + 1,
+        day_secs.getHoursIntoDay(),
+        day_secs.getMinutesIntoHour(),
+        day_secs.getSecondsIntoMinute(),
+    });
+}
+
 /// Writes the ordinary JSON report, then splices in a top-level `ignored`
 /// array (`docs/report-schema.md`'s forward-looking shape: `{ id,
 /// package, reason }` per entry) — done by parsing `report.write`'s own
@@ -326,25 +545,147 @@ fn todayDate(arena: std.mem.Allocator, io: Io) ![]const u8 {
 /// by the caller) — an ordinary scan with no ignorefile pays nothing extra.
 fn writeJsonWithIgnored(arena: std.mem.Allocator, w: *Io.Writer, result: z2.scanner.ScanResult, ignored: []const z2.policy.IgnoredFinding) !void {
     var buf: Io.Writer.Allocating = .init(arena);
-    try z2.report.write(&buf.writer, result, .json);
+    try z2.report.write(arena, &buf.writer, result, .json, .{});
 
     var parsed = try std.json.parseFromSlice(std.json.Value, arena, buf.written(), .{});
     var ignored_arr: std.json.Array = .init(arena);
     for (ignored) |entry| {
-        var pkg_obj: std.json.ObjectMap = .init(arena);
-        try pkg_obj.put("name", .{ .string = entry.package.name });
-        try pkg_obj.put("version", .{ .string = entry.package.version });
+        var pkg_obj: std.json.ObjectMap = .empty;
+        try pkg_obj.put(arena, "name", .{ .string = entry.package.name });
+        try pkg_obj.put(arena, "version", .{ .string = entry.package.version });
 
-        var obj: std.json.ObjectMap = .init(arena);
-        try obj.put("id", .{ .string = entry.id });
-        try obj.put("package", .{ .object = pkg_obj });
-        try obj.put("reason", .{ .string = entry.reason });
+        var obj: std.json.ObjectMap = .empty;
+        try obj.put(arena, "id", .{ .string = entry.id });
+        try obj.put(arena, "package", .{ .object = pkg_obj });
+        try obj.put(arena, "reason", .{ .string = entry.reason });
         try ignored_arr.append(.{ .object = obj });
     }
-    try parsed.value.object.put("ignored", .{ .array = ignored_arr });
+    try parsed.value.object.put(arena, "ignored", .{ .array = ignored_arr });
 
     try std.json.Stringify.value(parsed.value, .{ .whitespace = .indent_2 }, w);
     try w.writeByte('\n');
+}
+
+// --- spec 006 US2 tests (T008) -------------------------------------------
+
+test "exitCodeForFindings: 0 iff nothing survived filtering, else --exit-code's value" {
+    try testing.expectEqual(@as(u8, 0), exitCodeForFindings(0, 1));
+    try testing.expectEqual(@as(u8, 0), exitCodeForFindings(0, 3));
+    try testing.expectEqual(@as(u8, 1), exitCodeForFindings(2, 1));
+    try testing.expectEqual(@as(u8, 3), exitCodeForFindings(2, 3));
+}
+
+test "exitCodeForError: error.Usage is 64, everything else is 2" {
+    try testing.expectEqual(@as(u8, 64), exitCodeForError(error.Usage));
+    try testing.expectEqual(@as(u8, 2), exitCodeForError(error.NoManifest));
+    try testing.expectEqual(@as(u8, 2), exitCodeForError(error.LayerPullFailed));
+}
+
+test "todayDate: well-formed YYYY-MM-DD" {
+    var threaded: std.Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+
+    const date = try todayDate(arena_state.allocator(), io);
+    try testing.expectEqual(@as(usize, 10), date.len);
+    try testing.expectEqual(@as(u8, '-'), date[4]);
+    try testing.expectEqual(@as(u8, '-'), date[7]);
+    for (date, 0..) |c, idx| {
+        if (idx == 4 or idx == 7) continue;
+        try testing.expect(std.ascii.isDigit(c));
+    }
+    // Sanity bound: this wave was written in 2026, and z2 has no way to
+    // travel back before its own epoch — a looser check than an exact
+    // value, so the test doesn't need its own fixed clock.
+    try testing.expect(std.mem.order(u8, date[0..4], "2020") == .gt);
+}
+
+test "writeJsonWithIgnored: 'ignored' is a distinct top-level array, not silently dropped findings" {
+    const a = testing.allocator;
+    const kept_findings = [_]z2.types.Finding{
+        .{
+            .package = .{ .name = "kept-pkg", .version = "1.0.0", .ecosystem = .alpine },
+            .vulns = &.{.{ .id = "CVE-KEPT" }},
+        },
+    };
+    const ignored_entries = [_]z2.policy.IgnoredFinding{
+        .{
+            .id = "CVE-IGNORED",
+            .package = .{ .name = "ignored-pkg", .version = "2.0.0", .ecosystem = .npm },
+            .reason = "accepted risk",
+        },
+    };
+
+    var arena_state: std.heap.ArenaAllocator = .init(a);
+    defer arena_state.deinit();
+    var out: Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+
+    try writeJsonWithIgnored(arena_state.allocator(), &out.writer, .{
+        .packages = &.{},
+        .findings = &kept_findings,
+        .layers_scanned = 1,
+    }, &ignored_entries);
+
+    const text = out.written();
+
+    // The suppressed vuln shows up under "ignored", not "findings".
+    const Ignored = struct { id: []const u8, package: struct { name: []const u8, version: []const u8 }, reason: []const u8 };
+    const Parsed = struct { findings: []const z2.types.Finding, ignored: []const Ignored };
+    const parsed = try std.json.parseFromSlice(Parsed, a, text, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+
+    try testing.expectEqual(@as(usize, 1), parsed.value.findings.len);
+    try testing.expectEqualStrings("kept-pkg", parsed.value.findings[0].package.name);
+
+    try testing.expectEqual(@as(usize, 1), parsed.value.ignored.len);
+    try testing.expectEqualStrings("CVE-IGNORED", parsed.value.ignored[0].id);
+    try testing.expectEqualStrings("ignored-pkg", parsed.value.ignored[0].package.name);
+    try testing.expectEqualStrings("2.0.0", parsed.value.ignored[0].package.version);
+    try testing.expectEqualStrings("accepted risk", parsed.value.ignored[0].reason);
+}
+
+test "policy pipeline order (severity -> ignore-unfixed -> ignorefile) matches runScan's" {
+    // An arena, not `testing.allocator` directly: `filterBySeverity`
+    // allocates a fresh `vulns` slice per surviving finding, and a finding
+    // dropped by a later stage (`filterIgnoreUnfixed`) would otherwise
+    // orphan its predecessor's slice — exactly the kind of intermediate-
+    // stage bookkeeping `runScan` itself doesn't need to do either, since
+    // it already runs the whole pipeline in one request-scoped arena.
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const findings = [_]z2.types.Finding{
+        // Filtered out by --severity below (medium, not high/critical).
+        .{ .package = .{ .name = "a", .version = "1", .ecosystem = .alpine }, .vulns = &.{.{ .id = "CVE-A", .severity_class = .medium }} },
+        // Survives severity, then dropped by --ignore-unfixed (no fix).
+        .{ .package = .{ .name = "b", .version = "1", .ecosystem = .alpine }, .vulns = &.{.{ .id = "CVE-B", .severity_class = .high }} },
+        // Survives severity and ignore-unfixed, then suppressed by the ignorefile.
+        .{ .package = .{ .name = "c", .version = "1", .ecosystem = .alpine }, .vulns = &.{.{ .id = "CVE-C", .severity_class = .high, .fixed_version = "2.0" }} },
+        // Survives everything.
+        .{ .package = .{ .name = "d", .version = "1", .ecosystem = .alpine }, .vulns = &.{.{ .id = "CVE-D", .severity_class = .critical, .fixed_version = "2.0" }} },
+    };
+
+    var current: []const z2.types.Finding = &findings;
+    const allowed = [_]z2.policy.SeverityClass{ .high, .critical };
+    current = try z2.policy.filterBySeverity(a, current, &allowed);
+    current = try z2.policy.filterIgnoreUnfixed(a, current);
+    defer a.free(current);
+
+    const rules = [_]z2.policy.IgnoreRule{.{ .id = "CVE-C" }};
+    const applied = try z2.policy.applyIgnoreFile(a, current, &rules, "2026-01-01");
+    defer {
+        a.free(applied.kept);
+        a.free(applied.ignored);
+    }
+
+    try testing.expectEqual(@as(usize, 1), applied.kept.len);
+    try testing.expectEqualStrings("d", applied.kept[0].package.name);
+    try testing.expectEqual(@as(usize, 1), applied.ignored.len);
+    try testing.expectEqualStrings("CVE-C", applied.ignored[0].id);
+    try testing.expectEqual(exitCodeForFindings(applied.kept.len, 1), @as(u8, 1));
 }
 
 /// A whole-layer-stream failure inside `pullStream` (a transient mid-stream
@@ -701,6 +1042,15 @@ fn printTimings(t: z2.scanner.Timings, report_ns: u64) void {
     printStage("report", report_ns, null, null);
     printStage("total", total_ns, null, null);
     std.debug.print("  arena bytes allocated: {d}\n", .{t.alloc_bytes});
+    // spec 006 T015: policy-filter counts, separate from the raw "found"
+    // count above (`t.findings_found`, filled in only once `main.zig`
+    // ran the filter pipeline — see `runScan`'s doc comment on `timings`).
+    std.debug.print("  findings: found {d}, filtered by severity {d}, ignore-unfixed {d}, ignorefile {d}\n", .{
+        t.findings_found,
+        t.findings_severity_filtered,
+        t.findings_ignore_unfixed_filtered,
+        t.findings_ignorefile_filtered,
+    });
 }
 
 fn printStage(name: []const u8, ns: u64, tasks: ?usize, bytes: ?u64) void {
