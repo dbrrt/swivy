@@ -60,3 +60,7 @@ tolerance and close to this measurement's own timer resolution (0.1 ms).
 No larger local-db fixture was available to get a cleaner ratio within
 this task's scope; flagged here rather than silently asserting the budget
 holds. `just bench-check` (offline, the actual CI gate) passes unchanged.
+
+## Phase 7: Post-verify follow-up (gaps found by this wave's own Verify phase)
+- [ ] T017 `src/db/partition.zig`: flip `pickCvss`'s severity precedence to prefer `database_specific.severity` over a derived CVSS class (matching `osv.zig`'s already-correct online-path precedence and this wave's spec clarification), since the two paths currently disagree. Note in `docs/report-schema.md` and the commit message that any existing local database needs `z2 db update` to rebuild under the corrected classification (the shard format stores only the winning class, not both, so there is no read-time fix).
+- [ ] T018 `src/osv.zig`: populate `fixed_version` on the online path by porting `db/partition.zig`'s interval-sweep (the same algorithm that already derives it for the local-db build path) against OSV's raw `affected[].ranges[].events[]` JSON shape from the querybatch response. If a shared implementation is feasible without entangling `partition.zig`'s build-time-only dependencies, factor the sweep into a small shared function both files call; otherwise duplicate it deliberately and say why. Without this, `--ignore-unfixed` silently drops every finding whenever a scan falls back to OSV.dev online.
