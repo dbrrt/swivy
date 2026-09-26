@@ -37,9 +37,9 @@ bench-check:
 build-profile:
     zig build -Dprofile
 
-# Live registry benchmark (spec 007 T006): needs the network, docker and trivy; never run by CI
-bench-live:
-    zig build bench -Doptimize=ReleaseFast -- --set live --iterations 3
+# Live registry benchmark (spec 007 T006, like-for-like since 008 T011): needs the network, docker, trivy and bench/parity/db (`just parity-db`); never run by CI. `just bench-live --mirror mirror.gcr.io` when Docker Hub's anonymous pull limit is spent (args go straight after the recipe name: just forwards a `--` literally)
+bench-live *args:
+    zig build bench -Doptimize=ReleaseFast -- --set live --iterations 3 --db-dir bench/parity/db {{args}}
 
 # Build the z2 database the parity run scans against (spec 007 US1): the 10 OSV.dev ecosystems the reference images need, into bench/parity/db (git-ignored, ~2 GB)
 parity-db:

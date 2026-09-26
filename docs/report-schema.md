@@ -252,7 +252,7 @@ the same data through `--format cyclonedx`.
 
 | Key                | Type              | Notes |
 |--------------------|-------------------|-------|
-| `bytes_downloaded` | integer or `null` | Compressed layer bytes a registry pull consumed (zocker's per-layer `LayerResult.bytes`, summed after the pull). `null` for a `--tar`/`--oci-layout`/`--from docker` scan, which downloads nothing. Only present with `--timings`, like every other `Timings` field. The live benchmark (`just bench-live`) records it as "bytes downloaded". |
+| `bytes_downloaded` | integer or `null` | Compressed layer bytes a registry pull consumed (zocker's per-layer `LayerResult.bytes`, summed after the pull). A layer answered from z2's layer cache is skipped before any blob request (spec 008 T010) and counts 0, so a fully cached image reads 0. `null` for a `--tar`/`--oci-layout`/`--from docker` scan, which downloads nothing. Only present with `--timings`, like every other `Timings` field. The live benchmark (`just bench-live`) records it as "bytes downloaded". |
 
 ## SARIF / CycloneDX
 

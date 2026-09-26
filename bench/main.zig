@@ -13,16 +13,36 @@
 //! read "n/a". Medians are the gated statistic; min/max are reported for
 //! context. `--check` compares z2 medians against `bench/budget.json`.
 //!
-//! Live set (spec 007 T006): a manifest entry with a `ref` and a pinned
-//! `digest` (and no `path`) is a registry image. It is measured with four
-//! tool variants instead of the tarball pair: `z2-registry-cold` (`z2 scan
-//! <repo>@<digest> --offline --no-cache --timings` with `XDG_CACHE_HOME`,
-//! `XDG_DATA_HOME` and `ZOCKER_ROOT` pointed at a directory that is wiped
-//! before every iteration, so z2's layer cache and zocker's blob/token/
-//! manifest caches are cold), `z2-registry-warm` (the same command without
-//! `--no-cache`, in a cache directory primed by one untimed run),
-//! `z2-docker` (`z2 scan <repo>@<digest> --from docker`) and `trivy` on the
-//! image `docker pull`ed once, untimed, before the docker-side variants.
+//! Live set (spec 007 T006, like-for-like since spec 008 T011): a manifest
+//! entry with a `ref` and a pinned `digest` (and no `path`) is a registry
+//! image. It is measured with five tool variants instead of the tarball
+//! pair, every one of them starting from "the image is not on this host":
+//!   `z2-registry-cold`      `z2 scan <repo>@<digest> --no-cache --timings`
+//!                           with `XDG_CACHE_HOME`, `XDG_DATA_HOME` and
+//!                           `ZOCKER_ROOT` pointed at a directory wiped
+//!                           before every iteration (z2's layer cache and
+//!                           zocker's blob/token/manifest caches are cold);
+//!   `z2-registry-warm`      the same without `--no-cache`, in a cache
+//!                           directory primed by one untimed run;
+//!   `docker-pull+z2-docker` `docker rmi` (untimed), then `docker pull` +
+//!                           `z2 scan <repo>@<digest> --from docker` timed
+//!                           as one measurement (the pull alone is kept as
+//!                           `pull_ns`);
+//!   `docker-pull+trivy`     `docker rmi` and `trivy clean --scan-cache`
+//!                           (untimed), then `docker pull` + `trivy image`
+//!                           timed as one measurement;
+//!   `trivy-warm-pull`       `trivy image` on the already pulled image with
+//!                           `trivy clean --scan-cache` before every timed
+//!                           iteration (the old `trivy` row, minus its warm
+//!                           analysis cache).
+//! Every z2 row gets the same vulnerability source (`--db-only --db-dir` or
+//! `--offline`), so with `--db-dir` z2 matches like Trivy does. A failed
+//! iteration (Docker Hub `RateLimited`, a crashed child, a pull error) marks
+//! the tool and the image failed, keeps the samples already taken and moves
+//! on: the report is always written, and the process exits 1 at the end
+//! when anything failed. `--mirror <host>` swaps the registry host of every
+//! live ref (`docker.io/library/alpine@…` -> `mirror.gcr.io/library/alpine@…`)
+//! for both sides when Docker Hub's anonymous pull limit is exhausted.
 //! Registry images need the network, so they only run when `--set` names
 //! their set explicitly and never under `--check`: `bench-check`/CI use the
 //! `ci` set and can never reach them.
@@ -54,6 +74,11 @@ const usage =
     \\                       database instead: `--db-only --db-dir <dir>`
     \\                       replaces `--offline` (spec 004 T032); trivy is
     \\                       unaffected
+    \\  --mirror <host>      live set: pull every registry image from this
+    \\                       host instead of its own (docker.io/library/x ->
+    \\                       <host>/library/x, same digest) on both the z2
+    \\                       and the docker/trivy side, e.g. mirror.gcr.io
+    \\                       when Docker Hub's anonymous pull limit is spent
     \\  --help               this text
     \\
 ;
@@ -84,14 +109,32 @@ const Image = struct {
     /// `<repository>@<digest>`: the tag is dropped because a digest pins
     /// the image on its own, and `docker save`/`trivy image` resolve a
     /// digest-pulled image by `repo@digest` (a pull by digest tags
-    /// nothing). Requires `isRegistry()`.
-    fn pinnedRef(image: Image, arena: std.mem.Allocator) ![]const u8 {
+    /// nothing). With `mirror`, the repository's registry host is replaced
+    /// by it (a pull-through cache such as mirror.gcr.io serves the same
+    /// content-addressed manifest under the same digest). Requires
+    /// `isRegistry()`.
+    fn pinnedRef(image: Image, arena: std.mem.Allocator, mirror: ?[]const u8) ![]const u8 {
         const ref = image.ref orelse return error.MissingRef;
         const digest = image.digest orelse return error.MissingDigest;
         const repo = repository(ref);
+        if (mirror) |host| {
+            return std.fmt.allocPrint(arena, "{s}/{s}@{s}", .{ host, withoutRegistry(repo), digest });
+        }
         return std.fmt.allocPrint(arena, "{s}@{s}", .{ repo, digest });
     }
 };
+
+/// `repo` without its registry host. The first path component is a host
+/// when it contains a `.` or a `:` or is `localhost` (the Docker reference
+/// grammar); otherwise the repository has no host and is returned as is.
+fn withoutRegistry(repo: []const u8) []const u8 {
+    const slash = std.mem.indexOfScalar(u8, repo, '/') orelse return repo;
+    const first = repo[0..slash];
+    const is_host = std.mem.indexOfScalar(u8, first, '.') != null or
+        std.mem.indexOfScalar(u8, first, ':') != null or
+        std.mem.eql(u8, first, "localhost");
+    return if (is_host) repo[slash + 1 ..] else repo;
+}
 
 /// `ref` without its `:tag` or `@digest` suffix. A `:` after the last `/`
 /// is a tag separator; before it, it is a registry port.
@@ -151,6 +194,12 @@ const Sample = struct {
     findings: ?u64,
     exit_code: u8,
     timings: ?Timings = null,
+    /// `docker-pull+…` variants (spec 008 T011): wall time of the `docker
+    /// pull` alone, so `wall_ns - pull_ns` is the scan of the pulled image.
+    /// `wall_ns` spans pull and scan; `user_ns`/`sys_ns` are the sum of
+    /// both children's rusage (the pull's bytes move inside dockerd, whose
+    /// CPU no child rusage can see) and `max_rss_kb` is the larger one.
+    pull_ns: ?u64 = null,
 };
 
 const Stat = struct {
@@ -177,6 +226,10 @@ const ToolStats = struct {
     max_rss_kb: ?Stat,
     findings: ?Stat,
     timings: ?TimingStats,
+    /// `docker pull` alone and the scan that followed it (`wall - pull`),
+    /// `docker-pull+…` variants only.
+    pull_ms: ?Stat = null,
+    scan_ms: ?Stat = null,
 };
 
 const ToolReport = struct {
@@ -184,6 +237,10 @@ const ToolReport = struct {
     available: bool,
     samples: []const Sample,
     stats: ?ToolStats,
+    /// An iteration (or the untimed priming/pull step) failed: `samples`
+    /// holds the iterations completed before it and `failure` says why.
+    failed: bool = false,
+    failure: ?[]const u8 = null,
 };
 
 const ImageReport = struct {
@@ -193,6 +250,8 @@ const ImageReport = struct {
     /// `<repo>@<digest>` every live variant scanned, null for a tarball.
     ref: ?[]const u8 = null,
     tools: []const ToolReport,
+    /// Some tool on this image failed (see its `failure`).
+    failed: bool = false,
 };
 
 const ToolInfo = struct {
@@ -212,14 +271,83 @@ const Host = struct {
 const Report = struct {
     /// 2: `images[].path` may be null and `images[].ref` exists (registry
     /// images); `timings.bytes_downloaded` may be present.
-    schema: u32 = 2,
+    /// 3 (spec 008 T011): `samples[].pull_ns`, `stats.pull_ms`/`scan_ms`,
+    /// `tools[].failed`/`failure`, `images[].failed`, `mirror`, `db_dir`
+    /// and the `live` summary (ratios and verdicts) for a live set.
+    schema: u32 = 3,
     set: []const u8,
     iterations: usize,
     offline: bool,
+    /// `--db-dir` every z2 row matched against, null for `--offline`/online.
+    db_dir: ?[]const u8 = null,
+    /// `--mirror` host the live refs were rewritten to, null for none.
+    mirror: ?[]const u8 = null,
     host: Host,
     tools: []const ToolInfo,
     images: []const ImageReport,
+    /// Per-image ratios and success-criteria verdicts; null unless the set
+    /// has a registry image.
+    live: ?LiveSummary = null,
 };
+
+/// Spec 008 T011: what `just bench-live` is for. Medians of wall time,
+/// ratios "other side / z2", so >= 1 means z2 is faster.
+const LiveImageSummary = struct {
+    image: []const u8,
+    ref: []const u8,
+    failed: bool,
+    z2_registry_cold_ms: ?f64,
+    z2_registry_warm_ms: ?f64,
+    /// `docker pull` + `z2 --from docker`, and its two halves.
+    docker_pull_z2_docker_ms: ?f64,
+    docker_pull_ms: ?f64,
+    z2_docker_scan_ms: ?f64,
+    /// `docker pull` + `trivy image` (cold scan cache), and its two halves.
+    docker_pull_trivy_ms: ?f64,
+    docker_pull_trivy_pull_ms: ?f64,
+    trivy_scan_ms: ?f64,
+    /// `trivy image` on the pulled image, cold scan cache.
+    trivy_warm_pull_ms: ?f64,
+    bytes_downloaded_cold: ?u64,
+    /// Wave 3 SC-001: registry path (cold) >= 3x faster than pull + `--from docker`.
+    ratio_docker_over_cold: ?f64,
+    sc001_pass: ?bool,
+    /// Wave 7 SC-003: registry path (cold) >= 5x faster than pull + Trivy.
+    ratio_trivy_over_cold: ?f64,
+    sc003_pass: ?bool,
+    /// The same two ratios against the warm registry path.
+    ratio_docker_over_warm: ?f64,
+    ratio_trivy_over_warm: ?f64,
+    /// Trivy's cold-cache scan of the pulled image over z2's cold registry
+    /// scan: the "image already on disk" comparison wave 7 printed, now
+    /// with Trivy's analysis cache cleared.
+    ratio_trivy_warm_pull_over_cold: ?f64,
+};
+
+const LiveTotals = struct {
+    images: usize,
+    images_failed: usize,
+    sc001_images_passing: usize,
+    sc003_images_passing: usize,
+    median_ratio_docker_over_cold: ?f64,
+    median_ratio_trivy_over_cold: ?f64,
+    sc001_pass_median: ?bool,
+    sc003_pass_median: ?bool,
+};
+
+const LiveSummary = struct {
+    sc001_min_ratio: f64 = sc001_min_ratio,
+    sc003_min_ratio: f64 = sc003_min_ratio,
+    per_image: []const LiveImageSummary,
+    summary: LiveTotals,
+};
+
+/// Wave 3 SC-001: z2's registry path is at least 3x faster than pulling
+/// through the daemon and scanning with `--from docker`.
+const sc001_min_ratio: f64 = 3.0;
+/// Wave 7 SC-003: at least 5x faster than pulling through the daemon and
+/// scanning with Trivy.
+const sc003_min_ratio: f64 = 5.0;
 
 const Options = struct {
     manifest: []const u8 = default_manifest,
@@ -242,6 +370,8 @@ const Options = struct {
     /// `--db-only` against the miniature database so the end-to-end budget
     /// includes the local match stage".
     db_dir: ?[]const u8 = null,
+    /// Registry host substituted into every live ref (spec 008 T011).
+    mirror: ?[]const u8 = null,
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -292,16 +422,19 @@ pub fn main(init: std.process.Init) !void {
         .git_sha = gitSha(arena, gpa, io),
     };
 
-    std.log.info("set={s} iterations={d} z2={s} ({s}) trivy={s} cpus={d} sha={s}", .{
+    std.log.info("set={s} iterations={d} z2={s} ({s}) trivy={s} cpus={d} sha={s} db_dir={s} mirror={s}", .{
         opts.set,                   opts.iterations, opts.z2,      z2_version,
-        trivy_version orelse "n/a", host.cpu_count,  host.git_sha,
+        trivy_version orelse "n/a", host.cpu_count,  host.git_sha, opts.db_dir orelse "none",
+        opts.mirror orelse "none",
     });
 
     if (liveRefusal(opts, images)) |reason| return fail("{s}\n", .{reason});
 
     var image_reports: std.ArrayList(ImageReport) = .empty;
+    var any_live = false;
     for (images) |image| {
         if (image.isRegistry()) {
+            any_live = true;
             try image_reports.append(arena, try benchRegistryImage(arena, gpa, io, init.environ_map, opts, image, trivy_version != null));
             continue;
         }
@@ -325,20 +458,34 @@ pub fn main(init: std.process.Init) !void {
         });
     }
 
+    var any_failed = false;
+    for (image_reports.items) |image| any_failed = any_failed or image.failed;
+
     const report: Report = .{
         .set = opts.set,
         .iterations = opts.iterations,
         .offline = opts.offline,
+        .db_dir = opts.db_dir,
+        .mirror = opts.mirror,
         .host = host,
         .tools = &tools,
         .images = image_reports.items,
+        .live = if (any_live) try liveSummary(arena, image_reports.items) else null,
     };
 
     try writeTable(stdout, report);
+    if (report.live) |live| try writeLiveSummary(stdout, live);
     try stdout.flush();
 
     try writeJsonFile(arena, io, opts.json_out, report);
     std.log.info("results written to {s}", .{opts.json_out});
+    if (any_failed) {
+        // The partial report is on disk and printed; say so loudly. Under
+        // --check the budget verdict is still printed first, but a failed
+        // z2 run can never pass a budget check.
+        std.debug.print("bench: some iterations failed, the report is partial (see FAILED rows)\n", .{});
+    }
+    defer if (any_failed) std.process.exit(1);
 
     if (opts.check) |budget_path| {
         const budget_bytes = Io.Dir.cwd().readFileAlloc(io, budget_path, arena, .limited(1 << 20)) catch |err|
@@ -382,6 +529,8 @@ fn parseArgs(args: []const [:0]const u8) !Options {
             opts.check = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--db-dir")) {
             opts.db_dir = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--mirror")) {
+            opts.mirror = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
             return error.Help;
         } else {
@@ -419,10 +568,14 @@ fn unavailable(tool: Tool) ToolReport {
     return .{ .tool = tool.name(), .available = false, .samples = &.{}, .stats = null };
 }
 
-/// Spec 007 T006: one registry image through every live variant. Cold and
-/// warm registry runs come first (they need nothing but the network), then
-/// the image is `docker pull`ed once, untimed, so `z2 --from docker` and
-/// `trivy image` measure the scan of an image the daemon already holds.
+/// Spec 007 T006 / 008 T011: one registry image through every live
+/// variant. Cold and warm registry runs come first (they need nothing but
+/// the network), then the docker-side variants, each of which removes the
+/// image from the daemon and pulls it inside the timed window, and last
+/// Trivy on the image the final pull left behind. That image is removed
+/// again at the end so the next image's pull cannot reuse layers this run
+/// fetched (a base layer shared between two live images, say). A failed
+/// variant is recorded and the next one still runs.
 fn benchRegistryImage(
     arena: std.mem.Allocator,
     gpa: std.mem.Allocator,
@@ -432,7 +585,7 @@ fn benchRegistryImage(
     image: Image,
     have_trivy: bool,
 ) !ImageReport {
-    const pinned = try image.pinnedRef(arena);
+    const pinned = try image.pinnedRef(arena, opts.mirror);
     const cwd = try std.process.currentPathAlloc(io, arena);
     const cache_root_rel = try std.fs.path.join(arena, &.{ "bench", "cache", "live-cache", image.name });
     const cache_root_abs = try std.fs.path.join(arena, &.{ cwd, cache_root_rel });
@@ -456,26 +609,121 @@ fn benchRegistryImage(
         try tool_reports.append(arena, try benchTool(arena, gpa, io, tool, opts, image, .{ .env = &env, .cache_dir = sub, .pinned = pinned }));
     }
 
-    std.log.info("docker pull {s} (untimed)", .{pinned});
-    const pull = try runMeasured(gpa, io, &.{ "docker", "pull", pinned }, null);
-    defer gpa.free(pull.stdout);
-    defer gpa.free(pull.stderr);
-    const pulled = switch (pull.term) {
+    try tool_reports.append(arena, try benchTool(arena, gpa, io, .docker_pull_z2_docker, opts, image, .{ .pinned = pinned }));
+    if (have_trivy) {
+        try tool_reports.append(arena, try benchTool(arena, gpa, io, .docker_pull_trivy, opts, image, .{ .pinned = pinned }));
+        try tool_reports.append(arena, try benchTool(arena, gpa, io, .trivy_warm_pull, opts, image, .{ .pinned = pinned }));
+    } else {
+        try tool_reports.append(arena, unavailable(.docker_pull_trivy));
+        try tool_reports.append(arena, unavailable(.trivy_warm_pull));
+    }
+    dockerRemove(gpa, io, pinned);
+
+    var failed = false;
+    for (tool_reports.items) |tool| failed = failed or tool.failed;
+    return .{ .name = image.name, .path = null, .ref = pinned, .tools = tool_reports.items, .failed = failed };
+}
+
+/// Removes the image `ref` names from the daemon (untimed) so the next
+/// `docker pull` of it is cold. `docker rmi <repo>@<digest>` only untags
+/// that one reference, and the image (and its layers) survives while any
+/// other reference names the same image ID: the same digest pulled from
+/// another registry (Docker Hub in one run, a mirror in the next) or the
+/// mirror's own re-serialised index digest. So every digest reference of
+/// the ID is untagged (they are the same content by definition), and when
+/// a real tag still pins the image, which this harness never created, the
+/// case is logged: the following pull then finds every layer on disk and
+/// is not a cold pull. "No such image" is not an error here (the first
+/// iteration starts without the image).
+fn dockerRemove(gpa: std.mem.Allocator, io: Io, ref: []const u8) void {
+    // The daemon may hold this digest under another repository name (the
+    // same image pulled from Docker Hub by an earlier run, while this one
+    // goes through a mirror): `docker image inspect <our ref>` cannot find
+    // that, `docker images --digests` lists it.
+    if (runMeasured(gpa, io, &.{ "docker", "images", "--digests", "--no-trunc", "--format", "{{.Repository}}@{{.Digest}}" }, null)) |listing| {
+        defer gpa.free(listing.stdout);
+        defer gpa.free(listing.stderr);
+        var lines = std.mem.tokenizeScalar(u8, listing.stdout, '\n');
+        while (lines.next()) |line| {
+            const other = std.mem.trim(u8, line, " \r");
+            if (sameDigest(other, ref) and !std.mem.eql(u8, other, ref)) dockerRemoveRefs(gpa, io, other);
+        }
+    } else |err| std.log.warn("docker images: {t}", .{err});
+    dockerRemoveRefs(gpa, io, ref);
+}
+
+/// `a` and `b` are `<repo>@<digest>` references with the same digest.
+fn sameDigest(a: []const u8, b: []const u8) bool {
+    const da = std.mem.indexOfScalar(u8, a, '@') orelse return false;
+    const db = std.mem.indexOfScalar(u8, b, '@') orelse return false;
+    return a[da + 1 ..].len > 0 and std.mem.eql(u8, a[da + 1 ..], b[db + 1 ..]);
+}
+
+/// Untags every digest reference of the image `ref` names and reports a
+/// tag that still pins it.
+fn dockerRemoveRefs(gpa: std.mem.Allocator, io: Io, ref: []const u8) void {
+    const info = dockerInspect(gpa, io, ref) orelse return;
+    defer gpa.free(info);
+    // `<id>|<tag> <tag> |<digest ref> <digest ref> `
+    var parts = std.mem.splitScalar(u8, info, '|');
+    const id = std.mem.trim(u8, parts.next() orelse return, " \n");
+    const tags = std.mem.trim(u8, parts.next() orelse "", " \n");
+    const digests = std.mem.trim(u8, parts.next() orelse "", " \n");
+    var digest_refs = std.mem.tokenizeScalar(u8, digests, ' ');
+    while (digest_refs.next()) |digest_ref| dockerRmi(gpa, io, digest_ref);
+    if (dockerHas(gpa, io, id)) {
+        std.log.warn("docker rmi left image {s} in the daemon (tags: {s}); the next pull of {s} is not cold", .{ id, tags, ref });
+    }
+}
+
+fn dockerRmi(gpa: std.mem.Allocator, io: Io, ref: []const u8) void {
+    const out = runMeasured(gpa, io, &.{ "docker", "rmi", ref }, null) catch |err| {
+        std.log.warn("docker rmi {s}: {t}", .{ ref, err });
+        return;
+    };
+    gpa.free(out.stdout);
+    gpa.free(out.stderr);
+}
+
+/// `<id>|<tags>|<digest refs>` of the image `ref` names, or null when the
+/// daemon does not hold it. Caller frees.
+fn dockerInspect(gpa: std.mem.Allocator, io: Io, ref: []const u8) ?[]u8 {
+    const out = runMeasured(gpa, io, &.{
+        "docker",                                                                       "image", "inspect", "--format",
+        "{{.Id}}|{{range .RepoTags}}{{.}} {{end}}|{{range .RepoDigests}}{{.}} {{end}}", ref,
+    }, null) catch return null;
+    defer gpa.free(out.stderr);
+    if (!exitedZero(out.term)) {
+        gpa.free(out.stdout);
+        return null;
+    }
+    return out.stdout;
+}
+
+/// Whether the daemon holds `ref` (`docker image inspect`, untimed).
+fn dockerHas(gpa: std.mem.Allocator, io: Io, ref: []const u8) bool {
+    const out = runMeasured(gpa, io, &.{ "docker", "image", "inspect", "--format", "{{.Id}}", ref }, null) catch return false;
+    defer gpa.free(out.stdout);
+    defer gpa.free(out.stderr);
+    return switch (out.term) {
         .exited => |code| code == 0,
         else => false,
     };
-    if (!pulled) {
-        std.debug.print("docker pull {s} failed\n{s}", .{ pinned, pull.stderr });
-        return error.ChildFailed;
-    }
+}
 
-    try tool_reports.append(arena, try benchTool(arena, gpa, io, .z2_docker, opts, image, .{ .pinned = pinned }));
-    if (have_trivy) {
-        try tool_reports.append(arena, try benchTool(arena, gpa, io, .trivy, opts, image, .{ .pinned = pinned }));
-    } else {
-        try tool_reports.append(arena, unavailable(.trivy));
+/// `trivy clean --scan-cache` (untimed): drops Trivy's per-layer analysis
+/// results so the next `trivy image` analyses the image again instead of
+/// replaying a cached result.
+fn trivyCleanScanCache(gpa: std.mem.Allocator, io: Io) !void {
+    const out = try runMeasured(gpa, io, &.{ "trivy", "clean", "--scan-cache" }, null);
+    defer gpa.free(out.stdout);
+    defer gpa.free(out.stderr);
+    switch (out.term) {
+        .exited => |code| if (code == 0) return,
+        else => {},
     }
-    return .{ .name = image.name, .path = null, .ref = pinned, .tools = tool_reports.items };
+    std.debug.print("trivy clean --scan-cache failed\n{s}", .{out.stderr});
+    return error.ChildFailed;
 }
 
 // ---------------------------------------------------------------------------
@@ -487,21 +735,41 @@ const Tool = enum {
     trivy,
     z2_registry_cold,
     z2_registry_warm,
-    z2_docker,
+    docker_pull_z2_docker,
+    docker_pull_trivy,
+    trivy_warm_pull,
 
-    /// Report/table name: the tag with hyphens.
+    /// Report/table name.
     fn name(tool: Tool) []const u8 {
         return switch (tool) {
             .z2 => "z2",
             .trivy => "trivy",
             .z2_registry_cold => "z2-registry-cold",
             .z2_registry_warm => "z2-registry-warm",
-            .z2_docker => "z2-docker",
+            .docker_pull_z2_docker => "docker-pull+z2-docker",
+            .docker_pull_trivy => "docker-pull+trivy",
+            .trivy_warm_pull => "trivy-warm-pull",
         };
     }
 
+    /// The scanner the timed command runs (its exit-code contract and JSON
+    /// shape).
     fn isZ2(tool: Tool) bool {
-        return tool != .trivy;
+        return switch (tool) {
+            .z2, .z2_registry_cold, .z2_registry_warm, .docker_pull_z2_docker => true,
+            .trivy, .docker_pull_trivy, .trivy_warm_pull => false,
+        };
+    }
+
+    /// The timed window starts with `docker rmi` (untimed) and `docker
+    /// pull` (timed) of the pinned ref.
+    fn pullsInsideTiming(tool: Tool) bool {
+        return tool == .docker_pull_z2_docker or tool == .docker_pull_trivy;
+    }
+
+    /// Trivy's analysis cache is dropped before every timed iteration.
+    fn clearsTrivyCache(tool: Tool) bool {
+        return tool == .docker_pull_trivy or tool == .trivy_warm_pull;
     }
 };
 
@@ -633,11 +901,11 @@ fn benchTool(
             try argv.appendSlice(arena, &.{ opts.z2, "scan", live.?.pinned, "--format", "json", "--timings" });
             try appendZ2Options(arena, &argv, opts);
         },
-        .z2_docker => {
+        .docker_pull_z2_docker => {
             try argv.appendSlice(arena, &.{ opts.z2, "scan", live.?.pinned, "--from", "docker", "--format", "json", "--no-cache", "--timings" });
             try appendZ2Options(arena, &argv, opts);
         },
-        .trivy => {
+        .trivy, .docker_pull_trivy, .trivy_warm_pull => {
             try argv.appendSlice(arena, &.{ "trivy", "image" });
             if (live) |l| {
                 try argv.append(arena, l.pinned);
@@ -650,59 +918,174 @@ fn benchTool(
     }
     const env: ?*const std.process.Environ.Map = if (live) |l| l.env else null;
 
+    var samples: std.ArrayList(Sample) = .empty;
+    var failure: Failure = .{ .arena = arena, .tool = tool, .image = image };
+
     if (tool == .z2_registry_warm) {
         // Prime the cache with one untimed run: the cold variant ran with
         // --no-cache and wrote nothing, so the first cached run is a miss.
         const dir = live.?.cache_dir.?;
         try Io.Dir.cwd().createDirPath(io, dir);
         std.log.info("{s} {s}: priming {s} (untimed)", .{ tool.name(), image.name, dir });
-        const primed = try runMeasured(gpa, io, argv.items, env);
-        defer gpa.free(primed.stdout);
-        defer gpa.free(primed.stderr);
-        _ = try expectExit(tool, image, 0, primed);
+        primeWarm(gpa, io, argv.items, env, &failure) catch |err| switch (err) {
+            error.ChildFailed => return failure.report(samples.items),
+            else => return err,
+        };
     }
 
-    const samples = try arena.alloc(Sample, opts.iterations);
-    for (samples, 0..) |*sample, iteration| {
-        if (tool == .z2_registry_cold) {
-            const dir = live.?.cache_dir.?;
-            // deleteTree tolerates a missing path.
-            try Io.Dir.cwd().deleteTree(io, dir);
-            try Io.Dir.cwd().createDirPath(io, dir);
-        }
-        const out = try runMeasured(gpa, io, argv.items, env);
-        defer gpa.free(out.stdout);
-        defer gpa.free(out.stderr);
-        const code = try expectExit(tool, image, iteration + 1, out);
-
-        const parsed = parseToolOutput(arena, tool, out.stdout) catch |err| {
-            std.debug.print("{s} on {s}: cannot parse JSON output: {s}\n", .{ tool.name(), image.name, @errorName(err) });
-            return error.ChildFailed;
+    for (0..opts.iterations) |iteration| {
+        const sample = benchIteration(arena, gpa, io, tool, argv.items, env, live, iteration + 1, &failure) catch |err| switch (err) {
+            error.ChildFailed => return failure.report(samples.items),
+            else => return err,
         };
-        // z2 also exits 1 on a usage error, which prints no JSON: a scan that
-        // produced no `findings` array did not happen.
-        if (tool.isZ2() and parsed.findings == null) {
-            std.debug.print("{s} on {s} (iteration {d}) produced no JSON report\n{s}", .{ tool.name(), image.name, iteration + 1, out.stderr });
-            return error.ChildFailed;
-        }
-        sample.* = .{
-            .wall_ns = out.wall_ns,
-            .user_ns = if (out.rusage) |ru| timevalNs(ru.utime) else null,
-            .sys_ns = if (out.rusage) |ru| timevalNs(ru.stime) else null,
-            .max_rss_kb = if (out.rusage != null) maxRssKb(&out) else null,
-            .findings = parsed.findings,
-            .exit_code = code,
-            .timings = parsed.timings,
-        };
-        std.log.debug("{s} {s} #{d}: {d:.1} ms, findings={?d}", .{ tool.name(), image.name, iteration + 1, nsToMs(out.wall_ns), parsed.findings });
+        try samples.append(arena, sample);
+        std.log.debug("{s} {s} #{d}: {d:.1} ms, findings={?d}", .{ tool.name(), image.name, iteration + 1, nsToMs(sample.wall_ns), sample.findings });
     }
 
     return .{
         .tool = tool.name(),
         .available = true,
-        .samples = samples,
-        .stats = try computeStats(arena, samples),
+        .samples = samples.items,
+        .stats = try computeStats(arena, samples.items),
     };
+}
+
+/// Why a tool's run stopped, kept so the report can carry it (spec 008
+/// T011: a failed iteration produces a partial report, not an abort).
+const Failure = struct {
+    arena: std.mem.Allocator,
+    tool: Tool,
+    image: Image,
+    reason: ?[]const u8 = null,
+
+    /// Records `fmt` as the reason, prints it, and returns the error the
+    /// callers unwind with. `iteration` 0 is the untimed priming run.
+    fn set(self: *Failure, iteration: usize, comptime fmt: []const u8, args: anytype) error{ChildFailed} {
+        const detail = std.fmt.allocPrint(self.arena, fmt, args) catch "out of memory";
+        self.reason = std.fmt.allocPrint(self.arena, "{s} on {s} (iteration {d}): {s}", .{
+            self.tool.name(), self.image.name, iteration, detail,
+        }) catch detail;
+        std.debug.print("{s}\n", .{self.reason.?});
+        return error.ChildFailed;
+    }
+
+    fn report(self: Failure, samples: []const Sample) ToolReport {
+        return .{
+            .tool = self.tool.name(),
+            .available = true,
+            .samples = samples,
+            .stats = computeStats(self.arena, samples) catch null,
+            .failed = true,
+            .failure = self.reason orelse "failed",
+        };
+    }
+};
+
+fn primeWarm(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, env: ?*const std.process.Environ.Map, failure: *Failure) !void {
+    const primed = try runMeasured(gpa, io, argv, env);
+    defer gpa.free(primed.stdout);
+    defer gpa.free(primed.stderr);
+    _ = try expectExit(0, primed, failure);
+}
+
+/// One timed iteration: the variant's untimed preparation (wipe the cold
+/// cache, `docker rmi`, `trivy clean --scan-cache`), then the measurement
+/// (`docker pull` + scan for the `docker-pull+…` variants, the scan alone
+/// otherwise).
+fn benchIteration(
+    arena: std.mem.Allocator,
+    gpa: std.mem.Allocator,
+    io: Io,
+    tool: Tool,
+    argv: []const []const u8,
+    env: ?*const std.process.Environ.Map,
+    live: ?LiveRun,
+    iteration: usize,
+    failure: *Failure,
+) !Sample {
+    if (tool == .z2_registry_cold) {
+        const dir = live.?.cache_dir.?;
+        // deleteTree tolerates a missing path.
+        try Io.Dir.cwd().deleteTree(io, dir);
+        try Io.Dir.cwd().createDirPath(io, dir);
+    }
+    if (tool.pullsInsideTiming()) dockerRemove(gpa, io, live.?.pinned);
+    if (tool == .trivy_warm_pull and !dockerHas(gpa, io, live.?.pinned)) {
+        // The pull variant before us failed or was skipped: fetch untimed.
+        std.log.info("docker pull {s} (untimed)", .{live.?.pinned});
+        const pull = try runMeasured(gpa, io, &.{ "docker", "pull", live.?.pinned }, null);
+        defer gpa.free(pull.stdout);
+        defer gpa.free(pull.stderr);
+        if (!exitedZero(pull.term)) return failure.set(iteration, "docker pull failed: {s}", .{lastLine(pull.stderr)});
+    }
+    if (tool.clearsTrivyCache()) {
+        trivyCleanScanCache(gpa, io) catch return failure.set(iteration, "trivy clean --scan-cache failed", .{});
+    }
+
+    var pull: ?RunOutcome = null;
+    defer if (pull) |p| {
+        gpa.free(p.stdout);
+        gpa.free(p.stderr);
+    };
+    const start = Io.Clock.awake.now(io);
+    if (tool.pullsInsideTiming()) {
+        pull = try runMeasured(gpa, io, &.{ "docker", "pull", live.?.pinned }, null);
+        if (!exitedZero(pull.?.term)) return failure.set(iteration, "docker pull failed: {s}", .{lastLine(pull.?.stderr)});
+    }
+    const out = try runMeasured(gpa, io, argv, env);
+    defer gpa.free(out.stdout);
+    defer gpa.free(out.stderr);
+    const end = Io.Clock.awake.now(io);
+    const code = try expectExit(iteration, out, failure);
+
+    const parsed = parseToolOutput(arena, tool, out.stdout) catch |err|
+        return failure.set(iteration, "cannot parse JSON output: {s}", .{@errorName(err)});
+    // z2 also exits 1 on a usage error, which prints no JSON: a scan that
+    // produced no `findings` array did not happen.
+    if (tool.isZ2() and parsed.findings == null) {
+        return failure.set(iteration, "produced no JSON report: {s}", .{lastLine(out.stderr)});
+    }
+
+    var sample: Sample = .{
+        .wall_ns = out.wall_ns,
+        .user_ns = if (out.rusage) |ru| timevalNs(ru.utime) else null,
+        .sys_ns = if (out.rusage) |ru| timevalNs(ru.stime) else null,
+        .max_rss_kb = if (out.rusage != null) maxRssKb(&out) else null,
+        .findings = parsed.findings,
+        .exit_code = code,
+        .timings = parsed.timings,
+    };
+    if (pull) |p| {
+        // One measurement from before the pull's spawn to after the scan's
+        // exit; the pull's own wall time is kept beside it.
+        const elapsed = start.durationTo(end).nanoseconds;
+        sample.wall_ns = if (elapsed > 0) @intCast(elapsed) else 0;
+        sample.pull_ns = p.wall_ns;
+        if (p.rusage) |ru| {
+            sample.user_ns = (sample.user_ns orelse 0) + timevalNs(ru.utime);
+            sample.sys_ns = (sample.sys_ns orelse 0) + timevalNs(ru.stime);
+            if (maxRssKb(&p)) |rss| sample.max_rss_kb = @max(sample.max_rss_kb orelse 0, rss);
+        }
+    }
+    return sample;
+}
+
+fn exitedZero(term: std.process.Child.Term) bool {
+    return switch (term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+}
+
+/// Last non-empty line: where a tool's error message usually is (z2 logs
+/// `info:` progress lines above it).
+fn lastLine(bytes: []const u8) []const u8 {
+    var it = std.mem.splitBackwardsScalar(u8, bytes, '\n');
+    while (it.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, " \t\r");
+        if (trimmed.len > 0) return trimmed;
+    }
+    return "";
 }
 
 /// The scan options every z2 variant shares: the vulnerability source
@@ -726,22 +1109,16 @@ fn hasArg(argv: []const []const u8, arg: []const u8) bool {
 }
 
 /// Exit code of a run that counts as a successful scan, or
-/// `error.ChildFailed` after printing the child's stderr. z2 exits 1 when
-/// findings exist; that is a successful scan. `iteration` 0 is the untimed
-/// priming run.
-fn expectExit(tool: Tool, image: Image, iteration: usize, out: RunOutcome) !u8 {
+/// `error.ChildFailed` with the reason recorded in `failure`. z2 exits 1
+/// when findings exist; that is a successful scan. `iteration` 0 is the
+/// untimed priming run.
+fn expectExit(iteration: usize, out: RunOutcome, failure: *Failure) !u8 {
     const code: u8 = switch (out.term) {
         .exited => |c| c,
-        else => {
-            std.debug.print("{s} on {s} (iteration {d}) terminated abnormally\n{s}", .{ tool.name(), image.name, iteration, out.stderr });
-            return error.ChildFailed;
-        },
+        else => return failure.set(iteration, "terminated abnormally: {s}", .{lastLine(out.stderr)}),
     };
-    const ok = if (tool.isZ2()) code == 0 or code == 1 else code == 0;
-    if (!ok) {
-        std.debug.print("{s} on {s} (iteration {d}) exited with {d}\n{s}", .{ tool.name(), image.name, iteration, code, out.stderr });
-        return error.ChildFailed;
-    }
+    const ok = if (failure.tool.isZ2()) code == 0 or code == 1 else code == 0;
+    if (!ok) return failure.set(iteration, "exited with {d}: {s}", .{ code, lastLine(out.stderr) });
     return code;
 }
 
@@ -870,6 +1247,12 @@ fn computeStats(arena: std.mem.Allocator, samples: []const Sample) !?ToolStats {
             const t = s.timings orelse return null;
             return if (t.bytes_downloaded) |b| @floatFromInt(b) else null;
         }
+        fn pull(s: Sample) ?f64 {
+            return if (s.pull_ns) |v| nsToMs(v) else null;
+        }
+        fn scan(s: Sample) ?f64 {
+            return if (s.pull_ns) |v| nsToMs(s.wall_ns -| v) else null;
+        }
     };
     const timings: ?TimingStats = if (try collect(arena, samples, G.manifest)) |manifest| .{
         .manifest_ms = manifest,
@@ -888,7 +1271,170 @@ fn computeStats(arena: std.mem.Allocator, samples: []const Sample) !?ToolStats {
         .max_rss_kb = try collect(arena, samples, G.rss),
         .findings = try collect(arena, samples, G.findings),
         .timings = timings,
+        .pull_ms = try collect(arena, samples, G.pull),
+        .scan_ms = try collect(arena, samples, G.scan),
     };
+}
+
+// ---------------------------------------------------------------------------
+// Live summary (spec 008 T011)
+// ---------------------------------------------------------------------------
+
+fn toolWallMedian(image: ImageReport, tool: Tool) ?f64 {
+    const stats = toolStats(image, tool) orelse return null;
+    return stats.wall_ms.median;
+}
+
+fn toolStats(image: ImageReport, tool: Tool) ?ToolStats {
+    for (image.tools) |t| {
+        if (std.mem.eql(u8, t.tool, tool.name())) return t.stats;
+    }
+    return null;
+}
+
+fn ratio(numerator: ?f64, denominator: ?f64) ?f64 {
+    const n = numerator orelse return null;
+    const d = denominator orelse return null;
+    if (d <= 0) return null;
+    return n / d;
+}
+
+fn passes(r: ?f64, min: f64) ?bool {
+    return if (r) |v| v >= min else null;
+}
+
+/// Ratios and verdicts for every registry image in `images` (tarball
+/// images are skipped). A ratio whose operand is missing (a failed or
+/// unavailable variant) is null and counts as neither pass nor fail; the
+/// medians in `summary` are over the images that have the ratio.
+fn liveSummary(arena: std.mem.Allocator, images: []const ImageReport) !LiveSummary {
+    var per_image: std.ArrayList(LiveImageSummary) = .empty;
+    var docker_ratios: std.ArrayList(f64) = .empty;
+    var trivy_ratios: std.ArrayList(f64) = .empty;
+    var totals: LiveTotals = .{
+        .images = 0,
+        .images_failed = 0,
+        .sc001_images_passing = 0,
+        .sc003_images_passing = 0,
+        .median_ratio_docker_over_cold = null,
+        .median_ratio_trivy_over_cold = null,
+        .sc001_pass_median = null,
+        .sc003_pass_median = null,
+    };
+    for (images) |image| {
+        const ref = image.ref orelse continue;
+        const cold = toolWallMedian(image, .z2_registry_cold);
+        const warm = toolWallMedian(image, .z2_registry_warm);
+        const docker = toolStats(image, .docker_pull_z2_docker);
+        const trivy = toolStats(image, .docker_pull_trivy);
+        const trivy_warm = toolWallMedian(image, .trivy_warm_pull);
+        const docker_wall: ?f64 = if (docker) |s| s.wall_ms.median else null;
+        const trivy_wall: ?f64 = if (trivy) |s| s.wall_ms.median else null;
+        const cold_stats = toolStats(image, .z2_registry_cold);
+        const downloaded: ?u64 = if (cold_stats) |s| (if (s.timings) |t| (if (t.bytes_downloaded) |d| @as(u64, @intFromFloat(d.median)) else null) else null) else null;
+
+        const r_docker = ratio(docker_wall, cold);
+        const r_trivy = ratio(trivy_wall, cold);
+        const entry: LiveImageSummary = .{
+            .image = image.name,
+            .ref = ref,
+            .failed = image.failed,
+            .z2_registry_cold_ms = cold,
+            .z2_registry_warm_ms = warm,
+            .docker_pull_z2_docker_ms = docker_wall,
+            .docker_pull_ms = if (docker) |s| (if (s.pull_ms) |p| p.median else null) else null,
+            .z2_docker_scan_ms = if (docker) |s| (if (s.scan_ms) |p| p.median else null) else null,
+            .docker_pull_trivy_ms = trivy_wall,
+            .docker_pull_trivy_pull_ms = if (trivy) |s| (if (s.pull_ms) |p| p.median else null) else null,
+            .trivy_scan_ms = if (trivy) |s| (if (s.scan_ms) |p| p.median else null) else null,
+            .trivy_warm_pull_ms = trivy_warm,
+            .bytes_downloaded_cold = downloaded,
+            .ratio_docker_over_cold = r_docker,
+            .sc001_pass = passes(r_docker, sc001_min_ratio),
+            .ratio_trivy_over_cold = r_trivy,
+            .sc003_pass = passes(r_trivy, sc003_min_ratio),
+            .ratio_docker_over_warm = ratio(docker_wall, warm),
+            .ratio_trivy_over_warm = ratio(trivy_wall, warm),
+            .ratio_trivy_warm_pull_over_cold = ratio(trivy_warm, cold),
+        };
+        try per_image.append(arena, entry);
+        totals.images += 1;
+        if (entry.failed) totals.images_failed += 1;
+        if (entry.sc001_pass == true) totals.sc001_images_passing += 1;
+        if (entry.sc003_pass == true) totals.sc003_images_passing += 1;
+        if (r_docker) |r| try docker_ratios.append(arena, r);
+        if (r_trivy) |r| try trivy_ratios.append(arena, r);
+    }
+    if (docker_ratios.items.len > 0) {
+        totals.median_ratio_docker_over_cold = stat(docker_ratios.items).median;
+        totals.sc001_pass_median = totals.median_ratio_docker_over_cold.? >= sc001_min_ratio;
+    }
+    if (trivy_ratios.items.len > 0) {
+        totals.median_ratio_trivy_over_cold = stat(trivy_ratios.items).median;
+        totals.sc003_pass_median = totals.median_ratio_trivy_over_cold.? >= sc003_min_ratio;
+    }
+    return .{ .per_image = per_image.items, .summary = totals };
+}
+
+fn writeLiveSummary(w: *Io.Writer, live: LiveSummary) !void {
+    try w.print("live summary (median wall ms; ratio = other side / z2, so >= 1 means z2 is faster)\n", .{});
+    try w.print("  SC-001 (wave 3): z2-registry-cold >= {d:.0}x faster than docker-pull+z2-docker\n", .{live.sc001_min_ratio});
+    try w.print("  SC-003 (wave 7): z2-registry-cold >= {d:.0}x faster than docker-pull+trivy (cold scan cache)\n\n", .{live.sc003_min_ratio});
+    try w.print("{s:<18} {s:>9} {s:>9} {s:>22} {s:>22} {s:>11} {s:>14} {s:>14} {s:>11} {s:>11}\n", .{
+        "IMAGE",      "COLD",        "WARM",       "PULL+Z2DOCKER (pull)", "PULL+TRIVY (pull)",
+        "TRIVY-WARM", "DOCKER/COLD", "TRIVY/COLD", "DOCKER/WARM",          "TRIVY/WARM",
+    });
+    for (live.per_image) |e| {
+        var b1: [32]u8 = undefined;
+        var b2: [32]u8 = undefined;
+        const pull_z2 = try fmtPair(&b1, e.docker_pull_z2_docker_ms, e.docker_pull_ms);
+        const pull_trivy = try fmtPair(&b2, e.docker_pull_trivy_ms, e.docker_pull_trivy_pull_ms);
+        try w.print("{s:<18} ", .{e.image});
+        try printOptional(w, e.z2_registry_cold_ms, 9, 0);
+        try printOptional(w, e.z2_registry_warm_ms, 9, 0);
+        try w.print("{s:>22} {s:>22} ", .{ pull_z2, pull_trivy });
+        try printOptional(w, e.trivy_warm_pull_ms, 11, 0);
+        try printVerdict(w, e.ratio_docker_over_cold, e.sc001_pass, 14);
+        try printVerdict(w, e.ratio_trivy_over_cold, e.sc003_pass, 14);
+        try printOptional(w, e.ratio_docker_over_warm, 11, 2);
+        try printOptional(w, e.ratio_trivy_over_warm, 11, 2);
+        if (e.failed) try w.writeAll(" FAILED (partial)");
+        try w.writeByte('\n');
+    }
+    const s = live.summary;
+    try w.print("\nimages {d} (failed {d}); SC-001 passing {d}/{d}, median docker/cold ", .{ s.images, s.images_failed, s.sc001_images_passing, s.images });
+    try printVerdict(w, s.median_ratio_docker_over_cold, s.sc001_pass_median, 0);
+    try w.print("; SC-003 passing {d}/{d}, median trivy/cold ", .{ s.sc003_images_passing, s.images });
+    try printVerdict(w, s.median_ratio_trivy_over_cold, s.sc003_pass_median, 0);
+    try w.writeAll("\n\n");
+}
+
+fn fmtPair(buf: []u8, total: ?f64, pull: ?f64) ![]const u8 {
+    const t = total orelse return "n/a";
+    if (pull) |p| return std.fmt.bufPrint(buf, "{d:.0} ({d:.0})", .{ t, p });
+    return std.fmt.bufPrint(buf, "{d:.0}", .{t});
+}
+
+fn printOptional(w: *Io.Writer, value: ?f64, width: usize, comptime decimals: u8) !void {
+    var buf: [32]u8 = undefined;
+    const text = if (value) |v|
+        try std.fmt.bufPrint(&buf, "{d:." ++ [_]u8{'0' + decimals} ++ "}", .{v})
+    else
+        "n/a";
+    try w.splatByteAll(' ', width -| text.len);
+    try w.writeAll(text);
+    try w.writeByte(' ');
+}
+
+fn printVerdict(w: *Io.Writer, r: ?f64, pass: ?bool, width: usize) !void {
+    var buf: [32]u8 = undefined;
+    const text = if (r) |v|
+        try std.fmt.bufPrint(&buf, "{d:.2}x {s}", .{ v, if (pass == true) "PASS" else "FAIL" })
+    else
+        "n/a";
+    try w.splatByteAll(' ', width -| text.len);
+    try w.writeAll(text);
+    if (width > 0) try w.writeByte(' ');
 }
 
 // ---------------------------------------------------------------------------
@@ -896,8 +1442,9 @@ fn computeStats(arena: std.mem.Allocator, samples: []const Sample) !?ToolStats {
 // ---------------------------------------------------------------------------
 
 fn writeTable(w: *Io.Writer, report: Report) !void {
-    try w.print("\nbench: set={s} iterations={d} offline={} cpus={d} sha={s}\n", .{
-        report.set, report.iterations, report.offline, report.host.cpu_count, report.host.git_sha,
+    try w.print("\nbench: set={s} iterations={d} offline={} db_dir={s} mirror={s} cpus={d} sha={s}\n", .{
+        report.set,                  report.iterations,     report.offline,      report.db_dir orelse "none",
+        report.mirror orelse "none", report.host.cpu_count, report.host.git_sha,
     });
     for (report.tools) |tool| {
         try w.print("  {s}: {s} ({s})\n", .{ tool.name, if (tool.available) tool.path else "not found", tool.version });
@@ -909,7 +1456,11 @@ fn writeTable(w: *Io.Writer, report: Report) !void {
         for (image.tools) |tool| {
             try w.print("{s:<14} {s:<16} ", .{ image.name, tool.tool });
             const stats = tool.stats orelse {
-                try w.writeAll("n/a\n");
+                if (tool.failed) {
+                    try w.print("FAILED: {s}\n", .{tool.failure orelse "failed"});
+                } else {
+                    try w.writeAll("n/a\n");
+                }
                 continue;
             };
             var buf: [64]u8 = undefined;
@@ -919,7 +1470,13 @@ fn writeTable(w: *Io.Writer, report: Report) !void {
             try printMedian(w, stats.sys_ms, 10, 1);
             try printMedian(w, stats.max_rss_kb, 12, 0);
             try printMedian(w, stats.findings, 9, 0);
+            if (tool.failed) try w.print(" FAILED after {d} sample(s): {s}", .{ tool.samples.len, tool.failure orelse "failed" });
             try w.writeByte('\n');
+            if (stats.pull_ms) |p| {
+                try w.print("{s:<14} {s:<16} docker pull {d:.1} ms, scan {d:.1} ms (medians)\n", .{
+                    "", "", p.median, if (stats.scan_ms) |s| s.median else 0,
+                });
+            }
             if (stats.timings) |t| {
                 try w.print("{s:<14} {s:<16} stages ms: manifest {d:.1}, layers {d:.1}, inventory {d:.1}, match {d:.1}; tasks: layers {d}, osv {d}; extracted {d} bytes", .{
                     "",                                                "",                t.manifest_ms.median,                          t.layers_ms.median,
@@ -1165,13 +1722,16 @@ test "parseArgs: defaults and overrides" {
     try testing.expectEqualStrings("ci", defaults.set);
     try testing.expect(!defaults.set_explicit);
 
-    const argv = [_][:0]const u8{ "bench", "--set", "local", "--iterations", "3", "--online", "--check", "b.json" };
+    const argv = [_][:0]const u8{ "bench", "--set", "local", "--iterations", "3", "--online", "--check", "b.json", "--mirror", "mirror.gcr.io", "--db-dir", "bench/parity/db" };
     const opts = try parseArgs(&argv);
     try testing.expectEqualStrings("local", opts.set);
     try testing.expect(opts.set_explicit);
     try testing.expectEqual(@as(usize, 3), opts.iterations);
     try testing.expect(!opts.offline);
     try testing.expectEqualStrings("b.json", opts.check.?);
+    try testing.expectEqualStrings("mirror.gcr.io", opts.mirror.?);
+    try testing.expectEqualStrings("bench/parity/db", opts.db_dir.?);
+    try testing.expect(defaults.mirror == null);
     try testing.expectEqualStrings(default_z2, opts.z2);
     try testing.expectEqualStrings(default_manifest, opts.manifest);
 }
@@ -1191,23 +1751,163 @@ test "Image.pinnedRef: repo@digest, registry only" {
 
     const live: Image = .{ .name = "alpine-3.20", .ref = "docker.io/library/alpine:3.20", .digest = "sha256:d9e8" };
     try testing.expect(live.isRegistry());
-    try testing.expectEqualStrings("docker.io/library/alpine@sha256:d9e8", try live.pinnedRef(arena));
+    try testing.expectEqualStrings("docker.io/library/alpine@sha256:d9e8", try live.pinnedRef(arena, null));
+    // --mirror swaps the registry host and keeps the digest.
+    try testing.expectEqualStrings("mirror.gcr.io/library/alpine@sha256:d9e8", try live.pinnedRef(arena, "mirror.gcr.io"));
 
     const tar: Image = .{ .name = "alpine", .path = "testdata/alpine/image.tar" };
     try testing.expect(!tar.isRegistry());
-    try testing.expectError(error.MissingRef, tar.pinnedRef(arena));
+    try testing.expectError(error.MissingRef, tar.pinnedRef(arena, null));
 }
 
-test "Tool.name: hyphenated variant names, trivy is the only non-z2 tool" {
+test "withoutRegistry: host component is dropped, bare repositories kept" {
+    try testing.expectEqualStrings("library/alpine", withoutRegistry("docker.io/library/alpine"));
+    try testing.expectEqualStrings("app", withoutRegistry("localhost:5000/app"));
+    try testing.expectEqualStrings("team/app", withoutRegistry("registry.example:443/team/app"));
+    try testing.expectEqualStrings("library/alpine", withoutRegistry("library/alpine"));
+    try testing.expectEqualStrings("alpine", withoutRegistry("alpine"));
+}
+
+test "Tool.name: variant names, scanner and timed-window flags" {
     try testing.expectEqualStrings("z2-registry-cold", Tool.z2_registry_cold.name());
     try testing.expectEqualStrings("z2-registry-warm", Tool.z2_registry_warm.name());
-    try testing.expectEqualStrings("z2-docker", Tool.z2_docker.name());
+    try testing.expectEqualStrings("docker-pull+z2-docker", Tool.docker_pull_z2_docker.name());
+    try testing.expectEqualStrings("docker-pull+trivy", Tool.docker_pull_trivy.name());
+    try testing.expectEqualStrings("trivy-warm-pull", Tool.trivy_warm_pull.name());
     try testing.expectEqualStrings("z2", Tool.z2.name());
     try testing.expectEqualStrings("trivy", Tool.trivy.name());
-    inline for (@typeInfo(Tool).@"enum".fields) |field| {
-        const tool: Tool = @enumFromInt(field.value);
-        try testing.expectEqual(tool != .trivy, tool.isZ2());
-    }
+    try testing.expect(Tool.docker_pull_z2_docker.isZ2());
+    try testing.expect(!Tool.docker_pull_trivy.isZ2());
+    try testing.expect(!Tool.trivy_warm_pull.isZ2());
+    try testing.expect(Tool.docker_pull_z2_docker.pullsInsideTiming());
+    try testing.expect(Tool.docker_pull_trivy.pullsInsideTiming());
+    try testing.expect(!Tool.trivy_warm_pull.pullsInsideTiming());
+    try testing.expect(!Tool.z2_registry_cold.pullsInsideTiming());
+    try testing.expect(Tool.docker_pull_trivy.clearsTrivyCache());
+    try testing.expect(Tool.trivy_warm_pull.clearsTrivyCache());
+    try testing.expect(!Tool.trivy.clearsTrivyCache());
+}
+
+test "sameDigest: same digest under any repository, never without one" {
+    try testing.expect(sameDigest("docker.io/library/debian@sha256:37", "mirror.gcr.io/library/debian@sha256:37"));
+    try testing.expect(sameDigest("debian@sha256:37", "mirror.gcr.io/library/debian@sha256:37"));
+    try testing.expect(!sameDigest("mirror.gcr.io/library/debian@sha256:38", "mirror.gcr.io/library/debian@sha256:37"));
+    try testing.expect(!sameDigest("debian@<none>", "mirror.gcr.io/library/debian@sha256:37"));
+    try testing.expect(!sameDigest("debian:12", "mirror.gcr.io/library/debian@sha256:37"));
+    try testing.expect(!sameDigest("debian@", "mirror.gcr.io/library/debian@"));
+}
+
+test "lastLine: last non-empty trimmed line" {
+    try testing.expectEqualStrings("error: RateLimited", lastLine("info: pulling x...\nerror: RateLimited\n\n"));
+    try testing.expectEqualStrings("", lastLine("\n  \n"));
+    try testing.expectEqualStrings("one", lastLine("one"));
+}
+
+test "computeStats: pull_ms and scan_ms come from pull_ns" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const samples = [_]Sample{
+        .{ .wall_ns = 5_000_000, .user_ns = null, .sys_ns = null, .max_rss_kb = null, .findings = 0, .exit_code = 0, .pull_ns = 3_000_000 },
+        .{ .wall_ns = 7_000_000, .user_ns = null, .sys_ns = null, .max_rss_kb = null, .findings = 0, .exit_code = 0, .pull_ns = 4_000_000 },
+    };
+    const stats = (try computeStats(arena, &samples)).?;
+    try testing.expectEqual(@as(f64, 3.5), stats.pull_ms.?.median);
+    try testing.expectEqual(@as(f64, 2.5), stats.scan_ms.?.median);
+    const plain = [_]Sample{.{ .wall_ns = 1, .user_ns = null, .sys_ns = null, .max_rss_kb = null, .findings = 0, .exit_code = 0 }};
+    const none = (try computeStats(arena, &plain)).?;
+    try testing.expect(none.pull_ms == null);
+    try testing.expect(none.scan_ms == null);
+}
+
+test "liveSummary: ratios, verdicts, failed and missing variants" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const mk = struct {
+        fn stats(wall: f64, pull: ?f64) ToolStats {
+            return .{
+                .wall_ms = .{ .median = wall, .min = wall, .max = wall },
+                .user_ms = null,
+                .sys_ms = null,
+                .max_rss_kb = null,
+                .findings = null,
+                .timings = null,
+                .pull_ms = if (pull) |p| .{ .median = p, .min = p, .max = p } else null,
+                .scan_ms = if (pull) |p| .{ .median = wall - p, .min = wall - p, .max = wall - p } else null,
+            };
+        }
+        fn tool(t: Tool, s: ?ToolStats) ToolReport {
+            return .{ .tool = t.name(), .available = s != null, .samples = &.{}, .stats = s, .failed = s == null };
+        }
+    };
+    const images = [_]ImageReport{
+        // Passing image: 1000 ms cold vs 4000 (docker) and 6000 (trivy).
+        .{ .name = "fast", .path = null, .ref = "r/fast@sha256:1", .tools = &.{
+            mk.tool(.z2_registry_cold, mk.stats(1000, null)),
+            mk.tool(.z2_registry_warm, mk.stats(500, null)),
+            mk.tool(.docker_pull_z2_docker, mk.stats(4000, 3500)),
+            mk.tool(.docker_pull_trivy, mk.stats(6000, 3600)),
+            mk.tool(.trivy_warm_pull, mk.stats(200, null)),
+        } },
+        // Failing image (2x, 2.5x) whose trivy-warm-pull failed.
+        .{ .name = "slow", .path = null, .ref = "r/slow@sha256:2", .failed = true, .tools = &.{
+            mk.tool(.z2_registry_cold, mk.stats(2000, null)),
+            mk.tool(.z2_registry_warm, mk.stats(2000, null)),
+            mk.tool(.docker_pull_z2_docker, mk.stats(4000, 1000)),
+            mk.tool(.docker_pull_trivy, mk.stats(5000, 1000)),
+            mk.tool(.trivy_warm_pull, null),
+        } },
+        // Cold failed before any sample: no ratio at all.
+        .{ .name = "gone", .path = null, .ref = "r/gone@sha256:3", .failed = true, .tools = &.{
+            mk.tool(.z2_registry_cold, null),
+            mk.tool(.z2_registry_warm, null),
+            mk.tool(.docker_pull_z2_docker, mk.stats(4000, 1000)),
+            mk.tool(.docker_pull_trivy, mk.stats(5000, 1000)),
+            mk.tool(.trivy_warm_pull, mk.stats(100, null)),
+        } },
+        // A tarball image in the same set is ignored.
+        .{ .name = "tar", .path = "x.tar", .tools = &.{} },
+    };
+    const live = try liveSummary(arena, &images);
+    try testing.expectEqual(@as(usize, 3), live.per_image.len);
+
+    const fast = live.per_image[0];
+    try testing.expectApproxEqAbs(@as(f64, 4.0), fast.ratio_docker_over_cold.?, 1e-9);
+    try testing.expectEqual(@as(?bool, true), fast.sc001_pass);
+    try testing.expectApproxEqAbs(@as(f64, 6.0), fast.ratio_trivy_over_cold.?, 1e-9);
+    try testing.expectEqual(@as(?bool, true), fast.sc003_pass);
+    try testing.expectApproxEqAbs(@as(f64, 8.0), fast.ratio_docker_over_warm.?, 1e-9);
+    try testing.expectApproxEqAbs(@as(f64, 12.0), fast.ratio_trivy_over_warm.?, 1e-9);
+    try testing.expectApproxEqAbs(@as(f64, 0.2), fast.ratio_trivy_warm_pull_over_cold.?, 1e-9);
+    try testing.expectEqual(@as(?f64, 3500), fast.docker_pull_ms);
+    try testing.expectEqual(@as(?f64, 500), fast.z2_docker_scan_ms);
+    try testing.expectEqual(@as(?f64, 2400), fast.trivy_scan_ms);
+    try testing.expect(!fast.failed);
+
+    const slow = live.per_image[1];
+    try testing.expectEqual(@as(?bool, false), slow.sc001_pass);
+    try testing.expectEqual(@as(?bool, false), slow.sc003_pass);
+    try testing.expect(slow.trivy_warm_pull_ms == null);
+    try testing.expect(slow.failed);
+
+    const gone = live.per_image[2];
+    try testing.expect(gone.ratio_docker_over_cold == null);
+    try testing.expect(gone.sc001_pass == null);
+    try testing.expect(gone.sc003_pass == null);
+
+    const s = live.summary;
+    try testing.expectEqual(@as(usize, 3), s.images);
+    try testing.expectEqual(@as(usize, 2), s.images_failed);
+    try testing.expectEqual(@as(usize, 1), s.sc001_images_passing);
+    try testing.expectEqual(@as(usize, 1), s.sc003_images_passing);
+    // Medians over the two images that have ratios: (4, 2) -> 3; (6, 2.5) -> 4.25.
+    try testing.expectApproxEqAbs(@as(f64, 3.0), s.median_ratio_docker_over_cold.?, 1e-9);
+    try testing.expectEqual(@as(?bool, true), s.sc001_pass_median);
+    try testing.expectApproxEqAbs(@as(f64, 4.25), s.median_ratio_trivy_over_cold.?, 1e-9);
+    try testing.expectEqual(@as(?bool, false), s.sc003_pass_median);
 }
 
 test "liveRefusal: registry images need an explicit --set and no --check" {

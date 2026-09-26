@@ -5,7 +5,7 @@
 //!   z2 scan <image-ref> --from docker     export via `docker save`, then scan
 //!   z2 scan --tar <path> [options]        scan an existing `docker save` tarball
 //!   z2 scan --oci-layout <dir> [options]  scan an OCI image layout directory
-//!   z2 db update|status|verify|gc|rollback [options]
+//!   z2 db update|status|verify|gc|rollback|keygen|pack [options]
 //!                                         manage the local vulnerability
 //!                                         database (spec 004) — see
 //!                                         `db/cli.zig`'s own `usage` string
@@ -125,7 +125,7 @@ const usage =
     \\                [--db-dir <dir>] [--db-max-age <secs>] [--db-only] [--online]
     \\                [--severity <list>] [--ignore-unfixed] [--ignorefile <path>]
     \\                [--exit-code <n>] [--output <file>] [--quiet] [--no-progress]
-    \\       z2 db update|status|verify|gc|rollback [options]
+    \\       z2 db update|status|verify|gc|rollback|keygen|pack [options]
     \\       z2 --version
     \\
 ;
@@ -730,8 +730,15 @@ const max_registry_layers: usize = 1024;
 /// them is pointless) gets this many extra attempts before `scanRegistry`
 /// gives up (spec 003 US4, T016). `zocker.registry.Session` already retries
 /// individual HTTP requests underneath this; this is a coarser retry for
-/// whatever gets past that.
+/// whatever gets past that. Three attempts in total — the same count as
+/// wave 1's OSV.dev policy (`osv.zig`'s `max_attempts`), which spec 008
+/// T009 applies to a registry's HTTP 429 as well (see `pullWithRetry`).
 const max_layer_pull_retries: usize = 2;
+
+/// Base backoff before the first retry of a rate-limited pull; doubles on
+/// each further attempt, with jitter (`registryBackoffDelay`). Same policy
+/// as `osv.zig`'s `base_backoff_ms` (wave 1, spec 008 T009).
+const registry_base_backoff_ms: i64 = 200;
 
 /// Pulls `ref_str` straight from its registry — no `docker save`, no rootfs
 /// on disk, and (via `zocker.pull_stream`'s `persist_blobs = false`) no
@@ -840,7 +847,9 @@ fn scanRegistry(
         t.layer_tasks = summary.layers.len;
         // Spec 007 T006: compressed bytes the pull consumed, layer by
         // layer (`zocker.pull_stream.LayerResult.bytes`), for the live
-        // benchmark's "bytes downloaded" column.
+        // benchmark's "bytes downloaded" column. A layer-cache hit is
+        // `.skipped_by_sink` with `bytes == 0` (spec 008 T010), so only
+        // layers actually fetched count.
         var downloaded: u64 = 0;
         for (summary.layers) |lr| downloaded += lr.bytes;
         t.bytes_downloaded = downloaded;
@@ -900,7 +909,17 @@ fn scanRegistry(
 /// this file. A full re-pull is safe to repeat: `slots` is reset before
 /// each attempt so a layer that already succeeded simply gets extracted
 /// again identically, and the parent only ever reads the *last* attempt's
-/// `summary`/`slots`.
+/// `summary`/`slots`. (Layers the layer cache already holds answer `.skip`
+/// on every attempt and are never re-fetched, see `RegistrySinkCtx.make`.)
+///
+/// Spec 008 T009: an HTTP 429 from the registry — `error.RateLimited` in
+/// zocker's error set, either from manifest resolution (then `pullStream`
+/// itself fails) or from a layer's blob GET (then that layer's slot
+/// carries it) — is retried under wave 1's policy: three attempts in
+/// total, sleeping `200ms * 2^attempt` (±25% jitter) before each retry.
+/// Other layer failures keep retrying immediately as before; other
+/// resolution errors are not retried at all (they are not transient).
+/// Exhausting the attempts returns the error, which `main` maps to exit 2.
 fn pullWithRetry(
     gpa: std.mem.Allocator,
     io: Io,
@@ -926,11 +945,59 @@ fn pullWithRetry(
             .skip_dirs = scan_options.skip_dirs,
             .skip_files = scan_options.skip_files,
         };
-        var summary = try zocker.pull_stream.pullStream(gpa, io, client, ref, opts, sink_ctx.factory());
+        var summary = zocker.pull_stream.pullStream(gpa, io, client, ref, opts, sink_ctx.factory()) catch |err| switch (err) {
+            error.RateLimited => {
+                if (attempt >= max_layer_pull_retries) {
+                    std.log.warn("registry rate-limited the pull (HTTP 429) on all {d} attempts; giving up", .{max_layer_pull_retries + 1});
+                    return err;
+                }
+                std.log.warn("registry rate-limited the pull (HTTP 429); backing off and retrying (attempt {d}/{d})", .{ attempt + 2, max_layer_pull_retries + 1 });
+                try registryBackoffDelay(io, attempt).sleep(io);
+                continue;
+            },
+            else => return err,
+        };
         if (summary.failures() == 0 or attempt >= max_layer_pull_retries) return summary;
-        std.log.warn("{d} layer(s) failed to pull; retrying (attempt {d}/{d})", .{ summary.failures(), attempt + 1, max_layer_pull_retries });
+        const rate_limited = pullHasError(&summary, error.RateLimited);
+        std.log.warn("{d} layer(s) failed to pull{s}; retrying (attempt {d}/{d})", .{
+            summary.failures(),
+            if (rate_limited) " (registry rate limit, HTTP 429)" else "",
+            attempt + 2,
+            max_layer_pull_retries + 1,
+        });
         summary.deinit();
+        if (rate_limited) try registryBackoffDelay(io, attempt).sleep(io);
     }
+}
+
+/// True when any failed layer in `summary` failed with exactly `err`.
+fn pullHasError(summary: *const zocker.pull_stream.PullSummary, wanted: anyerror) bool {
+    for (summary.layers) |lr| {
+        if (lr.status != .failed) continue;
+        const got = lr.err orelse continue;
+        if (got == wanted) return true;
+    }
+    return false;
+}
+
+/// `200ms * 2^attempt`, plus up to ±25% random jitter, as an `Io.Clock`
+/// duration ready to `.sleep(io)` — wave 1's backoff, applied to registry
+/// rate limits (spec 008 T009). A local copy of `osv.zig`'s private
+/// `backoffDelay` (same seeding: the Io clock, the attempt number and the
+/// thread id, so concurrent retries don't line up), kept here rather than
+/// exported from that file because the registry pull is the only other
+/// caller and the function is a dozen lines.
+fn registryBackoffDelay(io: Io, attempt: usize) Io.Clock.Duration {
+    const shift: u6 = @intCast(attempt);
+    const base_ns: i64 = (@as(i64, registry_base_backoff_ms) * std.time.ns_per_ms) << shift;
+    const ts = Io.Clock.awake.now(io);
+    const seed: u64 = @as(u64, @truncate(@as(u128, @bitCast(@as(i128, ts.nanoseconds))))) ^
+        (@as(u64, attempt) *% 0x9E3779B97F4A7C15) ^
+        @as(u64, std.Thread.getCurrentId());
+    var prng = std.Random.DefaultPrng.init(seed);
+    const jitter_max = @divTrunc(base_ns, 4);
+    const jitter = prng.random().intRangeAtMost(i64, -jitter_max, jitter_max);
+    return .{ .raw = .fromNanoseconds(@as(i96, base_ns + jitter)), .clock = .awake };
 }
 
 /// Hands `zocker.pull_stream.pullStream` one `MetadataSink` per layer,
@@ -948,7 +1015,7 @@ const RegistrySinkCtx = struct {
     skip_dirs: []const []const u8,
     skip_files: []const []const u8,
 
-    fn make(ctx: *anyopaque, layer_index: usize, descriptor: *const zocker.pull_stream.Descriptor) anyerror!zocker.tarwalk.Sink {
+    fn make(ctx: *anyopaque, layer_index: usize, descriptor: *const zocker.pull_stream.Descriptor) anyerror!zocker.pull_stream.SinkDecision {
         const self: *RegistrySinkCtx = @ptrCast(@alignCast(ctx));
         // `slots` is pre-sized to `max_registry_layers` (see `scanRegistry`);
         // a manifest with more layers than that is refused here, before
@@ -968,18 +1035,14 @@ const RegistrySinkCtx = struct {
         // only be write-safe to the cache after that later verification —
         // see `scanRegistry`'s write-back loop, not here.
         //
-        // A hit cannot skip the network fetch itself: `SinkFactory` has no
-        // "don't fetch this layer" signal back to the worker that calls
-        // `make`, only a sink to hand it, so `pullStream` still downloads
-        // and digest-verifies this layer's bytes regardless of what's
-        // returned below. What a hit does skip is the decompress + tar-walk
-        // + classify CPU pass and every per-entry allocation it would
-        // otherwise cost — `noopSink()` discards every entry unconditionally
-        // instead of running it through a real `MetadataSink`. A true
-        // network skip would need a `pull_stream` API change (a way to tell
-        // it "don't fetch layer N"), out of scope for this file — the same
-        // kind of API-shape limit `pullWithRetry` documents on the retry
-        // path.
+        // Spec 008 T010: a hit answers `.skip`, and `pullStream` then makes
+        // no blob request for this layer at all (`LayerResult.status ==
+        // .skipped_by_sink`, `bytes == 0`, so `Timings.bytes_downloaded`
+        // counts only layers actually fetched). What the scan uses for the
+        // layer is the cached slot loaded here, which was written under
+        // this digest only after a previous pull verified those bytes —
+        // the trust boundary is the manifest's digest claim, the same one
+        // any digest-keyed layer cache (Docker's, Trivy's) relies on.
         if (self.cache_dir) |dir| {
             // spec 005: see `layercache.cacheKey`'s doc comment for why the
             // digest alone is not a safe cache key once --scanners/
@@ -988,7 +1051,7 @@ const RegistrySinkCtx = struct {
             if (try z2.layercache.load(layer_gpa, self.io, dir, cache_key, layer_index)) |cached| {
                 slot.md = cached;
                 slot.from_cache = true;
-                return noopSink();
+                return .skip;
             }
         }
 
@@ -1009,31 +1072,13 @@ const RegistrySinkCtx = struct {
         const lang_ctx = try layer_gpa.create(z2.lang_dispatch.Ctx);
         lang_ctx.* = .{};
         sink_ptr.lang_dispatch = lang_ctx.dispatch();
-        return sink_ptr.sink();
+        return .{ .sink = sink_ptr.sink() };
     }
 
     fn factory(self: *RegistrySinkCtx) zocker.pull_stream.SinkFactory {
         return .{ .ctx = self, .make = make };
     }
 };
-
-/// A `zocker.tarwalk.Sink` that discards every entry: handed to `pullStream`
-/// for a layer whose metadata already came from the cache
-/// (`RegistrySinkCtx.make`), so the walk it still has to perform internally
-/// (see that function's doc comment) does no per-entry classification work
-/// and allocates nothing. Stateless, so one static instance covers every
-/// cache-hit layer.
-const noop_sink_vtable: zocker.tarwalk.Sink.VTable = .{ .onEntry = noopOnEntry };
-
-fn noopOnEntry(_: *anyopaque, _: *const zocker.tarwalk.Entry) anyerror!zocker.tarwalk.Action {
-    return .skip;
-}
-
-var noop_sink_ctx: u8 = 0;
-
-fn noopSink() zocker.tarwalk.Sink {
-    return .{ .ctx = &noop_sink_ctx, .vtable = &noop_sink_vtable };
-}
 
 /// Parses `os/arch` or `os/arch/variant` into a `zocker.registry.Platform`.
 /// Slices borrow from `s`.
@@ -1447,6 +1492,213 @@ test "scanRegistry: a schema1 manifest produces a clear, recognizable z2 error" 
     defer result_arena_state.deinit();
     try testing.expectError(error.Schema1Unsupported, scanRegistry(result_arena_state.allocator(), a, io, image, .{}, null, null, null, .{ .offline = true }));
     try testing.expect(reg.err == null);
+}
+
+// Spec 008 T010: the layer cache turns a repeat pull of the same image
+// into a manifest-only round trip. `RegistrySinkCtx.make` answers `.skip`
+// for a cached layer, so zocker never opens its blob.
+test "scanRegistry: a second scan of a cached image downloads no layer bytes and yields the same result" {
+    const a = testing.allocator;
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cache_dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(cache_dir);
+
+    var addr: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    const server = try addr.listen(io, .{ .reuse_address = true });
+    const port = server.socket.address.getPort();
+
+    var f = try buildRegistryFixture(a, io, null);
+    defer f.deinit(a);
+
+    const realm = try std.fmt.allocPrint(a, "Bearer realm=\"http://127.0.0.1:{d}/token\",service=\"loopback\",scope=\"repository:test/repo:pull\"", .{port});
+    defer a.free(realm);
+    const cdn_base = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/cdn/", .{port});
+    defer a.free(cdn_base);
+
+    var reg: zocker.registry.TestRegistry = .{
+        .io = io,
+        .server = server,
+        .realm = realm,
+        .cdn_base = cdn_base,
+        .index_json = f.index_json,
+        .manifest_json = f.manifest_json,
+        .manifest_digest = f.manifest_digest,
+        .config_json = registry_config_json,
+        .config_digest = f.config_digest,
+        .blobs = &.{.{ .digest = f.layer_digest, .data = f.layer_bytes }},
+    };
+    const thread = try std.Thread.spawn(.{}, zocker.registry.TestRegistry.run, .{&reg});
+    defer reg.server.deinit(io);
+    defer thread.join();
+    defer reg.stop();
+
+    const image = try std.fmt.allocPrint(a, "127.0.0.1:{d}/test/repo:latest", .{port});
+    defer a.free(image);
+
+    var result_arena_state: std.heap.ArenaAllocator = .init(a);
+    defer result_arena_state.deinit();
+    const options: z2.scanner.Options = .{ .offline = true, .timings = true, .cache_dir = cache_dir };
+
+    // Cold: the layer is fetched, walked, and written back to the cache.
+    const first = try scanRegistry(result_arena_state.allocator(), a, io, image, .{}, null, null, null, options);
+    try testing.expectEqual(@as(?u64, f.layer_bytes.len), first.timings.?.bytes_downloaded);
+    try testing.expect(first.timings.?.bytes_extracted > 0);
+    const served_after_first = reg.served.load(.monotonic);
+
+    // Warm: the sink factory skips the layer, so zocker makes no blob
+    // request — 401 + token + index + manifest and nothing else — and the
+    // pull reports zero downloaded bytes.
+    const second = try scanRegistry(result_arena_state.allocator(), a, io, image, .{}, null, null, null, options);
+    try testing.expectEqual(@as(?u64, 0), second.timings.?.bytes_downloaded);
+    try testing.expectEqual(@as(u64, 0), second.timings.?.bytes_extracted);
+    try testing.expectEqual(served_after_first + 4, reg.served.load(.monotonic));
+
+    // Same scan result either way.
+    try expectRegistryScanMatchesTarball(second, first);
+    try testing.expectEqual(first.findings.len, second.findings.len);
+    try testing.expectEqual(@as(usize, 1), second.layers_scanned);
+    try testing.expect(reg.err == null);
+}
+
+// --- registry rate-limit backoff tests (spec 008 T009) -------------------
+//
+// `zocker.pull_stream.ThrottledRegistry` answers a scripted number of
+// requests with HTTP 429 before serving them; `pullWithRetry` must absorb
+// that with wave 1's backoff (three attempts) and only then fail.
+
+/// `blobs` must outlive the registry (it is borrowed, not copied) — the
+/// caller keeps it on its own frame.
+fn throttledRegistry(io: Io, server: Io.net.Server, f: *const RegistryFixture, blobs: []const zocker.registry.TestRegistry.Blob, target: zocker.pull_stream.ThrottledRegistry.Target, count: usize) zocker.pull_stream.ThrottledRegistry {
+    return .{
+        .io = io,
+        .server = server,
+        .manifest_json = f.manifest_json,
+        .config_json = registry_config_json,
+        .config_digest = f.config_digest,
+        .blobs = blobs,
+        .throttle_target = target,
+        .throttle_remaining = .init(count),
+    };
+}
+
+test "scanRegistry: a 429 on the layer blob is retried with backoff and the scan succeeds" {
+    const a = testing.allocator;
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var addr: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    const server = try addr.listen(io, .{ .reuse_address = true });
+    const port = server.socket.address.getPort();
+
+    var f = try buildRegistryFixture(a, io, null);
+    defer f.deinit(a);
+
+    const blobs = [_]zocker.registry.TestRegistry.Blob{.{ .digest = f.layer_digest, .data = f.layer_bytes }};
+    var reg = throttledRegistry(io, server, &f, &blobs, .blobs, 1);
+    const thread = try std.Thread.spawn(.{}, zocker.pull_stream.ThrottledRegistry.run, .{&reg});
+    defer reg.server.deinit(io);
+    defer thread.join();
+    defer reg.stop();
+
+    const image = try std.fmt.allocPrint(a, "127.0.0.1:{d}/test/repo:latest", .{port});
+    defer a.free(image);
+
+    var result_arena_state: std.heap.ArenaAllocator = .init(a);
+    defer result_arena_state.deinit();
+    const result = try scanRegistry(result_arena_state.allocator(), a, io, image, .{}, null, null, null, .{ .offline = true, .timings = true });
+    const tar_result = try z2.scanner.scanImageTar(result_arena_state.allocator(), a, io, "testdata/alpine/image.tar", .{ .offline = true });
+
+    try expectRegistryScanMatchesTarball(result, tar_result);
+    // Exactly one 429 was handed out, and the successful attempt's bytes
+    // are what the scan reports.
+    try testing.expectEqual(@as(usize, 1), reg.throttled.load(.monotonic));
+    try testing.expectEqual(@as(?u64, f.layer_bytes.len), result.timings.?.bytes_downloaded);
+    try testing.expect(reg.err == null);
+}
+
+test "scanRegistry: a 429 on the manifest is retried with backoff and the scan succeeds" {
+    const a = testing.allocator;
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var addr: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    const server = try addr.listen(io, .{ .reuse_address = true });
+    const port = server.socket.address.getPort();
+
+    var f = try buildRegistryFixture(a, io, null);
+    defer f.deinit(a);
+
+    const blobs = [_]zocker.registry.TestRegistry.Blob{.{ .digest = f.layer_digest, .data = f.layer_bytes }};
+    var reg = throttledRegistry(io, server, &f, &blobs, .manifests, 1);
+    const thread = try std.Thread.spawn(.{}, zocker.pull_stream.ThrottledRegistry.run, .{&reg});
+    defer reg.server.deinit(io);
+    defer thread.join();
+    defer reg.stop();
+
+    const image = try std.fmt.allocPrint(a, "127.0.0.1:{d}/test/repo:latest", .{port});
+    defer a.free(image);
+
+    var result_arena_state: std.heap.ArenaAllocator = .init(a);
+    defer result_arena_state.deinit();
+    const result = try scanRegistry(result_arena_state.allocator(), a, io, image, .{}, null, null, null, .{ .offline = true });
+    const tar_result = try z2.scanner.scanImageTar(result_arena_state.allocator(), a, io, "testdata/alpine/image.tar", .{ .offline = true });
+
+    try expectRegistryScanMatchesTarball(result, tar_result);
+    try testing.expectEqual(@as(usize, 1), reg.throttled.load(.monotonic));
+    try testing.expect(reg.err == null);
+}
+
+test "scanRegistry: a registry that keeps answering 429 fails after three attempts with exit code 2" {
+    const a = testing.allocator;
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var addr: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    const server = try addr.listen(io, .{ .reuse_address = true });
+    const port = server.socket.address.getPort();
+
+    var f = try buildRegistryFixture(a, io, null);
+    defer f.deinit(a);
+
+    // More 429s than attempts: every manifest fetch is throttled.
+    const blobs = [_]zocker.registry.TestRegistry.Blob{.{ .digest = f.layer_digest, .data = f.layer_bytes }};
+    var reg = throttledRegistry(io, server, &f, &blobs, .manifests, max_layer_pull_retries + 2);
+    const thread = try std.Thread.spawn(.{}, zocker.pull_stream.ThrottledRegistry.run, .{&reg});
+    defer reg.server.deinit(io);
+    defer thread.join();
+    defer reg.stop();
+
+    const image = try std.fmt.allocPrint(a, "127.0.0.1:{d}/test/repo:latest", .{port});
+    defer a.free(image);
+
+    var result_arena_state: std.heap.ArenaAllocator = .init(a);
+    defer result_arena_state.deinit();
+    const failed = scanRegistry(result_arena_state.allocator(), a, io, image, .{}, null, null, null, .{ .offline = true });
+    try testing.expectError(error.RateLimited, failed);
+    // Three attempts, one 429 each, then the pull gave up.
+    try testing.expectEqual(max_layer_pull_retries + 1, reg.throttled.load(.monotonic));
+    try testing.expectEqual(@as(u8, 2), exitCodeForError(error.RateLimited));
+    try testing.expect(reg.err == null);
+}
+
+test "registryBackoffDelay: 200ms base, doubling per attempt, within ±25% jitter" {
+    const io = testing.io;
+    const expected_ms = [_]i64{ 200, 400, 800 };
+    for (expected_ms, 0..) |base, attempt| {
+        const d = registryBackoffDelay(io, attempt);
+        const ns = d.raw.toNanoseconds();
+        const base_ns: i96 = @as(i96, base) * std.time.ns_per_ms;
+        try testing.expect(ns >= base_ns - @divTrunc(base_ns, 4));
+        try testing.expect(ns <= base_ns + @divTrunc(base_ns, 4));
+    }
 }
 
 test "parsePlatform" {

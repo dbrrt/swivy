@@ -126,8 +126,11 @@ pub const Timings = struct {
     /// what the live benchmark charges the registry path for), summed by
     /// `main.zig`'s `scanRegistry` from zocker's per-layer `LayerResult.bytes`
     /// after the pull. `null` — serialised as JSON `null` — for a tarball
-    /// or OCI-layout scan, which downloads nothing; zocker counts bytes it
-    /// streamed from its own blob cache too, so a warm run is not 0.
+    /// or OCI-layout scan, which downloads nothing. A layer served from
+    /// z2's own layer cache is skipped by the registry sink factory before
+    /// any blob request (spec 008 T010) and counts 0, so a fully cached
+    /// image reads 0 here; zocker's blob store is never used by z2
+    /// (`persist_blobs = false`).
     bytes_downloaded: ?u64 = null,
     /// Bytes requested from the scan-level (caller-owned) arena during the
     /// scan: allocations plus growth on resize/remap; frees are not

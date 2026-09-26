@@ -47,7 +47,13 @@ pub const format_major: u8 = 0x01;
 /// Additive-only format minor. Bumped when a shard/manifest gains a new
 /// section or reserved field without changing any existing byte's
 /// meaning.
-pub const format_minor: u16 = 0x0000;
+///
+/// 1 (spec 008 T004): `BaseEcoRow.zent_len` (formerly `reserved1`, always
+/// zero) references the base ecosystem's central-directory table
+/// `<slug>/entries.zent` (`zent.zig`, design.md §8.7 level 2) so the next
+/// `db update` can diff zip entries instead of re-parsing every one. A
+/// minor-0 manifest reads as "no table" (zero) and is otherwise identical.
+pub const format_minor: u16 = 0x0001;
 
 /// Stored in every manifest and shard header (`byte_order` field). A
 /// little-endian host reading a file written by a big-endian one (or vice
@@ -97,6 +103,8 @@ pub fn magic(comptime three: *const [3]u8) [4]u8 {
 pub const magic_current = magic("Z2C");
 pub const magic_manifest = magic("Z2M");
 pub const magic_shard = magic("Z2S");
+/// `entries.zent` central-directory table (`zent.zig`, format minor 1).
+pub const magic_zent = magic("Z2E");
 
 /// Sentinel for every optional `u32` offset field: "this value is absent"
 /// (design.md §3.2). Callers check for this *before* calling a byte
@@ -262,7 +270,12 @@ pub const BaseEcoRow = extern struct {
     dropped_git_ranges: u32,
     /// `db status` data-quality counter: rows stored raw (unencodable).
     raw_fallback_rows: u32,
-    reserved1: u32 = 0,
+    /// Format minor 1 (`reserved1` before): byte length of this base
+    /// ecosystem's `<slug>/entries.zent` central-directory table (`zent.zig`)
+    /// in the same generation directory, or 0 when none was written. The
+    /// table binds itself to `upstream_zip_blake3` in its own header, so
+    /// this is a presence/size reference, not an integrity one.
+    zent_len: u32 = 0,
 };
 
 comptime {
@@ -290,7 +303,7 @@ comptime {
     std.debug.assert(@offsetOf(BaseEcoRow, "range_count") == 112);
     std.debug.assert(@offsetOf(BaseEcoRow, "dropped_git_ranges") == 116);
     std.debug.assert(@offsetOf(BaseEcoRow, "raw_fallback_rows") == 120);
-    std.debug.assert(@offsetOf(BaseEcoRow, "reserved1") == 124);
+    std.debug.assert(@offsetOf(BaseEcoRow, "zent_len") == 124);
 }
 
 /// `BASE_ECO.status` values (design.md §3.4).

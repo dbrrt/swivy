@@ -1,30 +1,43 @@
 //! S2 of the update pipeline (design.md §8.3): OSV advisory JSON → flattened
-//! affected-range rows → routed, hashed records, ready for `shard_writer.zig`
-//! to group into shards. One `partitionEntries` call is one parse task's
+//! affected-range rows → routed, hashed records, streamed into on-disk
+//! pack files (design.md §3.6) for `shard_writer.zig` to read back by
+//! sub-bucket range. One `partitionSliceToPacks` call is one parse task's
 //! disjoint slice of a base ecosystem's `all.zip` central directory
-//! (`update.zig` spawns `K` of these per changed ecosystem via `Io.Group`,
-//! each with its own arena — Constitution II).
+//! (`update.zig` spawns `K = clamp(entries / 2000, 1, parallel)` of these
+//! per changed ecosystem via `Io.Group`, each on its own fd with its own
+//! arena and its own output files — Constitution II).
 //!
-//! Deviation note (flagged per instructions): design.md §3.6/§8.3 has each
-//! parse task counting-sort its records into an on-disk
-//! `tmp/<gen>/<Eco>/pKK-NNNN.pack` file, so S2's peak memory is bounded
-//! independently of corpus size and a killed process can resume mid-parse.
-//! This file instead returns `[]Record` in the task's own arena and leaves
-//! them there; `update.zig` concatenates every task's slice (still one
-//! exclusive slot per task, still no shared mutable state — Constitution
-//! II is not what's being relaxed) and hands the combined slice straight to
-//! `shard_writer.zig`. The trade: S2 is not independently resumable (a kill
-//! during partition re-parses that ecosystem's cached zip from scratch on
-//! the next run, which is still correct, just not resumed mid-file) and
-//! peak RSS during S2 scales with one ecosystem's uncompressed corpus
-//! rather than with a fixed pack-buffer size. Given this wave's actual test
-//! scope — T025's crash-injection tests target the *publish* sequence
-//! (P1–P4 in `publish.zig`), never a kill mid-partition — this trade does
-//! not weaken anything under test, and the OSV corpus at 1x fits in a few
-//! hundred MB either way (SC-005's 512 MB budget is measured against the
-//! whole `db update`, not S2 alone). A later pass can reintroduce on-disk
-//! packs without changing this file's public shape (`Record` already
-//! carries everything a pack row would).
+//! Memory per parse task is bounded independently of corpus size (design.md
+//! §8.9, SC-005): one fixed `pack_buffer_bytes` record buffer (16 MiB by
+//! default), a small `(sub-bucket, offset)` index over it, and one inflated
+//! advisory plus its JSON tree in a per-advisory arena that is reset after
+//! every advisory. Records are serialised straight out of that scratch
+//! arena into the pack buffer, so nothing an advisory produced outlives the
+//! next advisory except the bytes in the buffer. When the buffer is full
+//! (or the slice ends) the index is counting-sorted by sub-bucket and the
+//! records are gather-written, grouped by sub-bucket, to
+//! `tmp/<gen>/<slug>/pKK-NNNN.pack` behind a 1025-entry offset directory.
+//!
+//! Pack file layout (builder-private, native byte order, never read by a
+//! scanner and deleted once the generation is published):
+//!
+//! ```
+//! PackHeader (32 bytes): magic "Z2PK", format_major, hash_algo,
+//!     sub_bucket_bits, name_norm_version, encoders_version, record_count,
+//!     data_len
+//! directory: [1025]u32 — records of sub-bucket `b` occupy data bytes
+//!     [dir[b], dir[b+1]); dir[1024] == data_len
+//! data: records, sorted by sub-bucket (stable within a bucket)
+//! ```
+//!
+//! Each record is self-delimiting (`u32` total length first — see
+//! `encodeRecord`/`decodeRecord`) and carries the full 64-bit name hash,
+//! not a sub-bucket number, so a pack survives a change of
+//! `sub_bucket_bits` or shard plan.
+//!
+//! `partitionEntries` (records into memory, no pack) is kept for unit tests
+//! and any caller that wants a small slice's records directly; the
+//! production path is `partitionSliceToPacks`.
 
 const std = @import("std");
 const format = @import("format.zig");
@@ -74,9 +87,8 @@ pub const Row = struct {
     exact_versions: []const ExactVersion = &.{},
 };
 
-/// One `(advisory, affected[] entry)` record — design.md §3.6's pack row,
-/// kept in memory (see file doc comment) instead of serialized to a pack
-/// file. Everything a shard needs; nothing here is JSON or a parse tree.
+/// One `(advisory, affected[] entry)` record — design.md §3.6's pack row.
+/// Everything a shard needs; nothing here is JSON or a parse tree.
 pub const Record = struct {
     name_hash: u64,
     sub_bucket: u16,
@@ -106,6 +118,16 @@ pub const Stats = struct {
     dropped_git_ranges: u32 = 0,
     raw_fallback_rows: u32 = 0,
     unresolvable_ecosystems: u32 = 0,
+
+    /// Sums `other` into `self` (the parent merging its K parse slots).
+    pub fn add(self: *Stats, other: Stats) void {
+        self.advisory_count += other.advisory_count;
+        self.withdrawn_count += other.withdrawn_count;
+        self.parse_error_count += other.parse_error_count;
+        self.dropped_git_ranges += other.dropped_git_ranges;
+        self.raw_fallback_rows += other.raw_fallback_rows;
+        self.unresolvable_ecosystems += other.unresolvable_ecosystems;
+    }
 };
 
 /// design.md §6.1's table: the base ecosystem's native scheme for
@@ -135,9 +157,15 @@ pub fn nativeSchemeForBase(base_eco: []const u8) Scheme {
     return .none;
 }
 
-fn baseEcoOf(eco_string: []const u8) []const u8 {
+/// Text before the first `:` of an exact ecosystem string (`"Debian:12"`
+/// → `"Debian"`; `"PyPI"` → `"PyPI"`).
+pub fn baseEcoOf(eco_string: []const u8) []const u8 {
     const i = std.mem.indexOfScalar(u8, eco_string, ':') orelse return eco_string;
     return eco_string[0..i];
+}
+
+fn subBucketOf(name_hash: u64) u16 {
+    return @intCast(name_hash >> (64 - format.sub_bucket_bits));
 }
 
 // ---------------------------------------------------------------------
@@ -184,25 +212,25 @@ pub const OsvAdvisory = struct {
 };
 
 // ---------------------------------------------------------------------
-// Entry point (one parse task's slice)
+// Entry points (one parse task's slice)
 // ---------------------------------------------------------------------
 
-/// Parses and flattens every entry in `entries` (this task's disjoint
-/// central-directory slice), appending one or more `Record`s per
-/// non-withdrawn advisory to `out` (allocated from `gpa` — the task's own
-/// arena, never shared). `scratch_backing` backs a per-advisory arena that
-/// is reset after every advisory (design.md §8.3 step 2); `fr` is this
-/// task's own `File.Reader` over the zip (never shared with another task).
-/// A malformed entry (bad JSON, CRC mismatch) is counted in
-/// `stats.parse_error_count` and skipped rather than failing the task —
-/// one bad advisory should not lose an entire ecosystem.
-pub fn partitionEntries(
+/// The shared inflate → parse → flatten loop behind both entry points.
+/// `records_in_scratch` selects where a record's strings/rows live: the
+/// per-advisory scratch arena (pack path — the record is consumed by `cb`
+/// before the next advisory resets it) or `gpa` (in-memory path — the
+/// record outlives this call). A malformed entry (bad JSON, CRC mismatch)
+/// is counted in `stats.parse_error_count` and skipped rather than failing
+/// the task — one bad advisory should not lose an entire ecosystem.
+fn forEachRecord(
     gpa: std.mem.Allocator,
     scratch_backing: std.mem.Allocator,
     fr: *Io.File.Reader,
     entries: []const zipcd.Entry,
-    out: *std.ArrayList(Record),
+    records_in_scratch: bool,
     stats: *Stats,
+    ctx: anytype,
+    comptime cb: fn (@TypeOf(ctx), Record) anyerror!void,
 ) !void {
     var scratch: std.heap.ArenaAllocator = .init(scratch_backing);
     defer scratch.deinit();
@@ -232,8 +260,84 @@ pub fn partitionEntries(
             continue;
         }
         stats.advisory_count += 1;
-        try partitionAdvisory(gpa, sa, advisory, out, stats);
+
+        var recs: std.ArrayList(Record) = .empty;
+        const ra = if (records_in_scratch) sa else gpa;
+        try partitionAdvisory(ra, sa, advisory, &recs, stats);
+        for (recs.items) |rec| try cb(ctx, rec);
     }
+}
+
+/// Parses and flattens every entry in `entries` (this task's disjoint
+/// central-directory slice), appending one or more `Record`s per
+/// non-withdrawn advisory to `out` (allocated from `gpa` — the task's own
+/// arena, never shared). `scratch_backing` backs a per-advisory arena that
+/// is reset after every advisory (design.md §8.3 step 2); `fr` is this
+/// task's own `File.Reader` over the zip (never shared with another task).
+/// Holds every record in memory — for tests and small slices; the
+/// production path is `partitionSliceToPacks`.
+pub fn partitionEntries(
+    gpa: std.mem.Allocator,
+    scratch_backing: std.mem.Allocator,
+    fr: *Io.File.Reader,
+    entries: []const zipcd.Entry,
+    out: *std.ArrayList(Record),
+    stats: *Stats,
+) !void {
+    const Ctx = struct {
+        gpa: std.mem.Allocator,
+        out: *std.ArrayList(Record),
+        fn cb(self: @This(), rec: Record) anyerror!void {
+            try self.out.append(self.gpa, rec);
+        }
+    };
+    try forEachRecord(gpa, scratch_backing, fr, entries, false, stats, Ctx{ .gpa = gpa, .out = out }, Ctx.cb);
+}
+
+/// Distinct exact ecosystem strings seen by one parse task with their
+/// record counts (design.md §8.3 step 3: provisional per-task ids, merged
+/// and renumbered by the parent after `await`). Keys are owned by the
+/// map's allocator.
+pub const EcoCounts = std.StringHashMap(u32);
+
+/// The production S2 entry point: parses this task's slice and streams
+/// every record into `writer` (design.md §8.3 steps 1–4). When
+/// `base_eco_filter` is set, records whose `base_eco` differs are dropped:
+/// an advisory whose `affected[]` spans several ecosystems appears in
+/// every one of those ecosystems' own `all.zip` (design.md §4.1), so each
+/// ecosystem's shards take only the affected-entries that truly belong
+/// to it — otherwise Alpine's zip would hand a `"Debian:12"` record into
+/// Alpine's own shard build, mislabelling it and shadowing the genuine
+/// `"Debian:12"` ECO row Debian's build produces. `eco_counts` collects
+/// this task's distinct ecosystem strings (keys duplicated into the map's
+/// allocator, since the record's own string dies with the advisory's
+/// scratch arena). The writer is flushed at the end; the caller owns it.
+pub fn partitionSliceToPacks(
+    gpa: std.mem.Allocator,
+    fr: *Io.File.Reader,
+    entries: []const zipcd.Entry,
+    base_eco_filter: ?[]const u8,
+    writer: *PackWriter,
+    eco_counts: *EcoCounts,
+    stats: *Stats,
+) !void {
+    const Ctx = struct {
+        filter: ?[]const u8,
+        writer: *PackWriter,
+        eco_counts: *EcoCounts,
+        fn cb(self: @This(), rec: Record) anyerror!void {
+            if (self.filter) |f| if (!std.mem.eql(u8, rec.base_eco, f)) return;
+            const gop = try self.eco_counts.getOrPut(rec.eco_string);
+            if (!gop.found_existing) {
+                gop.key_ptr.* = try self.eco_counts.allocator.dupe(u8, rec.eco_string);
+                gop.value_ptr.* = 0;
+            }
+            gop.value_ptr.* += 1;
+            try self.writer.append(rec);
+        }
+    };
+    try forEachRecord(gpa, gpa, fr, entries, true, stats, Ctx{ .filter = base_eco_filter, .writer = writer, .eco_counts = eco_counts }, Ctx.cb);
+    try writer.flush();
 }
 
 fn partitionAdvisory(
@@ -294,9 +398,9 @@ fn partitionAdvisory(
         const name = try gpa.dupe(u8, normalised);
         const h = std.hash.XxHash3.hash(format.hash_seed, name);
 
-        try out.append(gpa, .{
+        try out.append(sa, .{
             .name_hash = h,
-            .sub_bucket = @intCast(h >> (64 - format.sub_bucket_bits)),
+            .sub_bucket = subBucketOf(h),
             .eco_string = try gpa.dupe(u8, aff.package.ecosystem),
             .base_eco = try gpa.dupe(u8, base_eco),
             .name = name,
@@ -318,6 +422,425 @@ fn dupeStrings(gpa: std.mem.Allocator, in: []const []const u8) ![]const []const 
     const out = try gpa.alloc([]const u8, in.len);
     for (in, out) |s, *o| o.* = try gpa.dupe(u8, s);
     return out;
+}
+
+// ---------------------------------------------------------------------
+// design.md §3.6: pack files
+// ---------------------------------------------------------------------
+
+pub const pack_magic = [4]u8{ 'Z', '2', 'P', 'K' };
+pub const sub_bucket_count: usize = @as(usize, 1) << format.sub_bucket_bits;
+/// 1025 entries: `dir[b]..dir[b+1]` bounds sub-bucket `b`'s records.
+pub const pack_dir_entries: usize = sub_bucket_count + 1;
+/// Default `--pack-buffer` (design.md §8.3 step 3: "a 16 MiB pack buffer").
+pub const default_pack_buffer_bytes: usize = 16 * 1024 * 1024;
+
+pub const PackHeader = extern struct {
+    magic: [4]u8,
+    format_major: u8,
+    hash_algo: u8,
+    sub_bucket_bits: u16,
+    name_norm_version: u32,
+    encoders_version: u32,
+    record_count: u32,
+    data_len: u32,
+    reserved: [8]u8 = [_]u8{0} ** 8,
+};
+
+comptime {
+    std.debug.assert(@sizeOf(PackHeader) == 32);
+}
+
+/// Byte offset of the first record: header + directory.
+pub const pack_data_off: u64 = @sizeOf(PackHeader) + pack_dir_entries * @sizeOf(u32);
+
+/// One written pack: its file name inside the ecosystem's tmp directory
+/// and its offset directory (relative to `pack_data_off`), kept in memory
+/// so S3 can sum bytes per sub-bucket and S4 can seek straight to its
+/// range without re-reading any header (design.md §8.4/§8.5).
+pub const PackInfo = struct {
+    name: []const u8,
+    dir: *const [pack_dir_entries]u32,
+
+    /// Byte range (relative to `pack_data_off`) of sub-buckets
+    /// `lo..=hi`.
+    pub fn range(self: PackInfo, lo: u16, hi: u16) struct { off: u64, len: u64 } {
+        const a = self.dir[lo];
+        const b = self.dir[@as(usize, hi) + 1];
+        return .{ .off = a, .len = b - a };
+    }
+};
+
+const IndexEntry = struct {
+    offset: u32,
+    sub_bucket: u16,
+};
+
+/// Streams records into a fixed-size buffer and writes one pack file per
+/// full buffer (design.md §8.3 step 4). `gpa` backs the buffer, the index
+/// and the file write buffer (all freed by `deinit`); `infos_gpa` (the
+/// task's slot arena) owns the `PackInfo`s that outlive the task.
+pub const PackWriter = struct {
+    gpa: std.mem.Allocator,
+    infos_gpa: std.mem.Allocator,
+    io: Io,
+    dir: Io.Dir,
+    slice_index: u16,
+    seq: u32 = 0,
+    buffer: []u8,
+    len: usize = 0,
+    index: std.ArrayList(IndexEntry) = .empty,
+    write_buf: []u8,
+    packs: std.ArrayList(PackInfo) = .empty,
+    /// Total record bytes written across every pack (informational).
+    bytes_written: u64 = 0,
+
+    const write_buf_len = 256 * 1024;
+
+    pub fn init(
+        gpa: std.mem.Allocator,
+        infos_gpa: std.mem.Allocator,
+        io: Io,
+        dir: Io.Dir,
+        slice_index: u16,
+        buffer_bytes: usize,
+    ) !PackWriter {
+        const buffer = try gpa.alloc(u8, @max(buffer_bytes, 64 * 1024));
+        errdefer gpa.free(buffer);
+        const write_buf = try gpa.alloc(u8, write_buf_len);
+        return .{
+            .gpa = gpa,
+            .infos_gpa = infos_gpa,
+            .io = io,
+            .dir = dir,
+            .slice_index = slice_index,
+            .buffer = buffer,
+            .write_buf = write_buf,
+        };
+    }
+
+    pub fn deinit(self: *PackWriter) void {
+        self.gpa.free(self.buffer);
+        self.gpa.free(self.write_buf);
+        self.index.deinit(self.gpa);
+        self.packs.deinit(self.infos_gpa);
+    }
+
+    /// The packs written so far, owned by `infos_gpa`. Call after `flush`.
+    pub fn toOwnedPacks(self: *PackWriter) ![]PackInfo {
+        return self.packs.toOwnedSlice(self.infos_gpa);
+    }
+
+    /// Serialises `rec` into the buffer, flushing first when it would not
+    /// fit. A single record larger than the whole buffer (a pathological
+    /// `versions[]` list) becomes a pack of its own through a one-off
+    /// allocation of exactly its size — the "one advisory" term of
+    /// design.md §8.9's per-task bound.
+    pub fn append(self: *PackWriter, rec: Record) !void {
+        const size = encodedSize(rec);
+        if (size > self.buffer.len - self.len) try self.flush();
+        if (size > self.buffer.len) {
+            const tmp = try self.gpa.alloc(u8, size);
+            defer self.gpa.free(tmp);
+            encodeRecord(tmp, rec);
+            try self.writePack(tmp, &.{.{ .offset = 0, .sub_bucket = rec.sub_bucket }});
+            return;
+        }
+        encodeRecord(self.buffer[self.len..][0..size], rec);
+        try self.index.append(self.gpa, .{ .offset = @intCast(self.len), .sub_bucket = rec.sub_bucket });
+        self.len += size;
+    }
+
+    /// Writes the buffered records (if any) as one pack file.
+    pub fn flush(self: *PackWriter) !void {
+        if (self.len == 0) return;
+        try self.writePack(self.buffer[0..self.len], self.index.items);
+        self.len = 0;
+        self.index.clearRetainingCapacity();
+    }
+
+    /// Counting-sorts `index` by sub-bucket (one pass over the 8-byte
+    /// entries, no second data buffer) and gather-writes the records in
+    /// that order behind the offset directory, via `createFileAtomic` +
+    /// `link` so a crash never leaves a half-written pack under its final
+    /// name.
+    fn writePack(self: *PackWriter, data: []const u8, index: []const IndexEntry) !void {
+        const dir = try self.infos_gpa.create([pack_dir_entries]u32);
+        var counts: [sub_bucket_count]u32 = @splat(0);
+        var bytes: [sub_bucket_count]u32 = @splat(0);
+        for (index) |e| {
+            counts[e.sub_bucket] += 1;
+            bytes[e.sub_bucket] += recordLenAt(data, e.offset);
+        }
+        var acc: u32 = 0;
+        var first: [sub_bucket_count]u32 = undefined;
+        var n_acc: u32 = 0;
+        for (0..sub_bucket_count) |b| {
+            dir[b] = acc;
+            acc += bytes[b];
+            first[b] = n_acc;
+            n_acc += counts[b];
+        }
+        dir[sub_bucket_count] = acc;
+        std.debug.assert(acc == data.len);
+
+        const order = try self.gpa.alloc(u32, index.len);
+        defer self.gpa.free(order);
+        for (index, 0..) |e, i| {
+            order[first[e.sub_bucket]] = @intCast(i);
+            first[e.sub_bucket] += 1;
+        }
+
+        var name_buf: [32]u8 = undefined;
+        const name = std.fmt.bufPrint(&name_buf, "p{d:0>2}-{d:0>4}.pack", .{ self.slice_index, self.seq }) catch unreachable;
+
+        var atomic = try self.dir.createFileAtomic(self.io, name, .{ .replace = false });
+        defer atomic.deinit(self.io);
+        var fw = atomic.file.writer(self.io, self.write_buf);
+        const w = &fw.interface;
+        const header: PackHeader = .{
+            .magic = pack_magic,
+            .format_major = format.format_major,
+            .hash_algo = @intCast(format.hash_algo_xxhash3_64),
+            .sub_bucket_bits = format.sub_bucket_bits,
+            .name_norm_version = format.current_name_norm_version,
+            .encoders_version = format.current_encoders_version,
+            .record_count = @intCast(index.len),
+            .data_len = acc,
+        };
+        try w.writeAll(std.mem.asBytes(&header));
+        try w.writeAll(std.mem.sliceAsBytes(dir[0..]));
+        for (order) |i| {
+            const off = index[i].offset;
+            try w.writeAll(data[off..][0..recordLenAt(data, off)]);
+        }
+        try w.flush();
+        try atomic.link(self.io);
+
+        try self.packs.append(self.infos_gpa, .{ .name = try self.infos_gpa.dupe(u8, name), .dir = dir });
+        self.seq += 1;
+        self.bytes_written += acc;
+    }
+};
+
+fn recordLenAt(data: []const u8, offset: u32) u32 {
+    return std.mem.readInt(u32, data[offset..][0..4], .little);
+}
+
+// --- record encoding -----------------------------------------------------
+//
+// Little-endian, self-delimiting:
+//   u32 total_len (this field included)
+//   u64 name_hash · u32 published_unix · u16 cvss_x10 · u8 severity_class ·
+//   u8 severity_source
+//   str eco_string · str name · str advisory_id · str modified ·
+//   ostr summary · ostr cvss_vector
+//   u32 alias_count · str × alias_count
+//   u32 row_count · row × row_count:
+//     u8 kind · u8 scheme · u8 flags (bit0 lo_is_raw_fallback, bit1 hi_is_raw_fallback)
+//     ostr lo_raw · ostr hi_raw · ostr lo_key · ostr hi_key
+//     u32 exact_count · (str raw · ostr key) × exact_count
+// where `str` is `u32 len + bytes` and `ostr` is the same with
+// `absent_len` meaning null. `base_eco` and `sub_bucket` are derived on
+// decode (from `eco_string` and `name_hash`), never stored.
+
+const absent_len: u32 = 0xFFFF_FFFF;
+const row_flag_lo_raw: u8 = 1;
+const row_flag_hi_raw: u8 = 2;
+
+fn strSize(s: []const u8) usize {
+    return 4 + s.len;
+}
+
+fn optStrSize(s: ?[]const u8) usize {
+    return 4 + (if (s) |v| v.len else 0);
+}
+
+/// Exact byte length `encodeRecord` will write for `rec`.
+pub fn encodedSize(rec: Record) usize {
+    var n: usize = 4 + 8 + 4 + 2 + 1 + 1;
+    n += strSize(rec.eco_string) + strSize(rec.name) + strSize(rec.advisory_id) + strSize(rec.modified);
+    n += optStrSize(rec.summary) + optStrSize(rec.cvss_vector);
+    n += 4;
+    for (rec.aliases) |a| n += strSize(a);
+    n += 4;
+    for (rec.rows) |row| {
+        n += 3 + optStrSize(row.lo_raw) + optStrSize(row.hi_raw) + optStrSize(row.lo_key) + optStrSize(row.hi_key) + 4;
+        for (row.exact_versions) |ev| n += strSize(ev.raw) + optStrSize(ev.key);
+    }
+    return n;
+}
+
+const Cursor = struct {
+    buf: []u8,
+    pos: usize = 0,
+
+    fn int(self: *Cursor, comptime T: type, v: T) void {
+        std.mem.writeInt(T, self.buf[self.pos..][0..@sizeOf(T)], v, .little);
+        self.pos += @sizeOf(T);
+    }
+    fn byte(self: *Cursor, v: u8) void {
+        self.buf[self.pos] = v;
+        self.pos += 1;
+    }
+    fn str(self: *Cursor, s: []const u8) void {
+        self.int(u32, @intCast(s.len));
+        @memcpy(self.buf[self.pos..][0..s.len], s);
+        self.pos += s.len;
+    }
+    fn optStr(self: *Cursor, s: ?[]const u8) void {
+        if (s) |v| self.str(v) else self.int(u32, absent_len);
+    }
+};
+
+/// Serialises `rec` into `out`, which must be exactly `encodedSize(rec)`
+/// bytes.
+pub fn encodeRecord(out: []u8, rec: Record) void {
+    var c: Cursor = .{ .buf = out };
+    c.int(u32, @intCast(out.len));
+    c.int(u64, rec.name_hash);
+    c.int(u32, rec.published_unix);
+    c.int(u16, rec.cvss_x10);
+    c.byte(@intFromEnum(rec.severity_class));
+    c.byte(@intFromEnum(rec.severity_source));
+    c.str(rec.eco_string);
+    c.str(rec.name);
+    c.str(rec.advisory_id);
+    c.str(rec.modified);
+    c.optStr(rec.summary);
+    c.optStr(rec.cvss_vector);
+    c.int(u32, @intCast(rec.aliases.len));
+    for (rec.aliases) |a| c.str(a);
+    c.int(u32, @intCast(rec.rows.len));
+    for (rec.rows) |row| {
+        c.byte(@intFromEnum(row.kind));
+        c.byte(@intFromEnum(row.scheme));
+        c.byte((if (row.lo_is_raw_fallback) row_flag_lo_raw else 0) | (if (row.hi_is_raw_fallback) row_flag_hi_raw else 0));
+        c.optStr(row.lo_raw);
+        c.optStr(row.hi_raw);
+        c.optStr(row.lo_key);
+        c.optStr(row.hi_key);
+        c.int(u32, @intCast(row.exact_versions.len));
+        for (row.exact_versions) |ev| {
+            c.str(ev.raw);
+            c.optStr(ev.key);
+        }
+    }
+    std.debug.assert(c.pos == out.len);
+}
+
+pub const DecodeError = error{ CorruptPack, OutOfMemory };
+
+const ReadCursor = struct {
+    buf: []const u8,
+    pos: usize = 0,
+
+    fn int(self: *ReadCursor, comptime T: type) DecodeError!T {
+        if (self.buf.len - self.pos < @sizeOf(T)) return error.CorruptPack;
+        const v = std.mem.readInt(T, self.buf[self.pos..][0..@sizeOf(T)], .little);
+        self.pos += @sizeOf(T);
+        return v;
+    }
+    fn str(self: *ReadCursor) DecodeError![]const u8 {
+        const len = try self.int(u32);
+        if (len == absent_len or self.buf.len - self.pos < len) return error.CorruptPack;
+        const s = self.buf[self.pos..][0..len];
+        self.pos += len;
+        return s;
+    }
+    fn optStr(self: *ReadCursor) DecodeError!?[]const u8 {
+        const len = try self.int(u32);
+        if (len == absent_len) return null;
+        if (self.buf.len - self.pos < len) return error.CorruptPack;
+        const s = self.buf[self.pos..][0..len];
+        self.pos += len;
+        return s;
+    }
+};
+
+pub const Decoded = struct {
+    record: Record,
+    /// Bytes consumed from the input (the next record starts here).
+    len: usize,
+};
+
+/// Decodes the record at the start of `bytes`. Strings borrow from
+/// `bytes` (zero-copy — the caller keeps the pack bytes alive as long as
+/// the record); the alias/row/exact-version arrays come from `gpa`.
+pub fn decodeRecord(gpa: std.mem.Allocator, bytes: []const u8) DecodeError!Decoded {
+    if (bytes.len < 4) return error.CorruptPack;
+    const total = std.mem.readInt(u32, bytes[0..4], .little);
+    if (total < 4 or total > bytes.len) return error.CorruptPack;
+    var c: ReadCursor = .{ .buf = bytes[0..total], .pos = 4 };
+
+    const name_hash = try c.int(u64);
+    const published_unix = try c.int(u32);
+    const cvss_x10 = try c.int(u16);
+    const severity_class = std.enums.fromInt(format.SeverityClass, try c.int(u8)) orelse return error.CorruptPack;
+    const severity_source = std.enums.fromInt(format.SeveritySource, try c.int(u8)) orelse return error.CorruptPack;
+    const eco_string = try c.str();
+    const name = try c.str();
+    const advisory_id = try c.str();
+    const modified = try c.str();
+    const summary = try c.optStr();
+    const cvss_vector = try c.optStr();
+
+    const alias_count = try c.int(u32);
+    if (alias_count > c.buf.len) return error.CorruptPack;
+    const aliases = try gpa.alloc([]const u8, alias_count);
+    for (aliases) |*a| a.* = try c.str();
+
+    const row_count = try c.int(u32);
+    if (row_count > c.buf.len) return error.CorruptPack;
+    const rows = try gpa.alloc(Row, row_count);
+    for (rows) |*row| {
+        const kind = format.rangeKindOf(try c.int(u8)) catch return error.CorruptPack;
+        const scheme = scheme_mod.fromByte(try c.int(u8)) catch return error.CorruptPack;
+        const flags = try c.int(u8);
+        const lo_raw = try c.optStr();
+        const hi_raw = try c.optStr();
+        const lo_key = try c.optStr();
+        const hi_key = try c.optStr();
+        const exact_count = try c.int(u32);
+        if (exact_count > c.buf.len) return error.CorruptPack;
+        const exact = try gpa.alloc(ExactVersion, exact_count);
+        for (exact) |*ev| {
+            ev.* = .{ .raw = try c.str(), .key = try c.optStr() };
+        }
+        row.* = .{
+            .kind = kind,
+            .scheme = scheme,
+            .lo_raw = lo_raw,
+            .hi_raw = hi_raw,
+            .lo_key = lo_key,
+            .hi_key = hi_key,
+            .lo_is_raw_fallback = flags & row_flag_lo_raw != 0,
+            .hi_is_raw_fallback = flags & row_flag_hi_raw != 0,
+            .exact_versions = exact,
+        };
+    }
+    if (c.pos != total) return error.CorruptPack;
+
+    return .{
+        .record = .{
+            .name_hash = name_hash,
+            .sub_bucket = subBucketOf(name_hash),
+            .eco_string = eco_string,
+            .base_eco = baseEcoOf(eco_string),
+            .name = name,
+            .advisory_id = advisory_id,
+            .aliases = aliases,
+            .modified = modified,
+            .published_unix = published_unix,
+            .summary = summary,
+            .cvss_vector = cvss_vector,
+            .severity_class = severity_class,
+            .severity_source = severity_source,
+            .cvss_x10 = cvss_x10,
+            .rows = rows,
+        },
+        .len = total,
+    };
 }
 
 const CvssInfo = struct {
@@ -840,4 +1363,181 @@ test "partitionEntries: SEMVER ranges use gomod for Go and strict semver elsewhe
         }
     };
     try withZip(gpa, io, &.{ .{ .name = "GO-2025-3563.json", .data = go_adv }, .{ .name = "GHSA-npm-1.json", .data = npm_adv } }, Cb.run);
+}
+
+fn expectRecordsEqual(a: Record, b: Record) !void {
+    try testing.expectEqual(a.name_hash, b.name_hash);
+    try testing.expectEqual(a.sub_bucket, b.sub_bucket);
+    try testing.expectEqualStrings(a.eco_string, b.eco_string);
+    try testing.expectEqualStrings(a.base_eco, b.base_eco);
+    try testing.expectEqualStrings(a.name, b.name);
+    try testing.expectEqualStrings(a.advisory_id, b.advisory_id);
+    try testing.expectEqualStrings(a.modified, b.modified);
+    try testing.expectEqual(a.published_unix, b.published_unix);
+    try testing.expectEqual(a.summary == null, b.summary == null);
+    if (a.summary) |s| try testing.expectEqualStrings(s, b.summary.?);
+    try testing.expectEqual(a.cvss_vector == null, b.cvss_vector == null);
+    if (a.cvss_vector) |s| try testing.expectEqualStrings(s, b.cvss_vector.?);
+    try testing.expectEqual(a.severity_class, b.severity_class);
+    try testing.expectEqual(a.severity_source, b.severity_source);
+    try testing.expectEqual(a.cvss_x10, b.cvss_x10);
+    try testing.expectEqual(a.aliases.len, b.aliases.len);
+    for (a.aliases, b.aliases) |x, y| try testing.expectEqualStrings(x, y);
+    try testing.expectEqual(a.rows.len, b.rows.len);
+    for (a.rows, b.rows) |x, y| {
+        try testing.expectEqual(x.kind, y.kind);
+        try testing.expectEqual(x.scheme, y.scheme);
+        try testing.expectEqual(x.lo_is_raw_fallback, y.lo_is_raw_fallback);
+        try testing.expectEqual(x.hi_is_raw_fallback, y.hi_is_raw_fallback);
+        inline for (.{ "lo_raw", "hi_raw", "lo_key", "hi_key" }) |f| {
+            const xv = @field(x, f);
+            const yv = @field(y, f);
+            try testing.expectEqual(xv == null, yv == null);
+            if (xv) |s| try testing.expectEqualStrings(s, yv.?);
+        }
+        try testing.expectEqual(x.exact_versions.len, y.exact_versions.len);
+        for (x.exact_versions, y.exact_versions) |ex, ey| {
+            try testing.expectEqualStrings(ex.raw, ey.raw);
+            try testing.expectEqual(ex.key == null, ey.key == null);
+            if (ex.key) |k| try testing.expectEqualStrings(k, ey.key.?);
+        }
+    }
+}
+
+test "encodeRecord/decodeRecord round-trip every field, including raw-fallback flags and exact lists" {
+    const gpa = testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    const exact = [_]ExactVersion{ .{ .raw = "1.0", .key = "\x01\x00" }, .{ .raw = "weird", .key = null } };
+    const rows = [_]Row{
+        .{ .kind = .fixed, .scheme = .dpkg, .hi_raw = "1.2.3-1", .hi_key = "\x02\x03", .lo_raw = "0.9", .lo_key = null, .lo_is_raw_fallback = true },
+        .{ .kind = .open, .scheme = .dpkg, .lo_raw = "2.0", .lo_key = "\x02" },
+        .{ .kind = .exact_list, .scheme = .dpkg, .exact_versions = &exact },
+    };
+    const h = std.hash.XxHash3.hash(format.hash_seed, "libfoo");
+    const rec: Record = .{
+        .name_hash = h,
+        .sub_bucket = subBucketOf(h),
+        .eco_string = "Debian:12",
+        .base_eco = "Debian",
+        .name = "libfoo",
+        .advisory_id = "DSA-1",
+        .aliases = &.{ "CVE-2024-1", "GHSA-x" },
+        .modified = "2024-01-01T00:00:00Z",
+        .published_unix = 1234,
+        .summary = "a summary",
+        .cvss_vector = null,
+        .severity_class = .high,
+        .severity_source = .database_specific,
+        .cvss_x10 = 75,
+        .rows = &rows,
+    };
+    const size = encodedSize(rec);
+    const buf = try a.alloc(u8, size + 8);
+    encodeRecord(buf[0..size], rec);
+    const dec = try decodeRecord(a, buf);
+    try testing.expectEqual(size, dec.len);
+    try expectRecordsEqual(rec, dec.record);
+
+    // Truncation is caught, never read past.
+    try testing.expectError(error.CorruptPack, decodeRecord(a, buf[0 .. size - 1]));
+}
+
+test "partitionSliceToPacks: records land in packs grouped by sub-bucket, directory and eco counts agree with an in-memory parse" {
+    const gpa = testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // Several packages so more than one sub-bucket is populated, plus a
+    // multi-ecosystem advisory that the `base_eco_filter` must drop.
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var sources: std.ArrayList(zipcd.ZipEntrySource) = .empty;
+    for (0..40) |i| {
+        const json = try std.fmt.allocPrint(a,
+            \\{{"id":"DSA-{d}","modified":"2024-01-01T00:00:00Z","aliases":["CVE-2024-{d}"],"affected":[{{"package":{{"ecosystem":"Debian:1{d}","name":"pkg-{d}"}},"ranges":[{{"type":"ECOSYSTEM","events":[{{"introduced":"0"}},{{"fixed":"1.{d}"}}]}}]}}]}}
+        , .{ i, i, i % 2, i, i });
+        try sources.append(a, .{ .name = try std.fmt.allocPrint(a, "DSA-{d}.json", .{i}), .data = json });
+    }
+    try sources.append(a, .{ .name = "GHSA-multi.json", .data =
+        \\{"id":"GHSA-multi","modified":"2024-01-01T00:00:00Z","affected":[{"package":{"ecosystem":"Debian:12","name":"shared"},"versions":["1.0"]},{"package":{"ecosystem":"Alpine:v3.20","name":"shared"},"versions":["1.0"]}]}
+    });
+
+    const zip_bytes = try zipcd.buildZip(a, sources.items);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "all.zip", .data = zip_bytes });
+    const pack_dir = try tmp.dir.createDirPathOpen(io, "packs", .{});
+    defer @constCast(&pack_dir).close(io);
+
+    var read_buf: [8192]u8 = undefined;
+    const file = try tmp.dir.openFile(io, "all.zip", .{ .mode = .read_only });
+    defer file.close(io);
+    var fr = file.reader(io, &read_buf);
+    const entries = try zipcd.list(a, &fr);
+
+    // A tiny buffer forces several packs out of this one slice.
+    var writer = try PackWriter.init(gpa, a, io, pack_dir, 3, 64 * 1024);
+    defer writer.deinit();
+    var counts: EcoCounts = .init(a);
+    var stats: Stats = .{};
+    try partitionSliceToPacks(gpa, &fr, entries, "Debian", &writer, &counts, &stats);
+    const packs = try writer.toOwnedPacks();
+    try testing.expect(packs.len >= 1);
+    try testing.expectEqual(@as(u32, 41), stats.advisory_count);
+    try testing.expectEqual(@as(u32, 20), counts.get("Debian:10").?);
+    try testing.expectEqual(@as(u32, 21), counts.get("Debian:11").? + counts.get("Debian:12").?);
+    try testing.expect(counts.get("Alpine:v3.20") == null);
+
+    // Reference: the same slice parsed in memory.
+    try fr.seekTo(0);
+    var reference: std.ArrayList(Record) = .empty;
+    var ref_stats: Stats = .{};
+    try partitionEntries(a, a, &fr, entries, &reference, &ref_stats);
+    var expected_by_bucket: [sub_bucket_count]u32 = @splat(0);
+    var expected_total: usize = 0;
+    for (reference.items) |rec| {
+        if (!std.mem.eql(u8, rec.base_eco, "Debian")) continue;
+        expected_by_bucket[rec.sub_bucket] += 1;
+        expected_total += 1;
+    }
+
+    // Every pack: name pattern, directory monotone and consistent with the
+    // file, every record inside bucket `b`'s range really hashes to `b`.
+    var got_by_bucket: [sub_bucket_count]u32 = @splat(0);
+    var got_total: usize = 0;
+    for (packs, 0..) |p, seq| {
+        var name_buf: [32]u8 = undefined;
+        try testing.expectEqualStrings(try std.fmt.bufPrint(&name_buf, "p03-{d:0>4}.pack", .{seq}), p.name);
+        const bytes = try pack_dir.readFileAlloc(io, p.name, a, .unlimited);
+        const header = std.mem.bytesToValue(PackHeader, bytes[0..@sizeOf(PackHeader)]);
+        try testing.expectEqualSlices(u8, &pack_magic, &header.magic);
+        try testing.expectEqual(@as(u64, header.data_len), bytes.len - pack_data_off);
+        try testing.expectEqual(@as(u32, 0), p.dir[0]);
+        try testing.expectEqual(header.data_len, p.dir[sub_bucket_count]);
+        for (0..pack_dir_entries) |d| {
+            const on_disk = std.mem.readInt(u32, bytes[@sizeOf(PackHeader) + d * 4 ..][0..4], .little);
+            try testing.expectEqual(p.dir[d], on_disk);
+        }
+        for (0..sub_bucket_count) |b| {
+            try testing.expect(p.dir[b] <= p.dir[b + 1]);
+            const r = p.range(@intCast(b), @intCast(b));
+            var pos: usize = 0;
+            const data = bytes[pack_data_off + r.off ..][0..r.len];
+            while (pos < data.len) {
+                const dec = try decodeRecord(a, data[pos..]);
+                try testing.expectEqual(@as(u16, @intCast(b)), dec.record.sub_bucket);
+                try testing.expectEqualStrings("Debian", dec.record.base_eco);
+                got_by_bucket[b] += 1;
+                got_total += 1;
+                pos += dec.len;
+            }
+        }
+    }
+    try testing.expectEqual(expected_total, got_total);
+    try testing.expectEqualSlices(u32, &expected_by_bucket, &got_by_bucket);
 }

@@ -51,6 +51,7 @@ pub const db_shard_writer = @import("db/shard_writer.zig");
 pub const db_publish = @import("db/publish.zig");
 pub const db_update = @import("db/update.zig");
 pub const db_cli = @import("db/cli.zig");
+pub const db_mirror = @import("db/mirror.zig");
 // Test-only fixture builder (spec 004, `db/testutil.zig`'s own doc
 // comment: "the small Zig helper" that writes a whole valid on-disk
 // generation straight from `format.zig`'s structs). Re-exported (not just

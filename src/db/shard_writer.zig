@@ -8,6 +8,14 @@
 //! `buildEcoTable`) is parent-side, serial bookkeeping (design.md §8.4 "S3
 //! shard plan (parent, serial, microseconds)").
 //!
+//! A shard task's input is design.md §8.5's: it `readPositional`s exactly
+//! its bucket range `[dir[lo], dir[hi+1])` from every pack S2 wrote for the
+//! ecosystem (`partition.PackInfo`, sequential I/O into the task's own
+//! scratch arena — not mmap, so RSS accounting is honest), decodes the
+//! records zero-copy out of those bytes, and never touches JSON or any
+//! other shard's range. `RecordSource.records` (an in-memory slice) is
+//! kept for unit tests.
+//!
 //! Deviation note: the body is assembled fully in memory
 //! (`std.Io.Writer.Allocating`) before one positional write, rather than
 //! streamed through a 1 MiB buffered writer while hashing (design.md
@@ -45,45 +53,71 @@ pub const ShardPlan = struct {
     bucket_hi: u16,
 };
 
-/// Sums `records`' encoded size per sub-bucket (a rough but stable proxy
-/// for the bytes a shard build will actually write — every row/string a
-/// record contributes, not a fixed struct size, so bigger records make
-/// bigger measured buckets) and coalesces contiguous sub-buckets into
-/// shards no larger than `opts.shard_bytes`, with a floor of
-/// `min(cpu_count, sub_bucket_count)` shards for ecosystems above 4 MiB
-/// total (design.md §4.2's `S_min`/`target` formula).
-pub fn planShards(gpa: std.mem.Allocator, records: []const partition.Record, opts: PlanOptions) ![]ShardPlan {
-    const sub_bucket_count: usize = @as(usize, 1) << format.sub_bucket_bits;
-    var bytes_per_bucket = try gpa.alloc(u64, sub_bucket_count);
-    defer gpa.free(bytes_per_bucket);
-    @memset(bytes_per_bucket, 0);
+pub const sub_bucket_count = partition.sub_bucket_count;
+pub const BucketBytes = [sub_bucket_count]u64;
 
-    var total_bytes: u64 = 0;
-    for (records) |rec| {
-        const sz = measureRecord(rec);
-        bytes_per_bucket[rec.sub_bucket] += sz;
-        total_bytes += sz;
+/// Sums every pack's offset directory per sub-bucket (design.md §8.4:
+/// "Sum the pack directories per sub-bucket") — the encoded record bytes,
+/// a stable proxy for what a shard build will write.
+pub fn bucketBytesOfPacks(packs: []const partition.PackInfo) BucketBytes {
+    var out: BucketBytes = @splat(0);
+    for (packs) |p| {
+        for (0..sub_bucket_count) |b| out[b] += p.dir[b + 1] - p.dir[b];
     }
+    return out;
+}
 
-    const s_min: u32 = if (opts.shards_override) |n|
-        n
-    else if (total_bytes > 4 * 1024 * 1024)
+/// The same measure for an in-memory record slice (tests).
+pub fn bucketBytesOfRecords(records: []const partition.Record) BucketBytes {
+    var out: BucketBytes = @splat(0);
+    for (records) |rec| out[rec.sub_bucket] += partition.encodedSize(rec);
+    return out;
+}
+
+/// Coalesces contiguous sub-buckets into shards no larger than
+/// `opts.shard_bytes`, with a floor of `min(cpu_count, sub_bucket_count)`
+/// shards for ecosystems above 4 MiB total (design.md §4.2's
+/// `S_min`/`target` formula). `bytes_per_bucket` comes from
+/// `bucketBytesOfPacks`.
+pub fn planShards(gpa: std.mem.Allocator, bytes_per_bucket: *const BucketBytes, opts: PlanOptions) ![]ShardPlan {
+    var total_bytes: u64 = 0;
+    for (bytes_per_bucket) |b| total_bytes += b;
+
+    // design.md §4.2: `S_min = total > 4 MiB ? min(cpu_count, 1024) : 1`,
+    // `target = clamp(max(ceil(total / shard_bytes), S_min), 1, 1024)`.
+    const s_min: u32 = if (total_bytes > 4 * 1024 * 1024)
         @max(1, @min(opts.cpu_count, @as(u32, @intCast(sub_bucket_count))))
     else
         1;
+    const by_size: u32 = @intCast(@min(sub_bucket_count, (total_bytes + opts.shard_bytes - 1) / @max(1, opts.shard_bytes)));
+    const target: u32 = if (opts.shards_override) |n|
+        @max(1, @min(n, @as(u32, @intCast(sub_bucket_count))))
+    else
+        @max(1, @min(@max(by_size, s_min), @as(u32, @intCast(sub_bucket_count))));
+    // Each shard gets an equal share of the measured bytes (never more
+    // than `shard_bytes`), so `target` shards come out balanced and every
+    // S4 task does about the same work — closing only on `shard_bytes`
+    // would hand the first shard nearly everything and leave the floor
+    // shards one bucket each, serialising S4 on one task per ecosystem.
+    const budget: u64 = @max(1, @min(opts.shard_bytes, (total_bytes + target - 1) / target));
 
     var out: std.ArrayList(ShardPlan) = .empty;
     var lo: usize = 0;
     var acc: u64 = 0;
     var i: usize = 0;
     while (i < sub_bucket_count) : (i += 1) {
-        acc += bytes_per_bucket[i];
         const remaining_buckets = sub_bucket_count - i - 1;
-        const remaining_shards_needed = if (out.items.len + 1 < s_min) s_min - (out.items.len + 1) else 0;
-        // Close the shard when it would exceed the byte budget (and there's
-        // more than one bucket left), or when running out of buckets would
-        // otherwise make it impossible to reach the S_min floor.
-        if ((acc > opts.shard_bytes and i > lo) or (remaining_buckets == remaining_shards_needed and remaining_shards_needed > 0)) {
+        const remaining_shards_needed = if (out.items.len + 1 < target) target - (out.items.len + 1) else 0;
+        // Close before adding a bucket that would overflow the share (the
+        // shard keeps at least one bucket), or when running out of buckets
+        // would otherwise make it impossible to reach `target` shards.
+        if (acc + bytes_per_bucket[i] > budget and i > lo and remaining_buckets + 1 >= remaining_shards_needed) {
+            try out.append(gpa, .{ .bucket_lo = @intCast(lo), .bucket_hi = @intCast(i - 1) });
+            lo = i;
+            acc = 0;
+        }
+        acc += bytes_per_bucket[i];
+        if (remaining_buckets == remaining_shards_needed and remaining_shards_needed > 0) {
             try out.append(gpa, .{ .bucket_lo = @intCast(lo), .bucket_hi = @intCast(i) });
             lo = i + 1;
             acc = 0;
@@ -93,20 +127,6 @@ pub fn planShards(gpa: std.mem.Allocator, records: []const partition.Record, opt
         try out.append(gpa, .{ .bucket_lo = @intCast(lo), .bucket_hi = @intCast(sub_bucket_count - 1) });
     }
     return out.toOwnedSlice(gpa);
-}
-
-fn measureRecord(rec: partition.Record) u64 {
-    var n: u64 = 64 + rec.name.len + rec.eco_string.len + rec.advisory_id.len + rec.modified.len;
-    for (rec.aliases) |a| n += a.len + 4;
-    if (rec.summary) |s| n += s.len;
-    if (rec.cvss_vector) |v| n += v.len;
-    for (rec.rows) |row| {
-        n += 24;
-        if (row.lo_raw) |s| n += s.len;
-        if (row.hi_raw) |s| n += s.len;
-        for (row.exact_versions) |ev| n += ev.raw.len + 8;
-    }
-    return n;
 }
 
 // ---------------------------------------------------------------------
@@ -126,29 +146,45 @@ pub const EcoTableResult = struct {
     next_eco_id: u16,
 };
 
+/// One distinct exact ecosystem string with its record count — the
+/// parent's merge of every parse task's `partition.EcoCounts` (design.md
+/// §8.3: provisional per-task ids renumbered after `await`).
+pub const EcoCount = struct {
+    name: []const u8,
+    count: u32,
+};
+
+/// The same shape from an in-memory record slice (tests).
+pub fn ecoCountsOfRecords(gpa: std.mem.Allocator, records: []const partition.Record) ![]EcoCount {
+    var seen: std.StringHashMap(u32) = .init(gpa);
+    defer seen.deinit();
+    var out: std.ArrayList(EcoCount) = .empty;
+    for (records) |rec| {
+        const gop = try seen.getOrPut(rec.eco_string);
+        if (!gop.found_existing) {
+            gop.value_ptr.* = @intCast(out.items.len);
+            try out.append(gpa, .{ .name = rec.eco_string, .count = 0 });
+        }
+        out.items[gop.value_ptr.*].count += 1;
+    }
+    return out.toOwnedSlice(gpa);
+}
+
 /// Assigns dense global `eco_id`s (design.md §4.1) to every distinct exact
-/// ecosystem string in `records`, starting at `starting_eco_id` (the
+/// ecosystem string in `counts`, starting at `starting_eco_id` (the
 /// parent's running counter, threaded across base ecosystems so ids stay
 /// unique manifest-wide — see `update.zig`). Sorted by name for a
 /// deterministic, byte-identical-on-rebuild manifest.
 pub fn buildEcoTable(
     gpa: std.mem.Allocator,
     base_eco_id: u16,
-    records: []const partition.Record,
+    counts: []const EcoCount,
     starting_eco_id: u16,
 ) !EcoTableResult {
-    var seen: std.StringHashMap(u32) = .init(gpa);
-    defer seen.deinit();
     var entries: std.ArrayList(EcoEntry) = .empty;
-
-    for (records) |rec| {
-        const gop = try seen.getOrPut(rec.eco_string);
-        if (!gop.found_existing) {
-            gop.value_ptr.* = @intCast(entries.items.len);
-            const scheme = partition.nativeSchemeForBase(rec.base_eco);
-            try entries.append(gpa, .{ .eco_id = 0, .base_eco_id = base_eco_id, .scheme = scheme, .name = rec.eco_string, .advisory_count = 0 });
-        }
-        entries.items[gop.value_ptr.*].advisory_count += 1;
+    for (counts) |c| {
+        const scheme = partition.nativeSchemeForBase(partition.baseEcoOf(c.name));
+        try entries.append(gpa, .{ .eco_id = 0, .base_eco_id = base_eco_id, .scheme = scheme, .name = c.name, .advisory_count = c.count });
     }
 
     const items = try entries.toOwnedSlice(gpa);
@@ -267,6 +303,21 @@ pub const PreviousShard = struct {
     built_generation: u64,
 };
 
+/// The packs one ecosystem's S2 tasks wrote, all inside `dir`
+/// (`tmp/<gen>/<slug>/`). A shard task reads only its own bucket range
+/// from each.
+pub const PackSource = struct {
+    dir: Io.Dir,
+    packs: []const partition.PackInfo,
+};
+
+pub const RecordSource = union(enum) {
+    /// In-memory records (tests); filtered to the plan's bucket range here.
+    records: []const partition.Record,
+    /// The production path (design.md §8.5).
+    packs: PackSource,
+};
+
 pub const WriteShardOptions = struct {
     gpa: std.mem.Allocator,
     io: Io,
@@ -275,7 +326,7 @@ pub const WriteShardOptions = struct {
     base_eco_id: u16,
     shard_index: u16,
     plan: ShardPlan,
-    records: []const partition.Record,
+    source: RecordSource,
     eco_table: []const EcoEntry,
     default_scheme: Scheme,
     name_norm: u8,
@@ -294,53 +345,53 @@ pub const WriteShardResult = struct {
     hard_linked: bool,
 };
 
-/// Builds and writes one shard file (design.md §3.5). `opts.records` must
-/// already be filtered to `opts.plan`'s bucket range (callers pass each
-/// shard task its own slice, or the whole ecosystem's records — this
-/// function filters again defensively, cheaply, since a shard-sized slice
-/// is small).
-pub fn writeShard(opts: WriteShardOptions) !WriteShardResult {
-    // Every allocation below is pure scratch (the only durable output is
-    // the returned-by-value `ShardRow` plus the file written to disk), so
-    // it all comes from a arena local to this call rather than
-    // `opts.gpa` directly — this holds even when `opts.gpa` is itself
-    // already a per-task arena (design.md's intended shape), and also
-    // lets a leak-checking allocator be passed directly in tests.
-    var scratch: std.heap.ArenaAllocator = .init(opts.gpa);
-    defer scratch.deinit();
-    const gpa = scratch.allocator();
+/// The per-record accumulation step of a shard build: packages by
+/// (hash, name), advisories by id, rows grouped into runs by exact
+/// `eco_id` (design.md §8.5). Everything lives in the shard task's scratch
+/// arena; the record's strings are borrowed (they outlive the build —
+/// either the in-memory slice or the pack bytes read into the same
+/// arena).
+const Ingest = struct {
+    gpa: std.mem.Allocator,
+    plan: ShardPlan,
+    eco_lookup: std.StringHashMap(EcoEntry),
+    pkg_map: std.StringHashMap(usize),
+    pkgs: std.ArrayList(PkgBuild) = .empty,
+    adv_map: std.StringHashMap(u32),
+    advs: std.ArrayList(AdvisoryBuild) = .empty,
 
-    var eco_lookup: std.StringHashMap(EcoEntry) = .init(gpa);
-    defer eco_lookup.deinit();
-    for (opts.eco_table) |e| try eco_lookup.put(e.name, e);
+    fn init(gpa: std.mem.Allocator, plan: ShardPlan, eco_table: []const EcoEntry) !Ingest {
+        var self: Ingest = .{
+            .gpa = gpa,
+            .plan = plan,
+            .eco_lookup = .init(gpa),
+            .pkg_map = .init(gpa),
+            .adv_map = .init(gpa),
+        };
+        for (eco_table) |e| try self.eco_lookup.put(e.name, e);
+        return self;
+    }
 
-    var pkg_map: std.StringHashMap(usize) = .init(gpa);
-    defer pkg_map.deinit();
-    var pkgs: std.ArrayList(PkgBuild) = .empty;
-
-    var adv_map: std.StringHashMap(u32) = .init(gpa);
-    defer adv_map.deinit();
-    var advs: std.ArrayList(AdvisoryBuild) = .empty;
-
-    for (opts.records) |rec| {
-        if (rec.sub_bucket < opts.plan.bucket_lo or rec.sub_bucket > opts.plan.bucket_hi) continue;
-        const eco = eco_lookup.get(rec.eco_string) orelse continue;
+    fn add(self: *Ingest, rec: partition.Record) !void {
+        const gpa = self.gpa;
+        if (rec.sub_bucket < self.plan.bucket_lo or rec.sub_bucket > self.plan.bucket_hi) return;
+        const eco = self.eco_lookup.get(rec.eco_string) orelse return;
 
         const pkg_idx = blk: {
-            const gop = try pkg_map.getOrPut(rec.name);
+            const gop = try self.pkg_map.getOrPut(rec.name);
             if (!gop.found_existing) {
-                gop.value_ptr.* = pkgs.items.len;
-                try pkgs.append(gpa, .{ .name = rec.name, .name_hash = rec.name_hash });
+                gop.value_ptr.* = self.pkgs.items.len;
+                try self.pkgs.append(gpa, .{ .name = rec.name, .name_hash = rec.name_hash });
             }
             break :blk gop.value_ptr.*;
         };
-        const pkg = &pkgs.items[pkg_idx];
+        const pkg = &self.pkgs.items[pkg_idx];
 
         const adv_idx = blk: {
-            const gop = try adv_map.getOrPut(rec.advisory_id);
+            const gop = try self.adv_map.getOrPut(rec.advisory_id);
             if (!gop.found_existing) {
-                gop.value_ptr.* = @intCast(advs.items.len);
-                try advs.append(gpa, .{
+                gop.value_ptr.* = @intCast(self.advs.items.len);
+                try self.advs.append(gpa, .{
                     .id = rec.advisory_id,
                     .aliases = rec.aliases,
                     .modified = rec.modified,
@@ -392,6 +443,51 @@ pub fn writeShard(opts: WriteShardOptions) !WriteShardResult {
             if (row.scheme != .none) pkg.schemes_mask |= @as(u8, 1) << @as(u3, @intCast(@intFromEnum(row.scheme) - 1));
         }
     }
+
+    /// design.md §8.5 step 1: `readPositional` this shard's contiguous
+    /// byte run from every pack (only `[dir[lo], dir[hi+1])`, never the
+    /// whole file), then decode and ingest each record. The bytes stay in
+    /// the scratch arena because the decoded records borrow from them.
+    fn addPacks(self: *Ingest, io: Io, src: PackSource) !void {
+        for (src.packs) |p| {
+            const r = p.range(self.plan.bucket_lo, self.plan.bucket_hi);
+            if (r.len == 0) continue;
+            const buf = try self.gpa.alloc(u8, @intCast(r.len));
+            const file = try src.dir.openFile(io, p.name, .{ .mode = .read_only });
+            defer file.close(io);
+            const n = try file.readPositionalAll(io, buf, partition.pack_data_off + r.off);
+            if (n != buf.len) return error.CorruptPack;
+            var pos: usize = 0;
+            while (pos < buf.len) {
+                const dec = try partition.decodeRecord(self.gpa, buf[pos..]);
+                try self.add(dec.record);
+                pos += dec.len;
+            }
+        }
+    }
+};
+
+/// Builds and writes one shard file (design.md §3.5) from `opts.source`,
+/// keeping only the records inside `opts.plan`'s bucket range (a pack
+/// source is read by range; an in-memory slice is filtered here).
+pub fn writeShard(opts: WriteShardOptions) !WriteShardResult {
+    // Every allocation below is pure scratch (the only durable output is
+    // the returned-by-value `ShardRow` plus the file written to disk), so
+    // it all comes from a arena local to this call rather than
+    // `opts.gpa` directly — this holds even when `opts.gpa` is itself
+    // already a per-task arena (design.md's intended shape), and also
+    // lets a leak-checking allocator be passed directly in tests.
+    var scratch: std.heap.ArenaAllocator = .init(opts.gpa);
+    defer scratch.deinit();
+    const gpa = scratch.allocator();
+
+    var ingest = try Ingest.init(gpa, opts.plan, opts.eco_table);
+    switch (opts.source) {
+        .records => |recs| for (recs) |rec| try ingest.add(rec),
+        .packs => |src| try ingest.addPacks(opts.io, src),
+    }
+    const pkgs = ingest.pkgs;
+    const advs = ingest.advs;
 
     // Advisory permutation: final ADVISORY table is sorted by id bytes.
     const adv_order = try gpa.alloc(u32, advs.items.len);
@@ -812,7 +908,7 @@ test "planShards: tiny corpus becomes one shard" {
     const a = arena.allocator();
 
     const recs = [_]partition.Record{try makeRecord(a, "Debian", "Debian:12", "libfoo", "DSA-1", "1.2.3")};
-    const plans = try planShards(gpa, &recs, .{ .cpu_count = 8 });
+    const plans = try planShards(gpa, &bucketBytesOfRecords(&recs), .{ .cpu_count = 8 });
     defer gpa.free(plans);
     try testing.expectEqual(@as(usize, 1), plans.len);
     try testing.expectEqual(@as(u16, 0), plans[0].bucket_lo);
@@ -830,7 +926,7 @@ test "writeShard: round-trips a single package/run/range through the exact byte 
     const io = threaded.io();
 
     const recs = [_]partition.Record{try makeRecord(a, "Debian", "Debian:12", "libfoo", "DSA-1", "1.2.3")};
-    const eco_result = try buildEcoTable(gpa, 1, &recs, 0);
+    const eco_result = try buildEcoTable(gpa, 1, try ecoCountsOfRecords(a, &recs), 0);
     defer gpa.free(eco_result.entries);
 
     var tmp = testing.tmpDir(.{});
@@ -844,7 +940,7 @@ test "writeShard: round-trips a single package/run/range through the exact byte 
         .base_eco_id = 1,
         .shard_index = 0,
         .plan = .{ .bucket_lo = 0, .bucket_hi = 1023 },
-        .records = &recs,
+        .source = .{ .records = &recs },
         .eco_table = eco_result.entries,
         .default_scheme = .dpkg,
         .name_norm = 0,
@@ -903,7 +999,7 @@ test "writeShard: a .gomod-scheme row (Scheme's highest enum value, 8) does not 
     try testing.expectEqual(scheme_mod.Scheme.gomod, partition.nativeSchemeForBase("Go"));
 
     const recs = [_]partition.Record{try makeRecord(a, "Go", "Go", "github.com/foo/bar", "GHSA-go-1", "1.2.3")};
-    const eco_result = try buildEcoTable(gpa, 1, &recs, 0);
+    const eco_result = try buildEcoTable(gpa, 1, try ecoCountsOfRecords(a, &recs), 0);
     defer gpa.free(eco_result.entries);
 
     var tmp = testing.tmpDir(.{});
@@ -919,7 +1015,7 @@ test "writeShard: a .gomod-scheme row (Scheme's highest enum value, 8) does not 
         .base_eco_id = 1,
         .shard_index = 0,
         .plan = .{ .bucket_lo = 0, .bucket_hi = 1023 },
-        .records = &recs,
+        .source = .{ .records = &recs },
         .eco_table = eco_result.entries,
         .default_scheme = .gomod,
         .name_norm = 0,
@@ -956,7 +1052,7 @@ test "writeShard: byte-identical rebuild hard-links the previous shard" {
     const io = threaded.io();
 
     const recs = [_]partition.Record{try makeRecord(a, "Alpine", "Alpine:v3.20", "musl", "GHSA-9", "1.2.5-r0")};
-    const eco_result = try buildEcoTable(gpa, 2, &recs, 0);
+    const eco_result = try buildEcoTable(gpa, 2, try ecoCountsOfRecords(a, &recs), 0);
     defer gpa.free(eco_result.entries);
 
     var prev_tmp = testing.tmpDir(.{});
@@ -972,7 +1068,7 @@ test "writeShard: byte-identical rebuild hard-links the previous shard" {
         .base_eco_id = 2,
         .shard_index = 0,
         .plan = .{ .bucket_lo = 0, .bucket_hi = 1023 },
-        .records = &recs,
+        .source = .{ .records = &recs },
         .eco_table = eco_result.entries,
         .default_scheme = .apk,
         .name_norm = 0,
@@ -989,7 +1085,7 @@ test "writeShard: byte-identical rebuild hard-links the previous shard" {
         .base_eco_id = 2,
         .shard_index = 0,
         .plan = .{ .bucket_lo = 0, .bucket_hi = 1023 },
-        .records = &recs,
+        .source = .{ .records = &recs },
         .eco_table = eco_result.entries,
         .default_scheme = .apk,
         .name_norm = 0,
@@ -1006,4 +1102,86 @@ test "writeShard: byte-identical rebuild hard-links the previous shard" {
     const stat1 = try prev_tmp.dir.statFile(io, "s000.z2s", .{});
     const stat2 = try cur_tmp.dir.statFile(io, "s000.z2s", .{});
     try testing.expectEqual(stat1.inode, stat2.inode);
+}
+
+test "writeShard: a pack source yields the same shard bytes as the in-memory record source, reading only its bucket range" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // A few records spread over several sub-buckets, one advisory with two
+    // affected entries in different exact ecosystems.
+    var recs: std.ArrayList(partition.Record) = .empty;
+    for (0..12) |i| {
+        const name = try std.fmt.allocPrint(a, "lib-{d}", .{i});
+        const id = try std.fmt.allocPrint(a, "DSA-{d}", .{i / 2});
+        const eco: []const u8 = if (i % 3 == 0) "Debian:11" else "Debian:12";
+        try recs.append(a, try makeRecord(a, "Debian", eco, name, id, "1.2.3"));
+    }
+    const eco_result = try buildEcoTable(gpa, 1, try ecoCountsOfRecords(a, recs.items), 0);
+    defer gpa.free(eco_result.entries);
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const pack_dir = try tmp.dir.createDirPathOpen(io, "packs", .{});
+    defer @constCast(&pack_dir).close(io);
+    const mem_dir = try tmp.dir.createDirPathOpen(io, "mem", .{});
+    defer @constCast(&mem_dir).close(io);
+    const pk_dir = try tmp.dir.createDirPathOpen(io, "pk", .{});
+    defer @constCast(&pk_dir).close(io);
+
+    // Two packs from two "parse tasks", so the shard has to merge ranges
+    // across pack files.
+    var packs: std.ArrayList(partition.PackInfo) = .empty;
+    for (0..2) |slice| {
+        var w = try partition.PackWriter.init(gpa, a, io, pack_dir, @intCast(slice), 64 * 1024);
+        defer w.deinit();
+        for (recs.items[slice * 6 ..][0..6]) |rec| try w.append(rec);
+        try w.flush();
+        try packs.appendSlice(a, try w.toOwnedPacks());
+    }
+    try testing.expectEqual(@as(usize, 2), packs.items.len);
+
+    // Plan from the pack directories exactly as S3 does, forcing more than
+    // one shard so at least one shard reads a strict sub-range.
+    const bytes = bucketBytesOfPacks(packs.items);
+    const plans = try planShards(gpa, &bytes, .{ .cpu_count = 4, .shards_override = 4 });
+    defer gpa.free(plans);
+    try testing.expect(plans.len >= 4);
+
+    var total_pkgs: u32 = 0;
+    for (plans, 0..) |plan, idx| {
+        var fbuf: [16]u8 = undefined;
+        const fname = try std.fmt.bufPrint(&fbuf, "s{d:0>3}.z2s", .{idx});
+        const base: WriteShardOptions = .{
+            .gpa = gpa,
+            .io = io,
+            .dir = mem_dir,
+            .file_name = fname,
+            .base_eco_id = 1,
+            .shard_index = @intCast(idx),
+            .plan = plan,
+            .source = .{ .records = recs.items },
+            .eco_table = eco_result.entries,
+            .default_scheme = .dpkg,
+            .name_norm = 0,
+            .built_generation = 1,
+            .built_unix_ns = 1000,
+            .upstream_zip_blake3 = [_]u8{0} ** 32,
+        };
+        const from_mem = try writeShard(base);
+        var from_packs_opts = base;
+        from_packs_opts.dir = pk_dir;
+        from_packs_opts.source = .{ .packs = .{ .dir = pack_dir, .packs = packs.items } };
+        const from_packs = try writeShard(from_packs_opts);
+        try testing.expectEqualSlices(u8, &from_mem.row.body_blake3, &from_packs.row.body_blake3);
+        try testing.expectEqual(from_mem.row.package_count, from_packs.row.package_count);
+        total_pkgs += from_packs.row.package_count;
+    }
+    try testing.expectEqual(@as(u32, 12), total_pkgs);
 }

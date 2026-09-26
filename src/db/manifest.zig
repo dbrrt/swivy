@@ -157,9 +157,95 @@ pub fn encode(gpa: std.mem.Allocator, input: EncodeInput) ![]u8 {
     return out.toOwnedSlice(gpa);
 }
 
+/// Re-encodes an already parsed manifest with `base_ecos` in place of its
+/// BASE_ECO table (same row count and order, same ECO/SHARD tables, same
+/// STRINGS blob and header fields). `update.zig` uses this to stamp
+/// `BaseEcoRow.zent_len` (format minor 1) onto the bytes
+/// `publish.buildManifestBytes` assembled, which knows nothing about
+/// central-directory tables; every other field, including the trailer,
+/// is recomputed by `encode`.
+pub fn reencode(gpa: std.mem.Allocator, m: Manifest, base_ecos: []const format.BaseEcoRow) ![]u8 {
+    if (base_ecos.len != m.base_ecos.len) return error.BaseEcoCountMismatch;
+    return encode(gpa, .{
+        .generation = m.header.generation,
+        .previous_generation = m.header.previous_generation,
+        .built_unix_ns = m.header.built_unix_ns,
+        .hash_algo = m.header.hash_algo,
+        .name_norm_version = m.header.name_norm_version,
+        .encoders_version = m.header.encoders_version,
+        .z2_version = m.header.z2_version,
+        .sub_bucket_bits = m.header.sub_bucket_bits,
+        .total_advisories = m.header.total_advisories,
+        .total_packages = m.header.total_packages,
+        .total_ranges = m.header.total_ranges,
+        .base_ecos = base_ecos,
+        .ecos = m.ecos,
+        .shards = m.shards,
+        .strings = m.strings,
+    });
+}
+
 // --- tests ---------------------------------------------------------------
 
 const testing = std.testing;
+
+test "reencode: replaces the BASE_ECO rows and nothing else" {
+    const gpa = testing.allocator;
+    var strings: std.ArrayList(u8) = .empty;
+    defer strings.deinit(gpa);
+    try strings.appendSlice(gpa, &[_]u8{ 6, 0 } ++ "Debian");
+    const base_ecos = [_]format.BaseEcoRow{.{
+        .base_eco_id = 0,
+        .default_scheme = 2,
+        .name_norm = 0,
+        .status = 0,
+        .upstream_last_modified_unix = 0,
+        .upstream_zip_len = 0,
+        .built_generation = 7,
+        .built_unix_ns = 0,
+        .upstream_zip_blake3 = [_]u8{0} ** 32,
+        .name_off = 0,
+        .shard_first = 0,
+        .shard_count = 0,
+        .eco_first = 0,
+        .eco_count = 0,
+        .upstream_url_off = format.absent_offset,
+        .upstream_etag_off = format.absent_offset,
+        .zip_entry_count = 3,
+        .advisory_count = 0,
+        .package_count = 0,
+        .range_count = 0,
+        .dropped_git_ranges = 0,
+        .raw_fallback_rows = 0,
+    }};
+    const bytes = try encode(gpa, .{
+        .generation = 7,
+        .previous_generation = 6,
+        .built_unix_ns = 123,
+        .name_norm_version = 1,
+        .encoders_version = 3,
+        .base_ecos = &base_ecos,
+        .ecos = &.{},
+        .shards = &.{},
+        .strings = strings.items,
+    });
+    defer gpa.free(bytes);
+    const parsed = try parse(bytes);
+    try testing.expectEqual(@as(u32, 0), parsed.base_ecos[0].zent_len);
+
+    var rows = [_]format.BaseEcoRow{parsed.base_ecos[0]};
+    rows[0].zent_len = 4096;
+    const again = try reencode(gpa, parsed, &rows);
+    defer gpa.free(again);
+    const parsed2 = try parse(again);
+    try testing.expectEqual(@as(u32, 4096), parsed2.base_ecos[0].zent_len);
+    try testing.expectEqual(@as(u64, 7), parsed2.header.generation);
+    try testing.expectEqual(@as(u64, 6), parsed2.header.previous_generation);
+    try testing.expectEqual(@as(u64, 123), parsed2.header.built_unix_ns);
+    try testing.expectEqualStrings("Debian", try parsed2.name(parsed2.base_ecos[0].name_off));
+    try testing.expectEqual(bytes.len, again.len);
+    try testing.expectError(error.BaseEcoCountMismatch, reencode(gpa, parsed, &.{}));
+}
 
 test "encode then parse round-trips a small manifest" {
     const gpa = testing.allocator;

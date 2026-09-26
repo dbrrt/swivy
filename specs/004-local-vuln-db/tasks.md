@@ -298,6 +298,92 @@ riskiest body of code; do not shortcut the reference-vector gate)
         real scale, and is deliberately reported rather than re-architected
         here (a real fix is on-disk packs in `partition.zig`, a
         substantial, separate change).
+      - **Re-measured after spec 008 T001–T003** (K-slice S2, on-disk
+        packs, memory-bounded pools; same host, ReleaseFast, same seed).
+        What changed in the pipeline: S2 splits each ecosystem's central
+        directory into `K = clamp(entries/2000, 1, parallel)` slices, one
+        task per slice on its own fd, streaming records through a fixed
+        16 MiB buffer into `tmp/<gen>/<slug>/pKK-NNNN.pack` (32-byte
+        `Z2PK` header, 1025-entry `u32` sub-bucket offset directory,
+        counting-sorted self-delimiting records); S3 plans shards from the
+        pack directories (balanced: each shard gets `total/target` bytes,
+        the old planner gave shard 0 buckets 0..1016 and the floor shards
+        one bucket each); S4 reads only `[dir[lo], dir[hi+1])` from each
+        pack; S2 and S4 run through a bounded `Io.Select` pool (no wave
+        barriers). Note the *old* `--timings` line measured only S3+S4
+        (S2 ran inside the fetch task, so "partition/shard-build" excluded
+        parsing entirely); the new line is the real S2+S3+S4, so the
+        "before" 1-core figures below are an under-count of the old CPU
+        phases (old `fetch` = S1+S2 was 326 ms / 1257 ms).
+        - **SC-005**: PASS at both sizes. Harness-reported peak at 8
+          cores: 100k **140 MB** (was 279 MB), 400k **458 MB** (was
+          982 MB) — but the 400k number is the harness's own floor, not
+          z2's: `rusage.maxrss` of a forked child includes the parent's
+          copy-on-write-shared pages at `fork`, so no child can report
+          less than the harness's RSS (122 MB at 100k, 458 MB at 400k,
+          the in-memory corpus). z2's true peak, measured with
+          `/usr/bin/time -v` through a `--z2` wrapper script: 8 cores
+          **97 MB at 400k**, 140 MB at 100k; 1 core 83 MB / 28 MB. Per
+          stage at 400k (instrumented run): after S1 ~40 MB (compact
+          central-directory copies, 72 B/entry), S2 peak +10 MB, S4 peak
+          +55 MB. RSS now *falls* from 100k to 400k at 8 cores because
+          100k ecosystems are one whole-ecosystem shard each (< 4 MiB, so
+          `S_min = 1`) and a shard task costs ~8× its record bytes
+          (measured 18 MB for a 2.2 MB shard: pack bytes + decoded records +
+          build maps + body + interning tables + arena growth) — S3 now
+          sizes shards to `min(--shard-bytes, mem_budget / (8 × parallel))`
+          (6 MiB at the 384 MB default on 8 cores, floor 4 MiB) so
+          `parallel` shard tasks always fit the budget at real scale.
+        - **SC-005 on the real OSV corpus** (review of spec 008, 10
+          ecosystems `Alpine,Debian,Ubuntu,Red Hat,npm,PyPI,Maven,RubyGems,
+          Go,crates.io`, Ubuntu's `all.zip` alone 782 MB, `/usr/bin/time
+          -v`, default `--parallel 4`): **2.4 GB** peak with the count-only
+          S4 pool — Ubuntu has hot sub-buckets (one package name with
+          thousands of advisories: 29 MB shard files against a 12 MiB
+          target) whose tasks are far heavier than `effective_shard_bytes`,
+          and largest-first ordering started four of them together. The
+          S4 pool is now byte-budgeted (`runBounded` with `Budget`: tasks
+          in flight sum to at most `--mem-budget` by the 8× estimate, a
+          heavier task runs alone): **711 MB** for the same run, 694 MB
+          for Ubuntu alone at `--parallel 1` *or* 4 (so the remaining
+          peak is one hot-bucket shard task), 573 MB for npm at
+          `--parallel 4` (the 8× estimate is low for npm's many tiny
+          packages), 333 MB for Debian. Still above the 512 MB bound on
+          this corpus: the per-task cost of a hot bucket (`shard_writer`
+          holding pack bytes, decoded records, build maps and the body at
+          once) is the remaining gap, a shard_writer change, not a
+          scheduling one.
+        - **SC-002**: **FAIL, 4.70x at 400k (1842 ms → 392 ms), 3.85x at
+          100k (427 ms → 111 ms)**, up from 3.48x / 3.25x, and *not
+          reachable on this host* for a reason independent of the
+          pipeline: the harness's "8 cores" is `taskset -c 0-7`, and on
+          this Core Ultra 7 165H cpus 0-7 are four physical P-cores with
+          their hyperthread siblings (`topology/core_id`: cpu0+5, cpu1+2,
+          cpu3+4, cpu6+7), while the 1-core run gets a whole P-core at
+          single-core turbo. Proof by the hardware's own ceiling: eight
+          *independent* 1-core `db update` processes (`--parallel 1`, no
+          coordination at all) pinned to cpus 0-7 simultaneously take
+          3045–3481 ms of CPU phases each (vs 1827 ms alone, two reps),
+          i.e. an aggregate speed-up of 4.2–4.8x is the most *any*
+          program can get from that CPU set; the pipeline's 4.70x is at
+          that ceiling. Same experiment on four distinct P-cores without
+          HT (cpus 0,1,3,6): ceiling 3.5x, pipeline 2.8–3.0x (S2 3.0x,
+          S4 2.4x, pre-pool). Per stage at 8 threads (400k, pre-pool
+          instrumented run): S2 1057 → 238 ms (4.4x), S4 768 → 175 ms
+          (4.4x). Manual runs on other CPU sets (same 400k corpus served
+          from a static loopback server, `--parallel` = thread count):
+          6 P-cores + HT (cpus 0-11, 12 threads) 373 ms = **4.96x**; 8
+          distinct physical cores (6 P + 2 E, cpus 0,1,3,6,8,10,12,13)
+          427 ms = 4.3x (E-cores are ~half speed and the slowest slice
+          gates the tail); all 16 physical cores 400 ms = 4.6x. Clock
+          frequency is not the limiter (4 independent processes on 4
+          P-cores lose only 5–15% each). Remaining pipeline-side loss vs
+          the ceiling is ~5–15% (task granularity: 9 whole-ecosystem
+          shards on 8 threads at 100k is two rounds; per-slice fd/buffer
+          setup; the parent's serial merge). To pass a 5x bar the harness
+          would need 8 *physical* cores of one kind; that is the
+          benchmark environment, not a code change, so this is reported
+          as measured.
       Run it yourself: `zig build -Doptimize=ReleaseFast && zig build
       synth-corpus-bench -Doptimize=ReleaseFast -- --advisories 100000`
       (needs `taskset`, Linux-only; `--advisories 400000` reproduces the

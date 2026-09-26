@@ -1,7 +1,8 @@
-//! `z2 db update|status|verify|gc|rollback` — the CLI surface over
-//! `update.zig` (build/refresh), `publish.zig` (gc/rollback/locking) and
-//! `manifest.zig`/`current.zig` (status/verify) — spec 004 T026, FR-009,
-//! FR-016. `main.zig` dispatches `z2 db <subcommand> [args...]` straight to
+//! `z2 db update|status|verify|gc|rollback|keygen|pack` — the CLI surface
+//! over `update.zig` (build/refresh), `mirror.zig` (spec 008: prebuilt
+//! generations from a signed mirror, `update --mirror`, `pack`, `keygen`),
+//! `publish.zig` (gc/rollback/locking) and `manifest.zig`/`current.zig`
+//! (status/verify) — spec 004 T026, FR-009, FR-016. `main.zig` dispatches `z2 db <subcommand> [args...]` straight to
 //! `run` below; every subcommand resolves its own `--db-dir` (default
 //! `resolveDbDir`'s `$XDG_CACHE_HOME/z2/db`, spec.md's Assumptions) rather
 //! than `main.zig` parsing one shared flag, so this file stays a
@@ -12,7 +13,10 @@
 //! FR-016 doesn't cover): `update` is 0 when every ecosystem is fresh or
 //! unchanged, 1 when any was carried forward after a failure, 75 when
 //! another update holds `UPDATE.lock` (`--wait` blocks instead of failing
-//! immediately). `status`/`verify` are 0 when the database is present,
+//! immediately). `update --mirror` is 0 when the mirror's generation was
+//! installed (or already current), 1 when anything about the mirror fails
+//! verification (nothing is published then), 75 for the lock as above.
+//! `status`/`verify` are 0 when the database is present,
 //! fresh (`status`) or byte-clean (`verify`), 1 otherwise — including "no
 //! database at all", which is a reportable, non-zero-exit condition for a
 //! health-check-style command rather than a hard error. `gc`/`rollback`
@@ -26,6 +30,7 @@ const current_mod = @import("current.zig");
 const manifest_mod = @import("manifest.zig");
 const publish = @import("publish.zig");
 const update = @import("update.zig");
+const mirror = @import("mirror.zig");
 const fetch = @import("fetch.zig");
 const names_mod = @import("names.zig");
 
@@ -33,10 +38,15 @@ pub const usage =
     \\usage: z2 db update   [--db-dir <dir>] [--ecosystems <a,b,c>] [--base-url <url>]
     \\                       [--parallel <n>] [--shard-bytes <n>] [--gc-grace <seconds>]
     \\                       [--wait[=<seconds>]] [--timings]
+    \\       z2 db update   --mirror <url|dir> [--mirror-key <hex> | --insecure-mirror]
+    \\                       [--db-dir <dir>] [--parallel <n>] [--gc-grace <seconds>]
+    \\                       [--wait[=<seconds>]]      (Z2_MIRROR_KEY is --mirror-key's fallback)
     \\       z2 db status   [--db-dir <dir>] [--db-max-age <seconds>] [--ecosystems]
     \\       z2 db verify   [--db-dir <dir>]
     \\       z2 db gc       [--db-dir <dir>] [--gc-grace <seconds>]
     \\       z2 db rollback [--db-dir <dir>]
+    \\       z2 db keygen   --out <secret-key-file>
+    \\       z2 db pack     --out <mirror-dir> --sign <secret-key-file> [--db-dir <dir>]
     \\
 ;
 
@@ -88,6 +98,8 @@ pub fn run(
     if (std.mem.eql(u8, sub, "verify")) return runVerify(arena, io, rest, environ_map, stdout);
     if (std.mem.eql(u8, sub, "gc")) return runGc(arena, io, rest, environ_map, stdout);
     if (std.mem.eql(u8, sub, "rollback")) return runRollback(arena, io, rest, environ_map, stdout);
+    if (std.mem.eql(u8, sub, "keygen")) return runKeygen(arena, io, rest, environ_map, stdout);
+    if (std.mem.eql(u8, sub, "pack")) return runPack(arena, io, rest, environ_map, stdout);
     return fail("unknown db subcommand: {s}\n{s}", .{ sub, usage });
 }
 
@@ -164,12 +176,21 @@ fn runUpdate(
     var timings = false;
     var wait = false;
     var wait_deadline: ?Io.Timestamp = null;
+    var mirror_source: ?[]const u8 = null;
+    var mirror_key_hex: ?[]const u8 = null;
+    var insecure_mirror = false;
 
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
         if (std.mem.eql(u8, arg, "--db-dir")) {
             db_dir_path = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--mirror")) {
+            mirror_source = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--mirror-key")) {
+            mirror_key_hex = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--insecure-mirror")) {
+            insecure_mirror = true;
         } else if (std.mem.eql(u8, arg, "--ecosystems")) {
             ecosystems = try splitCsv(arena, try nextArg(args, &i));
         } else if (std.mem.eql(u8, arg, "--base-url")) {
@@ -197,6 +218,13 @@ fn runUpdate(
     const dir_path = db_dir_path orelse try resolveDbDir(arena, environ_map);
     var db_dir = try openOrCreateDbDir(io, dir_path);
     defer db_dir.close(io);
+
+    if (mirror_source) |source| {
+        return runMirrorUpdate(io, environ_map, stdout, db_dir, source, mirror_key_hex, insecure_mirror, .{
+            .parallel = parallel,
+            .gc_grace_ns = gc_grace_ns,
+        }, wait, wait_deadline);
+    }
 
     const opts: update.Options = .{
         .base_url = base_url,
@@ -248,9 +276,199 @@ fn runUpdate(
                 t.shard_tasks,
             },
         );
+        // Spec 008 SC-002's counters: how much of the corpus this run
+        // actually inflated and how many shards it rebuilt versus
+        // hard-linked (the incremental path, `update.Work`).
+        const w = result.work;
+        try stdout.print(
+            "work: zip_entries={d} entries_inflated={d} shards_rebuilt={d} shards_linked={d} shards_scanned={d} incremental_ecosystems={d}\n",
+            .{ w.zip_entries, w.entries_inflated, w.shards_rebuilt, w.shards_linked, w.shards_scanned, w.incremental_ecosystems },
+        );
     }
     try stdout.flush();
     return if (result.any_failed) 1 else 0;
+}
+
+// ---------------------------------------------------------------------
+// `z2 db update --mirror` (spec 008 US1/US4)
+// ---------------------------------------------------------------------
+
+/// Resolves the mirror public key: `--mirror-key`, then `Z2_MIRROR_KEY`,
+/// then the built-in default (spec 008 FR-003). `null` when none is
+/// configured; the caller decides whether `--insecure-mirror` allows that.
+fn resolveMirrorKey(flag: ?[]const u8, environ_map: *const std.process.Environ.Map) !?std.crypto.sign.Ed25519.PublicKey {
+    const hex = flag orelse blk: {
+        if (environ_map.get("Z2_MIRROR_KEY")) |v| {
+            if (v.len > 0) break :blk v;
+        }
+        break :blk mirror.default_public_key_hex orelse return null;
+    };
+    return mirror.parsePublicKeyHex(hex) catch return fail("invalid mirror public key (expected 64 hex characters): {s}\n", .{hex});
+}
+
+fn runMirrorUpdate(
+    io: Io,
+    environ_map: *const std.process.Environ.Map,
+    stdout: *Io.Writer,
+    db_dir: Io.Dir,
+    source: []const u8,
+    key_hex: ?[]const u8,
+    insecure: bool,
+    opts_in: mirror.InstallOptions,
+    wait: bool,
+    wait_deadline: ?Io.Timestamp,
+) !u8 {
+    const public_key = try resolveMirrorKey(key_hex, environ_map);
+    if (public_key == null and !insecure) {
+        return fail("--mirror needs a public key: pass --mirror-key <hex>, set Z2_MIRROR_KEY, or (unverified!) --insecure-mirror\n", .{});
+    }
+    var opts = opts_in;
+    opts.insecure = insecure;
+
+    const gpa = std.heap.smp_allocator;
+    const poll_interval: Io.Clock.Duration = .{ .raw = .fromMilliseconds(500), .clock = .awake };
+    const result: mirror.InstallResult = while (true) {
+        const r = mirror.install(gpa, io, source, db_dir, public_key, opts) catch |err| switch (err) {
+            error.AnotherUpdateRunning => {
+                if (!wait) return 75;
+                if (wait_deadline) |dl| {
+                    if (Io.Clock.awake.now(io).nanoseconds >= dl.nanoseconds) return 75;
+                }
+                try poll_interval.sleep(io);
+                continue;
+            },
+            error.MirrorUnreachable, error.MirrorFileMissing, error.MirrorFileTooLarge, error.IndexCorrupt => {
+                std.debug.print("mirror {s} is unreachable or incomplete ({t}); nothing was published\n", .{ source, err });
+                return 1;
+            },
+            error.NoCompatibleGeneration => {
+                std.debug.print("mirror {s} lists no generation this z2 can read (database format major {d}); upgrade z2 or use `z2 db update` without --mirror\n", .{ source, format.format_major });
+                return 1;
+            },
+            error.KeyIdMismatch, error.SignatureInvalid, error.ManifestMismatch, error.ShardMismatch, error.IncompatibleEncoding => {
+                std.debug.print("mirror {s} rejected: {t}; nothing was published\n", .{ source, err });
+                return 1;
+            },
+            else => |e| return e,
+        };
+        break r;
+    };
+
+    if (result.skipped_newer_major) |seq| {
+        try stdout.print("note: mirror generation {d} needs a newer z2 (format major > {d}) and was skipped\n", .{ seq, format.format_major });
+    }
+    switch (result.status) {
+        .already_current => try stdout.print("generation {d} is already the mirror's newest (mirror generation {d}); nothing to do\n", .{ result.generation, result.mirror_generation }),
+        .installed => try stdout.print(
+            "generation {d} installed from {s} (mirror generation {d}): {d} shards, {d} downloaded ({d} bytes), {d} reused from the previous generation{s}\n",
+            .{
+                result.generation,        source,                  result.mirror_generation, result.shards_total,
+                result.shards_downloaded, result.bytes_downloaded, result.shards_linked,     if (public_key == null) " [UNVERIFIED: --insecure-mirror]" else "",
+            },
+        ),
+    }
+    try stdout.flush();
+    return 0;
+}
+
+// ---------------------------------------------------------------------
+// `z2 db keygen` / `z2 db pack` (spec 008 US2)
+// ---------------------------------------------------------------------
+
+fn runKeygen(
+    arena: std.mem.Allocator,
+    io: Io,
+    args: []const [:0]const u8,
+    environ_map: *const std.process.Environ.Map,
+    stdout: *Io.Writer,
+) !u8 {
+    _ = arena;
+    _ = environ_map;
+    var out_path: ?[]const u8 = null;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "--out")) {
+            out_path = try nextArg(args, &i);
+        } else {
+            return fail("unknown option: {s}\n{s}", .{ arg, usage });
+        }
+    }
+    const path = out_path orelse return fail("db keygen: --out <file> is required\n", .{});
+
+    const key_pair = std.crypto.sign.Ed25519.KeyPair.generate(io);
+    const encoded = mirror.encodeSecretKeyFile(key_pair);
+    // Never overwrite a key file; the secret is only ever readable by its owner.
+    const file = Io.Dir.cwd().createFile(io, path, .{ .exclusive = true, .permissions = .fromMode(0o600) }) catch |err| switch (err) {
+        error.PathAlreadyExists => return fail("db keygen: {s} already exists; refusing to overwrite a key file\n", .{path}),
+        else => |e| return e,
+    };
+    defer file.close(io);
+    try file.writePositionalAll(io, &encoded, 0);
+    try file.sync(io);
+
+    try stdout.print("secret key written to {s}\npublic key: {s}\n", .{ path, &mirror.publicKeyHex(key_pair.public_key) });
+    try stdout.flush();
+    return 0;
+}
+
+fn loadSecretKey(arena: std.mem.Allocator, io: Io, path: []const u8) !std.crypto.sign.Ed25519.KeyPair {
+    const bytes = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(4096)) catch |err| switch (err) {
+        error.FileNotFound => return fail("db pack: secret key file {s} not found\n", .{path}),
+        else => |e| return e,
+    };
+    return mirror.decodeSecretKeyFile(bytes) catch return fail("db pack: {s} is not a `z2 db keygen` key file\n", .{path});
+}
+
+fn runPack(
+    arena: std.mem.Allocator,
+    io: Io,
+    args: []const [:0]const u8,
+    environ_map: *const std.process.Environ.Map,
+    stdout: *Io.Writer,
+) !u8 {
+    var db_dir_path: ?[]const u8 = null;
+    var out_path: ?[]const u8 = null;
+    var key_path: ?[]const u8 = null;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "--db-dir")) {
+            db_dir_path = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--out")) {
+            out_path = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--sign")) {
+            key_path = try nextArg(args, &i);
+        } else {
+            return fail("unknown option: {s}\n{s}", .{ arg, usage });
+        }
+    }
+    const out = out_path orelse return fail("db pack: --out <dir> is required\n", .{});
+    const key_pair = try loadSecretKey(arena, io, key_path orelse return fail("db pack: --sign <secret-key-file> is required\n", .{}));
+
+    const dir_path = db_dir_path orelse try resolveDbDir(arena, environ_map);
+    var db_dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return noDatabase(stdout, dir_path),
+        else => |e| return e,
+    };
+    defer db_dir.close(io);
+    var out_dir = try Io.Dir.cwd().createDirPathOpen(io, out, .{ .open_options = .{ .iterate = true } });
+    defer out_dir.close(io);
+
+    const result = mirror.pack(std.heap.smp_allocator, io, db_dir, out_dir, key_pair) catch |err| switch (err) {
+        error.NoDatabase => return noDatabase(stdout, dir_path),
+        error.CorruptShard, error.CorruptDb => {
+            std.debug.print("db pack: the current generation at {s} fails verification; run `z2 db verify`\n", .{dir_path});
+            return 1;
+        },
+        else => |e| return e,
+    };
+    try stdout.print(
+        "packed generation {d} into {s}: {d} shards ({d} written, {d} already present), {d} bytes, public key {s}\n",
+        .{ result.generation, out, result.shard_count, result.shards_written, result.shards_present, result.total_bytes, &mirror.publicKeyHex(key_pair.public_key) },
+    );
+    try stdout.flush();
+    return 0;
 }
 
 // ---------------------------------------------------------------------
@@ -321,6 +539,18 @@ fn runStatus(
     // the same thing tomorrow.
     try stdout.print("built:       {s}\n", .{formatIso8601(&built_buf, m.header.built_unix_ns / std.time.ns_per_s)});
     try stdout.print("age:         {s} ago{s}\n", .{ formatAge(&age_buf, age_ns), if (fresh) "" else " (STALE)" });
+    // Provenance (spec 008 FR-006): a mirror install leaves a `SOURCE`
+    // sidecar beside its manifest; a local build has none.
+    {
+        var gen_name_buf: [current_mod.gen_dir_name_len]u8 = undefined;
+        var gen_dir = try db_dir.openDir(io, current_mod.formatGenDir(&gen_name_buf, current.generation), .{});
+        defer gen_dir.close(io);
+        if (try mirror.readSource(arena, io, gen_dir)) |src| {
+            try stdout.print("source:      mirror {s} (mirror generation {d}, key {s})\n", .{ src.mirror, src.mirror_generation, src.key_id });
+        } else {
+            try stdout.print("source:      local build\n", .{});
+        }
+    }
     try stdout.print("ecosystems:\n", .{});
     for (m.base_ecos) |row| {
         const name = try m.name(row.name_off);
@@ -862,4 +1092,121 @@ test "run: unknown db subcommand is error.Usage" {
 
     const args = [_][:0]const u8{ "z2", "db", "bogus" };
     try testing.expectError(error.Usage, run(arena, io, &args, &map, &out));
+}
+
+// --- `db keygen` / `db pack` / `db update --mirror` (spec 008 T007) -------
+
+fn buildMirrorFixtureDb(io: Io, dir: Io.Dir) !void {
+    _ = try testutil.buildFixtureDb(testing.allocator, io, dir, .{
+        .generation = 1,
+        .built_unix_ns = 1_700_000_000 * std.time.ns_per_s,
+        .name_norm_version = format.current_name_norm_version,
+        .encoders_version = format.current_encoders_version,
+        .base_ecos = &.{.{
+            .name = "Debian",
+            .default_scheme = .dpkg,
+            .ecos = &.{.{ .name = "Debian:12", .scheme = .dpkg }},
+            .packages = &.{.{
+                .name = "openssl",
+                .runs = &.{.{ .eco_id = 0, .scheme = .dpkg, .ranges = &.{.{ .advisory = 0, .bound = .{ .fixed = "1.1.1n-1" }, .scheme = .dpkg }} }},
+            }},
+            .advisories = &.{.{ .id = "DSA-1111-1" }},
+        }},
+    });
+}
+
+fn runCli(arena: std.mem.Allocator, io: Io, args: []const [:0]const u8, map: *const std.process.Environ.Map, out_buf: []u8) !struct { code: u8, out: []const u8 } {
+    var out: Io.Writer = .fixed(out_buf);
+    const code = try run(arena, io, args, map, &out);
+    return .{ .code = code, .out = out.buffered() };
+}
+
+test "run: db keygen, db pack, db update --mirror (flag and Z2_MIRROR_KEY), db status source, db verify" {
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var src_tmp = testing.tmpDir(.{});
+    defer src_tmp.cleanup();
+    var work_tmp = testing.tmpDir(.{});
+    defer work_tmp.cleanup();
+    try buildMirrorFixtureDb(io, src_tmp.dir);
+
+    var src_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const src_path = try std.fmt.bufPrintZ(&src_buf, ".zig-cache/tmp/{s}", .{src_tmp.sub_path});
+    var key_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const key_path = try std.fmt.bufPrintZ(&key_buf, ".zig-cache/tmp/{s}/mirror.key", .{work_tmp.sub_path});
+    var mirror_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const mirror_path = try std.fmt.bufPrintZ(&mirror_buf, ".zig-cache/tmp/{s}/mirror", .{work_tmp.sub_path});
+    var dst_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dst_path = try std.fmt.bufPrintZ(&dst_buf, ".zig-cache/tmp/{s}/db", .{work_tmp.sub_path});
+
+    var map: std.process.Environ.Map = .init(testing.allocator);
+    defer map.deinit();
+    var out_buf: [8192]u8 = undefined;
+
+    // keygen: writes the secret, prints the public key, never overwrites.
+    const keygen = try runCli(arena, io, &.{ "z2", "db", "keygen", "--out", key_path }, &map, &out_buf);
+    try testing.expectEqual(@as(u8, 0), keygen.code);
+    const pk_line = std.mem.indexOf(u8, keygen.out, "public key: ") orelse return error.NoPublicKeyPrinted;
+    const pk_hex = try arena.dupeZ(u8, std.mem.trimEnd(u8, keygen.out[pk_line + "public key: ".len ..], "\n"));
+    try testing.expectEqual(@as(usize, 64), pk_hex.len);
+    var scratch_out: Io.Writer = .fixed(&out_buf);
+    try testing.expectError(error.Usage, run(arena, io, &.{ "z2", "db", "keygen", "--out", key_path }, &map, &scratch_out));
+
+    // pack from the fixture db.
+    const packed_ = try runCli(arena, io, &.{ "z2", "db", "pack", "--db-dir", src_path, "--out", mirror_path, "--sign", key_path }, &map, &out_buf);
+    try testing.expectEqual(@as(u8, 0), packed_.code);
+    try testing.expect(std.mem.indexOf(u8, packed_.out, "packed generation 1") != null);
+    try testing.expect(std.mem.indexOf(u8, packed_.out, "1 shards (1 written, 0 already present)") != null);
+
+    // update --mirror without any key is refused (nothing published).
+    try testing.expectError(error.Usage, run(arena, io, &.{ "z2", "db", "update", "--db-dir", dst_path, "--mirror", mirror_path }, &map, &scratch_out));
+    try testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, try std.fmt.allocPrint(arena, "{s}/CURRENT", .{dst_path}), .{}));
+
+    // A wrong key is rejected with exit 1 and nothing published.
+    const wrong = try runCli(arena, io, &.{ "z2", "db", "update", "--db-dir", dst_path, "--mirror", mirror_path, "--mirror-key", "00" ** 32 }, &map, &out_buf);
+    try testing.expectEqual(@as(u8, 1), wrong.code);
+    try testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, try std.fmt.allocPrint(arena, "{s}/CURRENT", .{dst_path}), .{}));
+
+    // The right key via --mirror-key installs.
+    const installed = try runCli(arena, io, &.{ "z2", "db", "update", "--db-dir", dst_path, "--mirror", mirror_path, "--mirror-key", pk_hex }, &map, &out_buf);
+    try testing.expectEqual(@as(u8, 0), installed.code);
+    try testing.expect(std.mem.indexOf(u8, installed.out, "generation 1 installed from") != null);
+    try testing.expect(std.mem.indexOf(u8, installed.out, "1 downloaded") != null);
+
+    // status shows the source; verify is clean.
+    const status = try runCli(arena, io, &.{ "z2", "db", "status", "--db-dir", dst_path, "--db-max-age", "10000000000" }, &map, &out_buf);
+    try testing.expectEqual(@as(u8, 0), status.code);
+    try testing.expect(std.mem.indexOf(u8, status.out, "source:      mirror ") != null);
+    try testing.expect(std.mem.indexOf(u8, status.out, "(mirror generation 1, key ") != null);
+    const verify = try runCli(arena, io, &.{ "z2", "db", "verify", "--db-dir", dst_path }, &map, &out_buf);
+    try testing.expectEqual(@as(u8, 0), verify.code);
+    try testing.expect(std.mem.indexOf(u8, verify.out, "1 shard(s) checked, 0 corrupt") != null);
+    const src_status = try runCli(arena, io, &.{ "z2", "db", "status", "--db-dir", src_path, "--db-max-age", "10000000000" }, &map, &out_buf);
+    try testing.expect(std.mem.indexOf(u8, src_status.out, "source:      local build") != null);
+
+    // Z2_MIRROR_KEY as the fallback; a second install is a no-op.
+    try map.put("Z2_MIRROR_KEY", pk_hex);
+    const again = try runCli(arena, io, &.{ "z2", "db", "update", "--db-dir", dst_path, "--mirror", mirror_path }, &map, &out_buf);
+    try testing.expectEqual(@as(u8, 0), again.code);
+    try testing.expect(std.mem.indexOf(u8, again.out, "already the mirror's newest") != null);
+
+    // --insecure-mirror installs into a fresh db without any key.
+    try map.put("Z2_MIRROR_KEY", ""); // an empty value counts as unset
+    var dst2_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dst2_path = try std.fmt.bufPrintZ(&dst2_buf, ".zig-cache/tmp/{s}/db2", .{work_tmp.sub_path});
+    const insecure = try runCli(arena, io, &.{ "z2", "db", "update", "--db-dir", dst2_path, "--mirror", mirror_path, "--insecure-mirror" }, &map, &out_buf);
+    try testing.expectEqual(@as(u8, 0), insecure.code);
+    try testing.expect(std.mem.indexOf(u8, insecure.out, "UNVERIFIED") != null);
+
+    // An unreachable mirror is exit 1 with a message, nothing published.
+    var dst3_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dst3_path = try std.fmt.bufPrintZ(&dst3_buf, ".zig-cache/tmp/{s}/db3", .{work_tmp.sub_path});
+    const unreachable_ = try runCli(arena, io, &.{ "z2", "db", "update", "--db-dir", dst3_path, "--mirror", "http://127.0.0.1:1/", "--mirror-key", pk_hex }, &map, &out_buf);
+    try testing.expectEqual(@as(u8, 1), unreachable_.code);
+    try testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, try std.fmt.allocPrint(arena, "{s}/CURRENT", .{dst3_path}), .{}));
 }

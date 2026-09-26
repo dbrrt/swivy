@@ -4,19 +4,53 @@
 //! slot and one private arena per task (Constitution II); the parent
 //! sequences stages and merges after each `group.await`.
 //!
-//! Deviation note (flagged per instructions): design.md §8.3 splits S2
-//! into `K` parse tasks per changed ecosystem, over disjoint
-//! central-directory slices. This file runs S2 as a single task per
-//! ecosystem (`K = 1`) rather than `K = clamp(entries / 2000, 1,
-//! parallel)`: `partition.partitionEntries` already takes an arbitrary
-//! entry slice, so splitting further is a call-site change here, not a
-//! format or API change, and the fixture corpora this wave's tests use
-//! (a handful of advisories per ecosystem) would not exercise the split
-//! meaningfully either way. The parallelism this file *does* exercise and
-//! test — one task per base ecosystem (S1+S2 combined) and one task per
-//! shard (S4) — is where design.md's FR-003 ("download, parse, index and
-//! write of each shard MUST run in its own concurrent task") and SC-002
-//! are actually anchored.
+//! Stage shapes (design.md §8.2–§8.5, §8.9):
+//!
+//! - S1: one task per base ecosystem — conditional fetch into the zip
+//!   cache, then a listing of the zip's central directory (`zipcd.list`,
+//!   O(entries), nothing inflated) into an arena that is freed as soon as
+//!   S2 is done with it.
+//! - S2: each changed ecosystem's listing is split into `K =
+//!   clamp(entries / 2000, 1, parallel)` contiguous slices, one parse task
+//!   per slice on its own fd, writing its own `tmp/<gen>/<slug>/pKK-NNNN.pack`
+//!   files through a fixed pack buffer (`partition.PackWriter`). Slices of
+//!   every ecosystem are pooled, largest first, and run through a bounded
+//!   pool (`runBounded`, on `Io.Select`) that keeps `W2 = min(parallel,
+//!   mem_budget / (pack_buffer + 10 MiB))` tasks in flight with no barrier,
+//!   so small ecosystems are batched with big ones and memory is bounded by
+//!   the pool width, never by the corpus. The parent merges
+//!   each slice's stats, eco counts and pack list after `await` and
+//!   assigns the final eco ids (§8.3's "provisional ids the parent
+//!   renumbers").
+//! - S3 (parent, serial): bytes per sub-bucket summed from the pack
+//!   directories; shard plan per ecosystem.
+//! - S4: one task per shard, reading only its bucket range from each pack,
+//!   through the same bounded pool: shards are sized so that `parallel` of
+//!   them fit the budget (`effective_shard_bytes`, see S3), and
+//!   `W4 = min(parallel, mem_budget / (8 × effective_shard_bytes))` tasks
+//!   at once whose estimated bytes (8 × the larger of the new record bytes
+//!   and the previous shard file an incremental merge reads whole) also
+//!   sum to at most `mem_budget`, so a hot sub-bucket's oversized task
+//!   runs alone instead of beside `W4 - 1` others.
+//!
+//! A slice that fails takes its whole ecosystem down the same path as a
+//! fetch failure: the previous generation's shards are carried forward
+//! with `status = 2` (`appendCarriedForward`).
+//!
+//! Incremental path (design.md §8.7 level 2, spec 008 T004/T005): S1 also
+//! builds the zip's central-directory table (`zent.zig`) and writes it as
+//! `<slug>/entries.zent` beside the shards. When the previous generation
+//! has one for the same ecosystem, S1 diffs the two and, if the diff is
+//! trustworthy (`planIncremental`), S2 inflates only the changed and added
+//! entries, S3 reuses the previous shard plan verbatim, and S4 runs
+//! `incrementalShardTask` per shard: a shard with new records in its
+//! bucket range, or holding a changed/removed advisory (found by scanning
+//! its ADVISORY table), is rebuilt by merging the previous shard's rows —
+//! decoded straight from the shard file, no JSON — minus the dropped
+//! advisories with the new pack records; every other shard is hard-linked.
+//! Anything untrustworthy (no table, a table for a different zip, a
+//! non-reusable plan, too large a diff) falls back to the full parse with
+//! a warning. Carry-forward and the encoding-identity gate are unchanged.
 
 const std = @import("std");
 const Io = std.Io;
@@ -31,6 +65,11 @@ const zipcd = @import("zipcd.zig");
 const partition = @import("partition.zig");
 const shard_writer = @import("shard_writer.zig");
 const publish = @import("publish.zig");
+const zent = @import("zent.zig");
+
+test {
+    _ = zent;
+}
 
 pub const Options = struct {
     base_url: []const u8 = fetch.default_base_url,
@@ -40,9 +79,45 @@ pub const Options = struct {
     ecosystems: []const []const u8,
     parallel: u32 = 4,
     shard_bytes: u64 = 16 * 1024 * 1024,
+    /// design.md §8.4/§8.9 `--mem-budget`: caps how many S2 parse tasks
+    /// (each `pack_buffer_bytes` + ~10 MiB) and S4 shard tasks (each ~3 ×
+    /// `shard_bytes`) run at once, before `parallel` does.
+    mem_budget: u64 = 384 * 1024 * 1024,
+    /// design.md §8.3 `--pack-buffer`: the fixed per-parse-task record
+    /// buffer; a full buffer becomes one pack file.
+    pack_buffer_bytes: u64 = partition.default_pack_buffer_bytes,
     gc_grace_ns: u64 = 10 * std.time.ns_per_min,
     timings: bool = false,
+    /// `shard_writer.PlanOptions.shards_override`: force this many shards
+    /// per freshly planned ecosystem (tests; an incremental update reuses
+    /// the previous plan regardless).
+    shards: ?u32 = null,
+    /// Allow the per-advisory incremental path (design.md §8.7 level 2)
+    /// when the previous generation recorded a central-directory table.
+    incremental: bool = true,
+    /// Above this fraction of touched entries (changed + added + removed
+    /// over the larger listing) an ecosystem is parsed in full instead —
+    /// design.md §8.7's "changed > 30 %" rule; the merge would read and
+    /// rewrite nearly every shard anyway.
+    incremental_max_change_ratio: f32 = 0.30,
 };
+
+/// design.md §8.3: `K = clamp(entries / 2000, 1, parallel)`.
+pub const entries_per_parse_slice: usize = 2000;
+/// design.md §8.9's per-task allowance beyond the pack buffer (index, one
+/// inflated advisory and its JSON tree, the flate window, read buffers).
+const parse_task_overhead_bytes: u64 = 10 * 1024 * 1024;
+/// A shard task's peak memory as a multiple of the record bytes in its
+/// bucket range — measured, not design.md §8.5's `3 ×`: pack bytes, the
+/// decoded records, the build maps/rows, the in-memory body and the
+/// interning tables each hold a copy of most of the data, and the scratch
+/// arena grows geometrically on top (T032: ~18 MB for a 2.2 MB shard).
+const shard_task_bytes_factor: u64 = 8;
+/// The smallest shard size the memory budget may shrink `--shard-bytes`
+/// to before it starts capping S4's width instead (design.md §8.9: "the
+/// wave scheduler caps W and K by the budget before it caps them by core
+/// count").
+const min_effective_shard_bytes: u64 = 4 * 1024 * 1024;
 
 pub const EcosystemOutcome = struct {
     name: []const u8,
@@ -50,6 +125,37 @@ pub const EcosystemOutcome = struct {
     shard_count: u32,
     advisory_count: u32,
     err_name: ?[]const u8 = null,
+    /// True when this ecosystem went through the incremental path.
+    incremental: bool = false,
+    /// `zent.diff` counts (incremental only).
+    changed: u32 = 0,
+    added: u32 = 0,
+    removed: u32 = 0,
+    /// Zip entries this run inflated and parsed for this ecosystem: every
+    /// entry on the full path, `changed + added` on the incremental one.
+    entries_inflated: u32 = 0,
+    /// Shard files written this run (including a rebuild that came out
+    /// byte-identical and was hard-linked by `shard_writer`).
+    shards_rebuilt: u32 = 0,
+    /// Previous shards hard-linked without a rebuild (incremental only).
+    shards_linked: u32 = 0,
+    /// Shards whose ADVISORY table was scanned for dropped ids to decide
+    /// between the two (incremental only).
+    shards_scanned: u32 = 0,
+};
+
+/// Run-wide work counters summed over every ecosystem that was fetched
+/// and built this run (carried-forward ecosystems do no work). These are
+/// what spec 008 SC-002 ("0.1 % changed advisories does under 5 % of a
+/// full build's work") is measured against.
+pub const Work = struct {
+    /// Central-directory entries listed (every entry of every changed zip).
+    zip_entries: u64 = 0,
+    entries_inflated: u64 = 0,
+    shards_rebuilt: u64 = 0,
+    shards_linked: u64 = 0,
+    shards_scanned: u64 = 0,
+    incremental_ecosystems: u32 = 0,
 };
 
 pub const Timings = struct {
@@ -58,6 +164,7 @@ pub const Timings = struct {
     shard_build_ns: u64 = 0,
     publish_ns: u64 = 0,
     ecosystem_tasks: usize = 0,
+    parse_tasks: usize = 0,
     shard_tasks: usize = 0,
 };
 
@@ -68,6 +175,7 @@ pub const Result = struct {
     /// (FR-016: the CLI maps this to exit 1).
     any_failed: bool,
     timings: ?Timings = null,
+    work: Work = .{},
 };
 
 fn nowNs(io: Io) u64 {
@@ -103,19 +211,70 @@ const PrevEco = struct {
     last_modified: ?[]const u8,
     ecos: []const format.EcoRow,
     shards: []const format.ShardRow,
+    /// `BASE_ECO.zent_len`: bytes of `<slug>/entries.zent`, 0 when the
+    /// previous generation (or an older z2) wrote none.
+    zent_len: u32 = 0,
+    /// Whether the previous shard plan can be reused as-is by an
+    /// incremental update (`planReusable`), decided by the parent at S0.
+    plan_reusable: bool = false,
 };
 
-/// Slot a per-ecosystem S1+S2 task writes exclusively (Constitution II).
+/// The incremental path reuses the previous generation's shard files
+/// under their own names, so their headers must already describe the
+/// rows the new manifest will carry: the same base ecosystem id (headers
+/// and manifest rows are cross-checked by `reader.zig` at open), shard
+/// indices equal to their positions, and bucket ranges that tile
+/// `0..1023` in order.
+fn planReusable(pe: PrevEco, base_eco_id: usize) bool {
+    if (pe.row.base_eco_id != base_eco_id or pe.shards.len == 0) return false;
+    var expect_lo: u32 = 0;
+    for (pe.shards, 0..) |srow, k| {
+        if (srow.base_eco_id != base_eco_id or srow.shard_index != k) return false;
+        if (srow.bucket_lo != expect_lo or srow.bucket_hi < srow.bucket_lo) return false;
+        expect_lo = @as(u32, srow.bucket_hi) + 1;
+    }
+    if (expect_lo != partition.sub_bucket_count) return false;
+    for (pe.ecos) |e| if (e.base_eco_id != base_eco_id) return false;
+    return true;
+}
+
+/// What S1 decided for an ecosystem that takes the incremental path.
+const Incremental = struct {
+    prev: PrevEco,
+    /// Ascending id hashes whose previous rows must go: changed + removed.
+    drop_hashes: []const u64,
+    changed: u32,
+    added: u32,
+    removed: u32,
+};
+
+/// Slot a per-ecosystem S1 task writes exclusively (Constitution II).
 const EcoSlot = struct {
     arena: std.heap.ArenaAllocator,
+    /// The central-directory listing's own arena: ~100 bytes per entry,
+    /// only needed until S2 has sliced it, freed right after.
+    entries_arena: std.heap.ArenaAllocator,
     name: []const u8,
     /// Set when the ecosystem's upstream is unchanged or the fetch failed;
-    /// `records`/`fetch_ok` describe the fresh-build case instead.
+    /// `fetch_result`/`entries` describe the fresh-build case instead.
     carry_forward: ?PrevEco = null,
     carry_forward_after_failure: bool = false,
-    records: []partition.Record = &.{},
     fetch_result: ?fetch.Downloaded = null,
+    /// The entries S2 inflates: the whole listing on the full path, the
+    /// changed + added subset on the incremental one.
+    entries: []const zipcd.Entry = &.{},
+    /// The whole listing's size (`BASE_ECO.zip_entry_count`).
+    entry_count: u32 = 0,
+    /// `entries.len` as recorded before the listing arena is freed.
+    inflated: u32 = 0,
+    /// Bytes of the `entries.zent` S1 wrote for this run's listing into
+    /// the claimed generation (0 when none could be written).
+    zent_len: u32 = 0,
+    incremental: ?Incremental = null,
+    /// Merged by the parent from this ecosystem's parse slots after S2.
     stats: partition.Stats = .{},
+    packs: []const partition.PackInfo = &.{},
+    eco_counts: []const shard_writer.EcoCount = &.{},
     err: ?anyerror = null,
 };
 
@@ -123,31 +282,35 @@ fn spawn(group: *Io.Group, io: Io, function: anytype, args: std.meta.ArgsTuple(@
     group.concurrent(io, function, args) catch group.async(io, function, args);
 }
 
-fn ecosystemTask(
-    io: Io,
-    gpa_backing: std.mem.Allocator,
+/// Everything an S1 task needs besides its slot (all read-only, shared
+/// handles are fine to use from several tasks).
+const S1Ctx = struct {
     base_url: []const u8,
     cache_dir: Io.Dir,
-    prev: ?PrevEco,
-    slot: *EcoSlot,
-) void {
-    ecosystemTaskFallible(io, gpa_backing, base_url, cache_dir, prev, slot) catch |err| {
+    /// The generation being built: `<slug>/entries.zent` is written here.
+    claimed_dir: Io.Dir,
+    /// The previous generation, for its `<slug>/entries.zent`.
+    prev_gen_dir: ?Io.Dir,
+    incremental: bool,
+    max_change_ratio: f32,
+};
+
+fn ecosystemTask(io: Io, ctx: S1Ctx, prev: ?PrevEco, slot: *EcoSlot) void {
+    ecosystemTaskFallible(io, ctx, prev, slot) catch |err| {
         slot.err = err;
     };
 }
 
-fn ecosystemTaskFallible(
-    io: Io,
-    gpa_backing: std.mem.Allocator,
-    base_url: []const u8,
-    cache_dir: Io.Dir,
-    prev: ?PrevEco,
-    slot: *EcoSlot,
-) !void {
+/// S1 (design.md §8.2) plus the central-directory listing S2 slices
+/// (§8.3's "the parent lists the zip's central directory once" — done in
+/// this task so the nine listings overlap instead of serialising in the
+/// parent; nothing is inflated here), plus the `.zent` table for the next
+/// update and the diff against the previous one (§8.7 level 2).
+fn ecosystemTaskFallible(io: Io, ctx: S1Ctx, prev: ?PrevEco, slot: *EcoSlot) !void {
     const gpa = slot.arena.allocator();
 
     const cond: fetch.Cond = if (prev) |p| .{ .etag = p.etag, .last_modified = p.last_modified } else .{};
-    const outcome = fetch.fetchEcosystemZip(gpa, io, cache_dir, base_url, slot.name, cond) catch |fetch_err| {
+    const outcome = fetch.fetchEcosystemZip(gpa, io, ctx.cache_dir, ctx.base_url, slot.name, cond) catch |fetch_err| {
         if (prev) |p| {
             slot.carry_forward = p;
             slot.carry_forward_after_failure = true;
@@ -169,25 +332,198 @@ fn ecosystemTaskFallible(
         },
         .downloaded => |dl| {
             slot.fetch_result = dl;
-            const zip_file = try cache_dir.openFile(io, dl.zip_path, .{ .mode = .read_only });
+            const zip_file = try ctx.cache_dir.openFile(io, dl.zip_path, .{ .mode = .read_only });
             defer zip_file.close(io);
             var read_buf: [64 * 1024]u8 = undefined;
             var fr = zip_file.reader(io, &read_buf);
-            const entries = try zipcd.list(gpa, &fr);
+            // List through a real allocator (the growing list frees as it
+            // grows), then keep one exactly-sized copy without the names:
+            // S2 inflates by `raw` offsets alone, and at 400k entries the
+            // listing's names plus list-doubling waste cost ~100 MB across
+            // the nine ecosystems held through S2 — the compact copy is
+            // ~29 MB (`@sizeOf(zipcd.Entry)` per entry).
+            const listed = try zipcd.list(std.heap.smp_allocator, &fr);
+            defer {
+                for (listed) |e| std.heap.smp_allocator.free(e.name);
+                std.heap.smp_allocator.free(listed);
+            }
+            const compact = try slot.entries_arena.allocator().alloc(zipcd.Entry, listed.len);
+            for (listed, compact) |e, *c| c.* = .{ .name = "", .raw = e.raw };
+            slot.entries = compact;
+            slot.entry_count = @intCast(compact.len);
 
-            var out: std.ArrayList(partition.Record) = .empty;
-            try partition.partitionEntries(gpa, gpa_backing, &fr, entries, &out, &slot.stats);
-            slot.records = try out.toOwnedSlice(gpa);
+            // The table for the *next* update, built while the names are
+            // still around; a listing that cannot be tabled (two entries
+            // with one id hash, an entry over 4 GiB) simply gets no table
+            // and the next update parses in full.
+            const table: ?zent.Table = zent.build(std.heap.smp_allocator, listed) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => blk: {
+                    std.log.warn("db update: {s}: central directory is not diffable ({s}); no entries.zent written", .{ slot.name, @errorName(err) });
+                    break :blk null;
+                },
+            };
+            defer if (table) |t| {
+                std.heap.smp_allocator.free(t.entries);
+                std.heap.smp_allocator.free(t.order);
+            };
+            if (table) |t| {
+                var slug_buf: [names.max_name_len]u8 = undefined;
+                var eco_dir = try ctx.claimed_dir.createDirPathOpen(io, ecoSlug(&slug_buf, slot.name), .{});
+                defer eco_dir.close(io);
+                slot.zent_len = zent.write(std.heap.smp_allocator, io, eco_dir, zent.file_name, t.entries, dl.blake3) catch |err| blk: {
+                    std.log.warn("db update: {s}: could not write entries.zent ({s}); the next update will parse in full", .{ slot.name, @errorName(err) });
+                    break :blk 0;
+                };
+            }
+            if (ctx.incremental) if (prev) |p| try planIncremental(io, ctx, p, slot, table, compact);
         },
     }
 }
 
-/// A shard-build task's exclusive slot.
-const ShardSlot = struct {
+/// Decides whether `slot`'s ecosystem can take the incremental path
+/// (design.md §8.7 level 2) and, if so, narrows `slot.entries` to the
+/// changed + added entries and records the drop set. Every reason to
+/// refuse is logged as a warning and leaves the slot on the full path.
+fn planIncremental(io: Io, ctx: S1Ctx, p: PrevEco, slot: *EcoSlot, table: ?zent.Table, compact: []const zipcd.Entry) !void {
+    const smp = std.heap.smp_allocator;
+    var slug_buf: [names.max_name_len]u8 = undefined;
+    const slug = ecoSlug(&slug_buf, slot.name);
+
+    const reason: []const u8 = blk: {
+        if (!p.plan_reusable) break :blk "previous shard plan is not reusable";
+        if (p.zent_len == 0) break :blk "previous generation has no entries.zent";
+        const t = table orelse break :blk "new central directory is not diffable";
+        const prev_gen_dir = ctx.prev_gen_dir orelse break :blk "previous generation directory is unavailable";
+        var prev_eco_dir = prev_gen_dir.openDir(io, slug, .{}) catch break :blk "previous entries.zent cannot be opened";
+        defer prev_eco_dir.close(io);
+        const bytes = prev_eco_dir.readFileAllocOptions(io, zent.file_name, smp, .unlimited, .of(zent.Entry), null) catch break :blk "previous entries.zent cannot be read";
+        defer smp.free(bytes);
+        if (bytes.len != p.zent_len) break :blk "previous entries.zent length differs from the manifest";
+        const parsed = zent.parse(bytes) catch break :blk "previous entries.zent is corrupt";
+        if (!std.mem.eql(u8, &parsed.header.upstream_zip_blake3, &p.row.upstream_zip_blake3)) break :blk "previous entries.zent was built from a different zip";
+
+        const d = try zent.diff(smp, parsed.entries, t.entries);
+        defer {
+            smp.free(d.changed);
+            smp.free(d.added);
+            smp.free(d.removed);
+        }
+        const denom: u64 = @max(@max(parsed.entries.len, t.entries.len), 1);
+        const limit = @as(f64, ctx.max_change_ratio) * @as(f64, @floatFromInt(denom));
+        if (@as(f64, @floatFromInt(d.touched())) > limit) {
+            std.log.warn("db update: {s}: incremental update unavailable ({d} of {d} entries changed, above the {d:.0} % limit); parsing every entry", .{ slot.name, d.touched(), denom, @as(f64, ctx.max_change_ratio) * 100 });
+            return;
+        }
+
+        // The subset to inflate, in listing (zip) order for locality; it
+        // lives in the listing arena like the full listing does.
+        const ea = slot.entries_arena.allocator();
+        const idx = try ea.alloc(u32, d.changed.len + d.added.len);
+        for (d.changed, idx[0..d.changed.len]) |k, *o| o.* = t.order[k];
+        for (d.added, idx[d.changed.len..]) |k, *o| o.* = t.order[k];
+        std.mem.sort(u32, idx, {}, std.sort.asc(u32));
+        const subset = try ea.alloc(zipcd.Entry, idx.len);
+        for (idx, subset) |k, *e| e.* = compact[k];
+
+        // The drop set outlives S2 (S4 needs it): the slot's own arena.
+        const gpa = slot.arena.allocator();
+        const drop = try gpa.alloc(u64, d.changed.len + d.removed.len);
+        for (d.changed, drop[0..d.changed.len]) |k, *h| h.* = t.entries[k].id_hash;
+        @memcpy(drop[d.changed.len..], d.removed);
+        std.mem.sort(u64, drop, {}, std.sort.asc(u64));
+
+        slot.entries = subset;
+        slot.incremental = .{
+            .prev = p,
+            .drop_hashes = drop,
+            .changed = @intCast(d.changed.len),
+            .added = @intCast(d.added.len),
+            .removed = @intCast(d.removed.len),
+        };
+        return;
+    };
+    std.log.warn("db update: {s}: incremental update unavailable ({s}); parsing every entry", .{ slot.name, reason });
+}
+
+/// One S2 parse task's exclusive slot: one contiguous slice of one
+/// ecosystem's central directory, its own packs and counts.
+const ParseSlot = struct {
+    /// Owns what outlives the task: pack infos and eco-count keys.
     arena: std.heap.ArenaAllocator,
+    eco_index: usize,
+    slice_index: u16,
+    entries: []const zipcd.Entry,
+    packs: []const partition.PackInfo = &.{},
+    eco_counts: []const shard_writer.EcoCount = &.{},
+    stats: partition.Stats = .{},
+    err: ?anyerror = null,
+};
+
+fn parseTask(
+    io: Io,
+    gpa_backing: std.mem.Allocator,
+    cache_dir: Io.Dir,
+    pack_dir: Io.Dir,
+    zip_path: []const u8,
+    base_eco: []const u8,
+    pack_buffer_bytes: usize,
+    slot: *ParseSlot,
+) void {
+    parseTaskFallible(io, gpa_backing, cache_dir, pack_dir, zip_path, base_eco, pack_buffer_bytes, slot) catch |err| {
+        slot.err = err;
+    };
+}
+
+/// design.md §8.3: own fd, own pack buffer (from `gpa_backing`, freed
+/// here — never from the slot arena, which outlives the task), own
+/// output files. Peak memory: pack buffer + index + one advisory.
+fn parseTaskFallible(
+    io: Io,
+    gpa_backing: std.mem.Allocator,
+    cache_dir: Io.Dir,
+    pack_dir: Io.Dir,
+    zip_path: []const u8,
+    base_eco: []const u8,
+    pack_buffer_bytes: usize,
+    slot: *ParseSlot,
+) !void {
+    const gpa = slot.arena.allocator();
+    const zip_file = try cache_dir.openFile(io, zip_path, .{ .mode = .read_only });
+    defer zip_file.close(io);
+    var read_buf: [64 * 1024]u8 = undefined;
+    var fr = zip_file.reader(io, &read_buf);
+
+    var writer = try partition.PackWriter.init(gpa_backing, gpa, io, pack_dir, slot.slice_index, pack_buffer_bytes);
+    defer writer.deinit();
+    var counts: partition.EcoCounts = .init(gpa);
+    try partition.partitionSliceToPacks(gpa_backing, &fr, slot.entries, base_eco, &writer, &counts, &slot.stats);
+    slot.packs = try writer.toOwnedPacks();
+
+    const list = try gpa.alloc(shard_writer.EcoCount, counts.count());
+    var it = counts.iterator();
+    var i: usize = 0;
+    while (it.next()) |kv| : (i += 1) list[i] = .{ .name = kv.key_ptr.*, .count = kv.value_ptr.* };
+    slot.eco_counts = list;
+}
+
+/// A shard-build task's exclusive slot. `shard_writer.writeShard` keeps
+/// every byte of scratch in an arena of its own that dies with the call,
+/// so the slot holds only the result.
+const ShardSlot = struct {
     row: format.ShardRow = undefined,
     hard_linked: bool = false,
     err: ?anyerror = null,
+    /// Incremental path: the shard was merged and written (`false` when
+    /// the previous file was hard-linked untouched).
+    rebuilt: bool = false,
+    /// Incremental path: the previous shard's ADVISORY table was scanned
+    /// for dropped ids.
+    scanned: bool = false,
+    /// Incremental path: previous records dropped per position in the
+    /// ecosystem's eco table (parent-allocated, task-written), so the
+    /// parent can keep `ECO.advisory_count` exact.
+    dropped_by_eco: []u32 = &.{},
 };
 
 fn shardTask(opts: shard_writer.WriteShardOptions, slot: *ShardSlot) void {
@@ -197,6 +533,430 @@ fn shardTask(opts: shard_writer.WriteShardOptions, slot: *ShardSlot) void {
     };
     slot.row = result.row;
     slot.hard_linked = result.hard_linked;
+}
+
+/// One incremental S4 task's inputs (design.md §8.7 level 2's "each S4
+/// task additionally reads the previous shard for its bucket range").
+const IncrementalShardArgs = struct {
+    io: Io,
+    /// Backs the task's scratch arena.
+    gpa: std.mem.Allocator,
+    prev_eco_dir: Io.Dir,
+    prev_row: format.ShardRow,
+    drop_hashes: []const u64,
+    packs: shard_writer.PackSource,
+    /// New record bytes in this shard's bucket range (from the pack
+    /// directories); zero means only a dropped advisory can touch it.
+    new_bytes: u64,
+    /// The write options of a fresh build of this shard; `source` is
+    /// replaced with the merged records here.
+    write: shard_writer.WriteShardOptions,
+};
+
+fn incrementalShardTask(a: IncrementalShardArgs, slot: *ShardSlot) void {
+    incrementalShardTaskFallible(a, slot) catch |err| {
+        slot.err = err;
+    };
+}
+
+/// Link or rebuild one shard. Rebuild when the packs have records in its
+/// range or its ADVISORY table holds a dropped id; otherwise hard-link
+/// the previous file and report its manifest row unchanged. A rebuild
+/// merges the previous shard's rows (decoded from the file, minus dropped
+/// advisories and minus any advisory the new packs carry — belt and
+/// braces for an entry whose JSON id differs from its file name) with the
+/// new pack records, through the ordinary `writeShard`, whose own
+/// byte-identical dedup then hard-links when nothing actually changed.
+fn incrementalShardTaskFallible(a: IncrementalShardArgs, slot: *ShardSlot) !void {
+    var scratch: std.heap.ArenaAllocator = .init(a.gpa);
+    defer scratch.deinit();
+    const sa = scratch.allocator();
+    const file_name = a.write.file_name;
+
+    var rebuild = a.new_bytes > 0;
+    if (!rebuild and a.drop_hashes.len > 0) {
+        slot.scanned = true;
+        rebuild = try shardHasDroppedAdvisory(sa, a.io, a.prev_eco_dir, file_name, a.prev_row, a.drop_hashes);
+    }
+    if (!rebuild) {
+        try a.prev_eco_dir.hardLink(file_name, a.write.dir, file_name, a.io, .{});
+        slot.row = a.prev_row;
+        slot.hard_linked = true;
+        return;
+    }
+
+    slot.rebuilt = true;
+    var records: std.ArrayList(partition.Record) = .empty;
+    try readPackRecords(sa, a.io, a.packs, a.write.plan, &records);
+    var new_ids: std.StringHashMap(void) = .init(sa);
+    for (records.items) |r| try new_ids.put(r.advisory_id, {});
+
+    const bytes = try a.prev_eco_dir.readFileAllocOptions(a.io, file_name, sa, .unlimited, .of(format.ShardHeader), null);
+    const view = try ShardBytes.open(bytes, a.prev_row);
+    try decodeShardRecords(sa, view, a.write.eco_table, a.drop_hashes, &new_ids, &records, slot.dropped_by_eco);
+
+    var opts = a.write;
+    opts.source = .{ .records = records.items };
+    const result = try shard_writer.writeShard(opts);
+    slot.row = result.row;
+    slot.hard_linked = result.hard_linked;
+}
+
+/// design.md §8.5 step 1 for the merge: this shard's contiguous byte run
+/// from every pack, decoded zero-copy into `out` (bytes and arrays in
+/// `sa`).
+fn readPackRecords(sa: std.mem.Allocator, io: Io, src: shard_writer.PackSource, plan: shard_writer.ShardPlan, out: *std.ArrayList(partition.Record)) !void {
+    for (src.packs) |p| {
+        const r = p.range(plan.bucket_lo, plan.bucket_hi);
+        if (r.len == 0) continue;
+        const buf = try sa.alloc(u8, @intCast(r.len));
+        const file = try src.dir.openFile(io, p.name, .{ .mode = .read_only });
+        defer file.close(io);
+        const n = try file.readPositionalAll(io, buf, partition.pack_data_off + r.off);
+        if (n != buf.len) return error.CorruptPack;
+        var pos: usize = 0;
+        while (pos < buf.len) {
+            const dec = try partition.decodeRecord(sa, buf[pos..]);
+            try out.append(sa, dec.record);
+            pos += dec.len;
+        }
+    }
+}
+
+/// Reads a previous shard's header, section table, ADVISORY rows and
+/// STRINGS (positional reads of just those byte ranges, never the whole
+/// file) and answers whether any advisory id hashes into `drop`.
+fn shardHasDroppedAdvisory(sa: std.mem.Allocator, io: Io, dir: Io.Dir, file_name: []const u8, row: format.ShardRow, drop: []const u64) !bool {
+    const file = try dir.openFile(io, file_name, .{ .mode = .read_only });
+    defer file.close(io);
+    const head_len = format.shard_section_table_off + format.shard_section_table_len;
+    const head = try sa.alignedAlloc(u8, .of(format.ShardHeader), @intCast(head_len));
+    if (try file.readPositionalAll(io, head, 0) != head.len) return error.CorruptShard;
+    const header = try checkedShardHeader(head, row);
+    const table = std.mem.bytesToValue([format.shard_section_count]format.SectionEntry, head[format.shard_section_table_off..][0..format.shard_section_table_len]);
+
+    const adv_entry = table[@intFromEnum(format.Section.advisory)];
+    const str_entry = table[@intFromEnum(format.Section.strings)];
+    if (adv_entry.off + adv_entry.len > row.file_len or str_entry.off + str_entry.len > row.file_len) return error.CorruptShard;
+    const adv_buf = try sa.alignedAlloc(u8, .of(format.AdvisoryRow), @intCast(adv_entry.len));
+    if (try file.readPositionalAll(io, adv_buf, adv_entry.off) != adv_buf.len) return error.CorruptShard;
+    const str_buf = try sa.alloc(u8, @intCast(str_entry.len));
+    if (try file.readPositionalAll(io, str_buf, str_entry.off) != str_buf.len) return error.CorruptShard;
+
+    const advs = try format.sliceAt(format.AdvisoryRow, adv_buf, 0, header.advisory_count);
+    for (advs) |a| {
+        const id = try format.readString16(str_buf, a.id_off);
+        if (zent.containsHash(drop, zent.idHash(id))) return true;
+    }
+    return false;
+}
+
+/// The header checks `reader.zig` makes at open, on an in-memory copy of
+/// a previous shard's first bytes, against the manifest row the shard is
+/// claimed to be.
+fn checkedShardHeader(head: []align(@alignOf(format.ShardHeader)) const u8, row: format.ShardRow) !format.ShardHeader {
+    if (head.len < @sizeOf(format.ShardHeader)) return error.CorruptShard;
+    const header = std.mem.bytesToValue(format.ShardHeader, head[0..@sizeOf(format.ShardHeader)]);
+    if (!std.mem.eql(u8, header.magic[0..3], "Z2S") or header.magic[3] != format.format_major) return error.CorruptShard;
+    if (header.header_len != @sizeOf(format.ShardHeader)) return error.CorruptShard;
+    if (header.byte_order != format.byte_order_marker) return error.CorruptShard;
+    if (!format.verifyCrc32c(std.mem.asBytes(&header)[0..160], header.header_crc32c)) return error.CorruptShard;
+    if (header.base_eco_id != row.base_eco_id or header.shard_index != row.shard_index) return error.CorruptShard;
+    if (header.bucket_lo != row.bucket_lo or header.bucket_hi != row.bucket_hi) return error.CorruptShard;
+    if (header.file_len != row.file_len or header.built_generation != row.built_generation) return error.CorruptShard;
+    if (!std.mem.eql(u8, &header.body_blake3, &row.body_blake3)) return error.CorruptShard;
+    return header;
+}
+
+/// A whole previous shard file read into memory (the task's arena, so
+/// RSS accounting stays honest — design.md §8.5), verified against its
+/// manifest row including the body BLAKE3, with `reader.ShardView`-style
+/// bounds-checked section access.
+const ShardBytes = struct {
+    bytes: []align(@alignOf(format.ShardHeader)) const u8,
+    header: format.ShardHeader,
+    table: [format.shard_section_count]format.SectionEntry,
+
+    fn open(bytes: []align(@alignOf(format.ShardHeader)) const u8, row: format.ShardRow) !ShardBytes {
+        if (bytes.len < format.shard_body_off or bytes.len != row.file_len) return error.CorruptShard;
+        const header = try checkedShardHeader(bytes, row);
+        if (!format.verifyBlake3(bytes[format.shard_body_off..], header.body_blake3)) return error.CorruptShard;
+        const table = std.mem.bytesToValue([format.shard_section_count]format.SectionEntry, bytes[format.shard_section_table_off..][0..format.shard_section_table_len]);
+        var self: ShardBytes = .{ .bytes = bytes, .header = header, .table = table };
+        inline for (0..12) |i| _ = try self.section(@enumFromInt(i));
+        return self;
+    }
+
+    fn section(self: *const ShardBytes, s: format.Section) format.Error![]const u8 {
+        return format.sectionBytes(self.bytes, &self.table, @intFromEnum(s));
+    }
+};
+
+/// Per-advisory data lifted out of a previous shard's ADVISORY/ALIASES/
+/// STRINGS sections, shared by every record of that advisory.
+const AdvisoryMeta = struct {
+    keep: bool,
+    id: []const u8,
+    aliases: []const []const u8,
+    modified: []const u8,
+    published_unix: u32,
+    summary: ?[]const u8,
+    cvss_vector: ?[]const u8,
+    severity_class: format.SeverityClass,
+    severity_source: format.SeveritySource,
+    cvss_x10: u16,
+};
+
+/// Turns a previous shard's rows back into `partition.Record`s (one per
+/// package × run × advisory: exactly what `shard_writer.Ingest` groups
+/// them into again), appending to `out`, skipping every advisory whose id
+/// hashes into `drop` or appears in `new_ids`, and counting each skipped
+/// record in `dropped_by_eco[position of its eco in eco_table]`. Strings
+/// alias `view.bytes`; arrays come from `sa`. Nothing is inflated or
+/// parsed — this is the "decoded rows → records, no JSON" of design.md
+/// §8.7 level 2.
+fn decodeShardRecords(
+    sa: std.mem.Allocator,
+    view: ShardBytes,
+    eco_table: []const shard_writer.EcoEntry,
+    drop: []const u64,
+    new_ids: *const std.StringHashMap(void),
+    out: *std.ArrayList(partition.Record),
+    dropped_by_eco: []u32,
+) !void {
+    const strings = try view.section(.strings);
+    const names_sec = try view.section(.names);
+    const keys = try view.section(.keys);
+    const lists = try view.section(.lists);
+    const aliases_sec = try view.section(.aliases);
+    const advs = try format.sliceAt(format.AdvisoryRow, try view.section(.advisory), 0, view.header.advisory_count);
+    const pkgs = try format.sliceAt(format.PkgRow, try view.section(.pkg), 0, view.header.package_count);
+    const runs = try format.sliceAt(format.RunRow, try view.section(.runs), 0, view.header.run_count);
+    const ranges = try format.sliceAt(format.RangeRow, try view.section(.ranges), 0, view.header.range_count);
+    const raws = try format.sliceAt(format.RangeRawRow, try view.section(.range_raw), 0, view.header.range_count);
+
+    var eco_pos: std.AutoHashMap(u16, usize) = .init(sa);
+    for (eco_table, 0..) |e, k| try eco_pos.put(e.eco_id, k);
+
+    const meta = try sa.alloc(AdvisoryMeta, advs.len);
+    for (advs, meta) |a, *m| {
+        const id = try format.readString16(strings, a.id_off);
+        const keep = !zent.containsHash(drop, zent.idHash(id)) and !new_ids.contains(id);
+        m.* = .{
+            .keep = keep,
+            .id = id,
+            .aliases = &.{},
+            .modified = "",
+            .published_unix = a.published_unix,
+            .summary = null,
+            .cvss_vector = null,
+            .severity_class = try format.severityClassOf(a.severity_class),
+            .severity_source = try format.severitySourceOf(a.severity_source),
+            .cvss_x10 = a.cvss_x10,
+        };
+        if (!keep) continue;
+        const alias_offs = try format.readAliases(aliases_sec, a.alias_first, a.alias_count);
+        const aliases = try sa.alloc([]const u8, alias_offs.len);
+        for (alias_offs, aliases) |off, *al| al.* = try format.readString16(strings, off);
+        m.aliases = aliases;
+        m.modified = try format.readString16(strings, a.modified_str_off);
+        m.summary = if (a.summary_off != format.absent_offset) try format.readString16(strings, a.summary_off) else null;
+        m.cvss_vector = if (a.cvss_vector_off != format.absent_offset) try format.readString16(strings, a.cvss_vector_off) else null;
+    }
+
+    const shift: u6 = @intCast(64 - format.sub_bucket_bits);
+    for (pkgs) |p| {
+        const name = try format.readString16(names_sec, p.name_off);
+        const run_end = std.math.add(usize, p.run_first, p.run_count) catch return error.CorruptShard;
+        if (run_end > runs.len) return error.CorruptShard;
+        for (runs[p.run_first..run_end]) |run| {
+            const eco_k = eco_pos.get(run.eco_id) orelse return error.CorruptShard;
+            const eco = eco_table[eco_k];
+            const range_end = std.math.add(usize, run.range_first, run.range_count) catch return error.CorruptShard;
+            if (range_end > ranges.len) return error.CorruptShard;
+            const rs = ranges[run.range_first..range_end];
+            const rr = raws[run.range_first..range_end];
+            var i: usize = 0;
+            while (i < rs.len) {
+                var j = i + 1;
+                while (j < rs.len and rs[j].advisory_idx == rs[i].advisory_idx) j += 1;
+                const adv_idx = rs[i].advisory_idx;
+                if (adv_idx >= meta.len) return error.CorruptShard;
+                const m = meta[adv_idx];
+                if (!m.keep) {
+                    if (eco_k < dropped_by_eco.len) dropped_by_eco[eco_k] += 1;
+                    i = j;
+                    continue;
+                }
+                const rows = try sa.alloc(partition.Row, j - i);
+                for (rs[i..j], rr[i..j], rows) |r, raw, *row| row.* = try decodeShardRow(sa, r, raw, strings, keys, lists);
+                try out.append(sa, .{
+                    .name_hash = p.name_hash,
+                    .sub_bucket = @intCast(p.name_hash >> shift),
+                    .eco_string = eco.name,
+                    .base_eco = partition.baseEcoOf(eco.name),
+                    .name = name,
+                    .advisory_id = m.id,
+                    .aliases = m.aliases,
+                    .modified = m.modified,
+                    .published_unix = m.published_unix,
+                    .summary = m.summary,
+                    .cvss_vector = m.cvss_vector,
+                    .severity_class = m.severity_class,
+                    .severity_source = m.severity_source,
+                    .cvss_x10 = m.cvss_x10,
+                    .rows = rows,
+                });
+                i = j;
+            }
+        }
+    }
+}
+
+/// One RANGE row (+ its RANGE_RAW twin) back to the `partition.Row`
+/// `shard_writer` built it from. Exact-version lists keep only their keys
+/// on disk (raw-fallback members were never stored), so their `raw` text
+/// comes back empty — `writeShard` never reads it.
+fn decodeShardRow(sa: std.mem.Allocator, r: format.RangeRow, raw: format.RangeRawRow, strings: []const u8, keys: []const u8, lists: []const u8) !partition.Row {
+    const kind = try format.rangeKindOf(r.kind);
+    const scheme = try scheme_mod.fromByte(r.scheme);
+    const lo_is_raw = r.flags & format.range_flag_lo_is_raw_string != 0;
+    const hi_is_raw = r.flags & format.range_flag_hi_is_raw_string != 0;
+    var row: partition.Row = .{
+        .kind = kind,
+        .scheme = scheme,
+        .lo_raw = if (raw.lo_str != format.absent_offset) try format.readString16(strings, raw.lo_str) else null,
+        .hi_raw = if (raw.hi_str != format.absent_offset) try format.readString16(strings, raw.hi_str) else null,
+        .lo_is_raw_fallback = lo_is_raw,
+        .hi_is_raw_fallback = hi_is_raw,
+    };
+    if (!lo_is_raw and r.lo_key != format.absent_offset) row.lo_key = try format.readKey8(keys, r.lo_key);
+    switch (kind) {
+        .fixed, .last_affected, .limit => {
+            if (!hi_is_raw and r.hi_key != format.absent_offset) row.hi_key = try format.readKey8(keys, r.hi_key);
+        },
+        .exact_list => {
+            const offs = try format.readList(lists, r.hi_key);
+            const exact = try sa.alloc(partition.ExactVersion, offs.len);
+            for (offs, exact) |off, *ev| ev.* = .{ .raw = "", .key = try format.readKey8(keys, off) };
+            row.exact_versions = exact;
+        },
+        .open => {},
+    }
+    return row;
+}
+
+/// A bounded task pool with no barrier: at most `width` tasks in flight
+/// and, when `budget` is given, at most `budget.bytes` of their summed
+/// `budget.weights` (a task heavier than the whole budget runs alone), the
+/// parent awaits whichever finishes first (`Io.Select`) and admits the
+/// next, so memory stays within the budget (design.md §8.9) while no core
+/// idles waiting for a wave's slowest member. `spawnFn(pool, ctx, i)`
+/// starts task `i` of `n` through `poolSpawn(pool, i, ...)`, whose result
+/// carries `i` back so the task's weight can be released; every task
+/// still owns its slot exclusively.
+const Done = union(enum) { done: u32 };
+const Pool = Io.Select(Done);
+
+const Budget = struct {
+    bytes: u64,
+    /// Per task, indexed like `spawnFn`'s `i`.
+    weights: []const u64,
+};
+
+fn poolSpawn(pool: *Pool, index: usize, function: anytype, args: std.meta.ArgsTuple(@TypeOf(function))) void {
+    const Wrap = struct {
+        fn run(idx: u32, a: @TypeOf(args)) u32 {
+            @call(.auto, function, a);
+            return idx;
+        }
+    };
+    const idx: u32 = @intCast(index);
+    pool.concurrent(.done, Wrap.run, .{ idx, args }) catch pool.async(.done, Wrap.run, .{ idx, args });
+}
+
+fn runBounded(io: Io, gpa: std.mem.Allocator, width: usize, budget: ?Budget, n: usize, ctx: anytype, comptime spawnFn: fn (*Pool, @TypeOf(ctx), usize) void) !void {
+    if (n == 0) return;
+    if (budget) |b| std.debug.assert(b.weights.len == n);
+    const buf = try gpa.alloc(Done, n);
+    defer gpa.free(buf);
+    var pool: Pool = .init(io, buf);
+    defer pool.cancelDiscard();
+    var next: usize = 0;
+    var in_flight: usize = 0;
+    var in_flight_bytes: u64 = 0;
+    while (true) {
+        // Admit as many tasks as the width and the budget allow; the
+        // first task in flight is always admitted, however heavy.
+        while (next < n and in_flight < width) {
+            if (budget) |b| {
+                if (in_flight > 0 and in_flight_bytes + b.weights[next] > b.bytes) break;
+                in_flight_bytes += b.weights[next];
+            }
+            spawnFn(&pool, ctx, next);
+            next += 1;
+            in_flight += 1;
+        }
+        if (in_flight == 0) break;
+        const done = try pool.await();
+        in_flight -= 1;
+        if (budget) |b| in_flight_bytes -= b.weights[done.done];
+    }
+}
+
+test "runBounded: runs every task, never more than `width` at once, never over the byte budget" {
+    const gpa = std.testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const State = struct {
+        ran: [37]bool = @splat(false),
+        live: std.atomic.Value(u32) = .init(0),
+        peak: std.atomic.Value(u32) = .init(0),
+        weights: [37]u64 = @splat(3),
+        live_bytes: std.atomic.Value(u64) = .init(0),
+        peak_bytes: std.atomic.Value(u64) = .init(0),
+        fn task(self: *@This(), i: usize) void {
+            const now = self.live.fetchAdd(1, .seq_cst) + 1;
+            _ = self.peak.fetchMax(now, .seq_cst);
+            const bytes = self.live_bytes.fetchAdd(self.weights[i], .seq_cst) + self.weights[i];
+            _ = self.peak_bytes.fetchMax(bytes, .seq_cst);
+            self.ran[i] = true;
+            _ = self.live_bytes.fetchSub(self.weights[i], .seq_cst);
+            _ = self.live.fetchSub(1, .seq_cst);
+        }
+        fn spawn(pool: *Pool, self: *@This(), i: usize) void {
+            poolSpawn(pool, i, task, .{ self, i });
+        }
+    };
+    var st: State = .{};
+    try runBounded(io, gpa, 4, null, st.ran.len, &st, State.spawn);
+    for (st.ran) |r| try std.testing.expect(r);
+    try std.testing.expect(st.peak.load(.seq_cst) <= 4);
+
+    // Weighted: 8 wide, but 3-byte tasks under a 7-byte budget admit two
+    // at a time; a 20-byte task (over the whole budget) still runs, alone.
+    var wst: State = .{};
+    wst.weights[0] = 20;
+    try runBounded(io, gpa, 8, .{ .bytes = 7, .weights = &wst.weights }, wst.ran.len, &wst, State.spawn);
+    for (wst.ran) |r| try std.testing.expect(r);
+    try std.testing.expect(wst.peak.load(.seq_cst) <= 2);
+    try std.testing.expect(wst.peak_bytes.load(.seq_cst) <= 20);
+}
+
+/// design.md §8.9's pool width: how many tasks of `per_task_bytes` fit
+/// the memory budget, capped by `parallel`, never below one.
+fn waveWidth(parallel: u32, mem_budget: u64, per_task_bytes: u64) usize {
+    const by_budget: u64 = @max(1, mem_budget / @max(1, per_task_bytes));
+    return @intCast(@max(1, @min(@as(u64, @max(1, parallel)), by_budget)));
+}
+
+test "waveWidth: budget caps before parallel does, never below one" {
+    const mib = 1024 * 1024;
+    try std.testing.expectEqual(@as(usize, 8), waveWidth(8, 384 * mib, 26 * mib));
+    try std.testing.expectEqual(@as(usize, 14), waveWidth(64, 384 * mib, 26 * mib));
+    try std.testing.expectEqual(@as(usize, 1), waveWidth(8, 1 * mib, 26 * mib));
+    try std.testing.expectEqual(@as(usize, 1), waveWidth(0, 384 * mib, 26 * mib));
 }
 
 /// Publishes one base ecosystem's *previous* generation's shards into the
@@ -224,10 +984,12 @@ fn appendCarriedForward(
     pe: PrevEco,
     status: format.BaseEcoStatus,
     bases: *std.ArrayList(publish.BaseEcoInput),
+    zent_lens: *std.ArrayList(u32),
     outcomes: *std.ArrayList(EcosystemOutcome),
 ) !void {
     var slug_buf: [names.max_name_len]u8 = undefined;
     const slug = ecoSlug(&slug_buf, name);
+    var zent_len: u32 = 0;
     // Wipe any files this generation's own (now-abandoned) build already
     // wrote for this ecosystem before hard-linking the previous
     // generation's shards in under the same names: a shard-build failure
@@ -254,6 +1016,16 @@ fn appendCarriedForward(
             const fname = shardFileName(&fbuf, srow.shard_index);
             try prev_eco_dir.hardLink(fname, eco_dir, fname, io, .{});
         }
+        // The previous central-directory table describes exactly these
+        // shards' zip, so it travels with them (a missing one just means
+        // the next update parses this ecosystem in full).
+        if (pe.zent_len > 0) {
+            if (prev_eco_dir.hardLink(zent.file_name, eco_dir, zent.file_name, io, .{})) {
+                zent_len = pe.zent_len;
+            } else |err| {
+                std.log.warn("db update: {s}: could not carry entries.zent forward ({s})", .{ name, @errorName(err) });
+            }
+        }
     }
 
     const eco_inputs = try wgpa.alloc(publish.EcoInput, pe.ecos.len);
@@ -279,6 +1051,7 @@ fn appendCarriedForward(
         .ecos = eco_inputs,
         .shards = pe.shards,
     });
+    try zent_lens.append(wgpa, zent_len);
     try outcomes.append(wgpa, .{ .name = name, .status = status, .shard_count = @intCast(pe.shards.len), .advisory_count = pe.row.advisory_count });
 }
 
@@ -302,7 +1075,6 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
     const wgpa = work_arena.allocator();
 
     var timings: Timings = .{};
-    const t_total_start = Io.Clock.awake.now(io);
 
     const lock = try publish.acquireUpdateLock(io, db_dir);
     defer publish.releaseUpdateLock(io, lock);
@@ -314,10 +1086,14 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
     };
     var prev_manifest_bytes: ?[]align(@alignOf(format.ManifestHeader)) u8 = null;
     var prev_manifest: ?manifest_mod.Manifest = null;
+    // Kept open through S4: the incremental path reads the previous
+    // `entries.zent` (S1) and shard files (S4) from it.
+    var prev_gen_dir: ?Io.Dir = null;
+    defer if (prev_gen_dir) |*d| d.close(io);
     if (prev_current) |cur| {
         var name_buf: [current_mod.gen_dir_name_len]u8 = undefined;
-        var gen_dir = try db_dir.openDir(io, current_mod.formatGenDir(&name_buf, cur.generation), .{ .iterate = true });
-        defer gen_dir.close(io);
+        const gen_dir = try db_dir.openDir(io, current_mod.formatGenDir(&name_buf, cur.generation), .{ .iterate = true });
+        prev_gen_dir = gen_dir;
         // 8-byte aligned so `manifest_mod.parse`'s bounds/alignment-checked
         // accessors don't reject a plain-heap-allocated buffer (see
         // `publish.zig`'s `readManifestBytes` for the full explanation).
@@ -379,6 +1155,7 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
                     .last_modified = last_modified,
                     .ecos = pm.ecos[row.eco_first..][0..row.eco_count],
                     .shards = pm.shards[row.shard_first..][0..row.shard_count],
+                    .zent_len = row.zent_len,
                 });
             }
         }
@@ -395,63 +1172,162 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
     var cache_dir = try db_dir.createDirPathOpen(io, "cache", .{});
     defer cache_dir.close(io);
 
-    // S1 + S2: one task per base ecosystem.
+    // S1: one task per base ecosystem (fetch + central-directory listing).
     const t_fetch_start = Io.Clock.awake.now(io);
     const slots = try wgpa.alloc(EcoSlot, opts.ecosystems.len);
     defer wgpa.free(slots);
-    for (slots, opts.ecosystems) |*s, name| s.* = .{ .arena = .init(std.heap.smp_allocator), .name = name };
-    defer for (slots) |*s| s.arena.deinit();
+    for (slots, opts.ecosystems) |*s, name| s.* = .{ .arena = .init(std.heap.smp_allocator), .entries_arena = .init(std.heap.smp_allocator), .name = name };
+    defer for (slots) |*s| {
+        s.entries_arena.deinit();
+        s.arena.deinit();
+    };
 
     {
+        const s1_ctx: S1Ctx = .{
+            .base_url = opts.base_url,
+            .cache_dir = cache_dir,
+            .claimed_dir = claimed.dir,
+            .prev_gen_dir = prev_gen_dir,
+            .incremental = opts.incremental,
+            .max_change_ratio = opts.incremental_max_change_ratio,
+        };
         var group: Io.Group = .init;
-        for (slots, opts.ecosystems) |*s, name| {
-            spawn(&group, io, ecosystemTask, .{ io, std.heap.smp_allocator, opts.base_url, cache_dir, prev_by_name.get(name), s });
+        for (slots, opts.ecosystems, 0..) |*s, name, i| {
+            var prev = prev_by_name.get(name);
+            if (prev) |*p| p.plan_reusable = planReusable(p.*, i);
+            spawn(&group, io, ecosystemTask, .{ io, s1_ctx, prev, s });
         }
         try group.await(io);
     }
     timings.fetch_ns = elapsedNs(io, t_fetch_start);
     timings.ecosystem_tasks = slots.len;
 
-    // `partition.zig` deliberately has no notion of "which base ecosystem's
-    // zip is this" (its file doc: one `Record`'s own `base_eco` is derived
-    // purely from that *affected[] entry's* own ecosystem string) — an
-    // advisory whose `affected[]` spans several ecosystems appears with
-    // every one of its entries in *every* base ecosystem's own `all.zip`
-    // (design.md §4.1: "written into each base ecosystem's shards"; spec's
-    // Edge Cases: "An advisory affecting multiple ecosystems lands in each
-    // relevant shard"). Left unfiltered, this ecosystem's own shard build
-    // would also absorb every *other* ecosystem's entries from that same
-    // shared advisory file — e.g. Alpine's zip containing a GHSA whose
-    // `affected[]` also names a Debian package would hand a `"Debian:12"`-
-    // flavoured record straight into `buildEcoTable(base_eco_id =
-    // <Alpine's id>, ...)`, mislabelling it, merging its runs into
-    // whichever PKG row that name happens to share, and — since ECO rows
-    // are looked up by name across the *whole* manifest at `Db.open`
-    // (`reader.zig`'s `eco_by_name`) with no base-ecosystem
-    // disambiguation — silently shadowing the genuine `"Debian:12"` ECO
-    // row Debian's own (correctly filtered) shard build produces,
-    // whichever ecosystem happens to be assembled later. Filtering each
-    // ecosystem's records down to `rec.base_eco == s.name` here, once,
-    // before either S3 (`buildEcoTable`/`planShards`) or S4
-    // (`shard_writer.writeShard`) ever see them, is what actually
-    // implements that spec sentence: this ecosystem's shards get only the
-    // affected-entries whose own ecosystem string truly belongs to it.
-    for (slots) |*s| {
+    // S2: K parse slices per changed ecosystem through a bounded pool. Packs
+    // go to `tmp/<gen>/<slug>/` (design.md §3.6); the whole `tmp/<gen>/`
+    // tree is removed once S4 no longer needs it (and again by
+    // `publish.zig`'s P4 / `gc` on any path that skips this one).
+    const t_partition_start = Io.Clock.awake.now(io);
+    var tmp_gen_buf: ["tmp/".len + current_mod.gen_dir_name_len]u8 = undefined;
+    const tmp_gen_path = blk: {
+        var gbuf: [current_mod.gen_dir_name_len]u8 = undefined;
+        const gen_name = current_mod.formatGenDir(&gbuf, claimed.generation);
+        break :blk std.fmt.bufPrint(&tmp_gen_buf, "tmp/{s}", .{gen_name["gen-".len..]}) catch unreachable;
+    };
+    var pack_dirs = try wgpa.alloc(?Io.Dir, slots.len);
+    defer wgpa.free(pack_dirs);
+    @memset(pack_dirs, null);
+    defer {
+        for (pack_dirs) |d| if (d) |dd| dd.close(io);
+        db_dir.deleteTree(io, tmp_gen_path) catch {};
+        // Another live builder may own an entry under `tmp/` (not while we
+        // hold `UPDATE.lock`, but a dead one's leftovers are `gc`'s job);
+        // only an empty `tmp/` goes.
+        db_dir.deleteDir(io, "tmp") catch {};
+    }
+
+    var parse_slots: std.ArrayList(ParseSlot) = .empty;
+    defer parse_slots.deinit(wgpa);
+    defer for (parse_slots.items) |*ps| ps.arena.deinit();
+    for (slots, 0..) |*s, i| {
         if (s.err != null or s.carry_forward != null) continue;
-        var filtered: std.ArrayList(partition.Record) = .empty;
-        for (s.records) |rec| {
-            if (std.mem.eql(u8, rec.base_eco, s.name)) try filtered.append(wgpa, rec);
+        var slug_buf: [names.max_name_len]u8 = undefined;
+        var path_buf: [tmp_gen_buf.len + 1 + names.max_name_len]u8 = undefined;
+        const path = try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ tmp_gen_path, ecoSlug(&slug_buf, s.name) });
+        pack_dirs[i] = try db_dir.createDirPathOpen(io, path, .{});
+
+        const n = s.entries.len;
+        const k: usize = @max(1, @min(@as(usize, @max(1, opts.parallel)), n / entries_per_parse_slice));
+        const per = (n + k - 1) / k;
+        var start: usize = 0;
+        var slice_index: u16 = 0;
+        while (start < n or slice_index == 0) : (slice_index += 1) {
+            const end = @min(n, start + @max(per, 1));
+            try parse_slots.append(wgpa, .{
+                .arena = .init(std.heap.smp_allocator),
+                .eco_index = i,
+                .slice_index = slice_index,
+                .entries = s.entries[start..end],
+            });
+            start = end;
+            if (n == 0) break;
         }
-        s.records = try filtered.toOwnedSlice(wgpa);
+    }
+    // Largest slices first, so the pool's tail (the last tasks to start)
+    // is made of the small ones.
+    std.mem.sort(ParseSlot, parse_slots.items, {}, struct {
+        fn lessThan(_: void, a: ParseSlot, b: ParseSlot) bool {
+            return a.entries.len > b.entries.len;
+        }
+    }.lessThan);
+
+    const w2 = waveWidth(opts.parallel, opts.mem_budget, opts.pack_buffer_bytes + parse_task_overhead_bytes);
+    {
+        const Ctx = struct {
+            io: Io,
+            cache_dir: Io.Dir,
+            pack_dirs: []const ?Io.Dir,
+            slots: []EcoSlot,
+            parse_slots: []ParseSlot,
+            pack_buffer_bytes: usize,
+            fn spawnOne(pool: *Pool, c: @This(), i: usize) void {
+                const ps = &c.parse_slots[i];
+                const s = &c.slots[ps.eco_index];
+                poolSpawn(pool, i, parseTask, .{ c.io, std.heap.smp_allocator, c.cache_dir, c.pack_dirs[ps.eco_index].?, s.fetch_result.?.zip_path, s.name, c.pack_buffer_bytes, ps });
+            }
+        };
+        const ctx: Ctx = .{ .io = io, .cache_dir = cache_dir, .pack_dirs = pack_dirs, .slots = slots, .parse_slots = parse_slots.items, .pack_buffer_bytes = @intCast(opts.pack_buffer_bytes) };
+        try runBounded(io, wgpa, w2, null, parse_slots.items.len, ctx, Ctx.spawnOne);
+    }
+    timings.parse_tasks = parse_slots.items.len;
+
+    // Merge each ecosystem's slices (parent, after await): stats, packs,
+    // and the exact-ecosystem counts whose provisional per-task identity
+    // becomes one manifest-wide id in S3. The listings are done with.
+    {
+        var merged_counts = try wgpa.alloc(?std.StringHashMap(u32), slots.len);
+        @memset(merged_counts, null);
+        var pack_lists = try wgpa.alloc(std.ArrayList(partition.PackInfo), slots.len);
+        @memset(pack_lists, .empty);
+        for (parse_slots.items) |*ps| {
+            const s = &slots[ps.eco_index];
+            if (ps.err) |err| {
+                if (s.err == null) s.err = err;
+                continue;
+            }
+            s.stats.add(ps.stats);
+            try pack_lists[ps.eco_index].appendSlice(wgpa, ps.packs);
+            if (merged_counts[ps.eco_index] == null) merged_counts[ps.eco_index] = .init(wgpa);
+            const m = &merged_counts[ps.eco_index].?;
+            for (ps.eco_counts) |c| {
+                const gop = try m.getOrPut(c.name);
+                if (!gop.found_existing) gop.value_ptr.* = 0;
+                gop.value_ptr.* += c.count;
+            }
+        }
+        for (slots, 0..) |*s, i| {
+            s.inflated = @intCast(s.entries.len);
+            s.entries = &.{};
+            _ = s.entries_arena.reset(.free_all);
+            if (s.err != null or s.carry_forward != null) continue;
+            s.packs = pack_lists[i].items;
+            if (merged_counts[i]) |*m| {
+                const list = try wgpa.alloc(shard_writer.EcoCount, m.count());
+                var it = m.iterator();
+                var j: usize = 0;
+                while (it.next()) |kv| : (j += 1) list[j] = .{ .name = kv.key_ptr.*, .count = kv.value_ptr.* };
+                s.eco_counts = list;
+            }
+        }
     }
 
     // S3: assign global eco ids + plan shards (parent, serial).
-    const t_plan_start = Io.Clock.awake.now(io);
     const EcoPlan = struct {
         base_eco_id: u16,
         name: []const u8,
         eco_table: []shard_writer.EcoEntry,
         plans: []shard_writer.ShardPlan,
+        bucket_bytes: shard_writer.BucketBytes,
+        slots: []ShardSlot,
     };
     var eco_plans = try wgpa.alloc(?EcoPlan, slots.len);
     defer wgpa.free(eco_plans);
@@ -465,22 +1341,65 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
         break :blk @intCast(max_id);
     };
 
-    var total_shard_tasks: usize = 0;
+    // Shards are sized so `parallel` of them fit the memory budget at
+    // once (smaller shards keep S4 as wide as the core count); only below
+    // `min_effective_shard_bytes` does the budget narrow S4 instead.
+    const effective_shard_bytes: u64 = @max(
+        @min(opts.shard_bytes, min_effective_shard_bytes),
+        @min(opts.shard_bytes, opts.mem_budget / (shard_task_bytes_factor * @max(1, opts.parallel))),
+    );
+    // `bytes`: new record bytes in the shard's bucket range (an incremental
+    // task rebuilds when this is non-zero). `weight`: what the task will
+    // hold in memory — the same, or the previous shard file it merges,
+    // whichever is larger — used to order the pool and to size its width.
+    const ShardTask = struct { eco_index: usize, shard_index: usize, bytes: u64, weight: u64 };
+    var shard_tasks: std.ArrayList(ShardTask) = .empty;
+    defer shard_tasks.deinit(wgpa);
     for (slots, 0..) |*s, i| {
         if (s.err != null or s.carry_forward != null) continue;
-        const eco_result = try shard_writer.buildEcoTable(wgpa, @intCast(i), s.records, next_eco_id);
-        next_eco_id = eco_result.next_eco_id;
-        const plans = try shard_writer.planShards(wgpa, s.records, .{ .shard_bytes = opts.shard_bytes, .cpu_count = opts.parallel });
-        eco_plans[i] = .{ .base_eco_id = @intCast(i), .name = s.name, .eco_table = eco_result.entries, .plans = plans };
-        total_shard_tasks += plans.len;
+        const bucket_bytes = shard_writer.bucketBytesOfPacks(s.packs);
+        var eco_table: []shard_writer.EcoEntry = undefined;
+        var plans: []shard_writer.ShardPlan = undefined;
+        if (s.incremental) |inc| {
+            // The previous eco ids stay (hard-linked shards' RUN rows name
+            // them); strings first seen this run get fresh ids. Counts
+            // are previous + new for now, minus what S4 drops (below).
+            const merged = try mergeEcoTable(wgpa, @intCast(i), prev_manifest.?, inc.prev.ecos, s.eco_counts, next_eco_id);
+            eco_table = merged.entries;
+            next_eco_id = merged.next_eco_id;
+            plans = try wgpa.alloc(shard_writer.ShardPlan, inc.prev.shards.len);
+            for (inc.prev.shards, plans) |srow, *pl| pl.* = .{ .bucket_lo = srow.bucket_lo, .bucket_hi = srow.bucket_hi };
+        } else {
+            const eco_result = try shard_writer.buildEcoTable(wgpa, @intCast(i), s.eco_counts, next_eco_id);
+            next_eco_id = eco_result.next_eco_id;
+            eco_table = eco_result.entries;
+            plans = try shard_writer.planShards(wgpa, &bucket_bytes, .{ .shard_bytes = effective_shard_bytes, .cpu_count = opts.parallel, .shards_override = opts.shards });
+        }
+        const shard_slots = try wgpa.alloc(ShardSlot, plans.len);
+        @memset(shard_slots, .{});
+        if (s.incremental != null) for (shard_slots) |*sl| {
+            sl.dropped_by_eco = try wgpa.alloc(u32, eco_table.len);
+            @memset(sl.dropped_by_eco, 0);
+        };
+        eco_plans[i] = .{ .base_eco_id = @intCast(i), .name = s.name, .eco_table = eco_table, .plans = plans, .bucket_bytes = bucket_bytes, .slots = shard_slots };
+        for (plans, 0..) |sp, shard_index| {
+            var bytes: u64 = 0;
+            for (sp.bucket_lo..@as(usize, sp.bucket_hi) + 1) |b| bytes += bucket_bytes[b];
+            var weight = bytes;
+            if (s.incremental) |inc| weight = @max(weight, inc.prev.shards[shard_index].file_len);
+            try shard_tasks.append(wgpa, .{ .eco_index = i, .shard_index = shard_index, .bytes = bytes, .weight = weight });
+        }
     }
+    timings.partition_ns = elapsedNs(io, t_partition_start);
 
-    // S4: one task per shard, across every changed ecosystem.
+    // S4: one task per shard across every changed ecosystem, largest
+    // first, through the memory-budgeted pool (design.md §8.4's `W`).
     const t_shard_start = Io.Clock.awake.now(io);
-    var shard_slots = try wgpa.alloc(ShardSlot, total_shard_tasks);
-    defer wgpa.free(shard_slots);
-    for (shard_slots) |*sl| sl.* = .{ .arena = .init(std.heap.smp_allocator) };
-    defer for (shard_slots) |*sl| sl.arena.deinit();
+    std.mem.sort(ShardTask, shard_tasks.items, {}, struct {
+        fn lessThan(_: void, a: ShardTask, b: ShardTask) bool {
+            return a.weight > b.weight;
+        }
+    }.lessThan);
 
     // Deviation note: the within-rebuild hard-link dedup
     // (`shard_writer.WriteShardOptions.previous`, design.md §7.2 case 2 —
@@ -496,62 +1415,122 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
     defer wgpa.free(eco_dirs);
     @memset(eco_dirs, null);
     defer for (eco_dirs) |d| if (d) |dd| dd.close(io);
+    var prev_eco_dirs = try wgpa.alloc(?Io.Dir, slots.len);
+    defer wgpa.free(prev_eco_dirs);
+    @memset(prev_eco_dirs, null);
+    defer for (prev_eco_dirs) |d| if (d) |dd| dd.close(io);
+    for (slots, 0..) |*s, i| {
+        if (eco_plans[i] == null) continue;
+        var slug_buf: [names.max_name_len]u8 = undefined;
+        const slug = ecoSlug(&slug_buf, s.name);
+        eco_dirs[i] = try claimed.dir.createDirPathOpen(io, slug, .{});
+        if (s.incremental != null) prev_eco_dirs[i] = try prev_gen_dir.?.openDir(io, slug, .{});
+    }
 
+    // A reused previous plan (incremental path: shards sized by an earlier
+    // run's `--parallel`/`--shard-bytes`) or a hot sub-bucket (one
+    // package name with thousands of advisories — Ubuntu's kernel) makes
+    // a task far bigger than `effective_shard_bytes`, and largest-first
+    // ordering would start `w4` such tasks together (2.4 GB measured on
+    // the real corpus at `--parallel 4`). So the pool is byte-budgeted:
+    // `w4` is the count cap and `task_bytes` (the 8× estimate per task)
+    // must sum to at most `mem_budget` in flight; a task heavier than the
+    // whole budget runs alone (design.md §8.9).
+    const w4 = waveWidth(opts.parallel, opts.mem_budget, shard_task_bytes_factor * effective_shard_bytes);
+    const task_bytes = try wgpa.alloc(u64, shard_tasks.items.len);
+    defer wgpa.free(task_bytes);
+    for (shard_tasks.items, task_bytes) |t, *b| b.* = shard_task_bytes_factor * @max(t.weight, 1);
     {
-        var group: Io.Group = .init;
-        var slot_idx: usize = 0;
-        for (slots, 0..) |*s, i| {
-            const plan = eco_plans[i] orelse continue;
-            var slug_buf: [names.max_name_len]u8 = undefined;
-            const slug = ecoSlug(&slug_buf, s.name);
-            const eco_dir = try claimed.dir.createDirPathOpen(io, slug, .{});
-            eco_dirs[i] = eco_dir;
-
-            for (plan.plans, 0..) |sp, shard_index| {
+        const Ctx = struct {
+            io: Io,
+            wgpa: std.mem.Allocator,
+            slots: []EcoSlot,
+            eco_plans: []const ?EcoPlan,
+            eco_dirs: []const ?Io.Dir,
+            prev_eco_dirs: []const ?Io.Dir,
+            pack_dirs: []const ?Io.Dir,
+            tasks: []const ShardTask,
+            generation: u64,
+            fn spawnOne(pool: *Pool, c: @This(), i: usize) void {
+                const st = c.tasks[i];
+                const s = &c.slots[st.eco_index];
+                const plan = c.eco_plans[st.eco_index].?;
                 var file_name_buf: [shard_file_name_len]u8 = undefined;
-                const file_name = shardFileName(&file_name_buf, @intCast(shard_index));
-
+                const file_name = shardFileName(&file_name_buf, @intCast(st.shard_index));
                 const shard_opts: shard_writer.WriteShardOptions = .{
                     .gpa = std.heap.smp_allocator,
-                    .io = io,
-                    .dir = eco_dir,
-                    .file_name = try wgpa.dupe(u8, file_name),
+                    .io = c.io,
+                    .dir = c.eco_dirs[st.eco_index].?,
+                    .file_name = c.wgpa.dupe(u8, file_name) catch {
+                        plan.slots[st.shard_index].err = error.OutOfMemory;
+                        return;
+                    },
                     .base_eco_id = plan.base_eco_id,
-                    .shard_index = @intCast(shard_index),
-                    .plan = sp,
-                    .records = s.records,
+                    .shard_index = @intCast(st.shard_index),
+                    .plan = plan.plans[st.shard_index],
+                    .source = .{ .packs = .{ .dir = c.pack_dirs[st.eco_index].?, .packs = s.packs } },
                     .eco_table = plan.eco_table,
                     .default_scheme = partition.nativeSchemeForBase(s.name),
                     .name_norm = @bitCast(names.normFor(s.name)),
-                    .built_generation = claimed.generation,
-                    .built_unix_ns = nowNs(io),
+                    .built_generation = c.generation,
+                    .built_unix_ns = nowNs(c.io),
                     .upstream_zip_blake3 = if (s.fetch_result) |fr| fr.blake3 else [_]u8{0} ** 32,
                 };
-                spawn(&group, io, shardTask, .{ shard_opts, &shard_slots[slot_idx] });
-                slot_idx += 1;
+                if (s.incremental) |inc| {
+                    const prev_row = inc.prev.shards[st.shard_index];
+                    var merge_opts = shard_opts;
+                    merge_opts.source = .{ .records = &.{} };
+                    merge_opts.previous = .{ .body_blake3 = prev_row.body_blake3, .built_generation = prev_row.built_generation };
+                    merge_opts.previous_dir = c.prev_eco_dirs[st.eco_index].?;
+                    const args: IncrementalShardArgs = .{
+                        .io = c.io,
+                        .gpa = std.heap.smp_allocator,
+                        .prev_eco_dir = c.prev_eco_dirs[st.eco_index].?,
+                        .prev_row = prev_row,
+                        .drop_hashes = inc.drop_hashes,
+                        .packs = .{ .dir = c.pack_dirs[st.eco_index].?, .packs = s.packs },
+                        .new_bytes = st.bytes,
+                        .write = merge_opts,
+                    };
+                    poolSpawn(pool, i, incrementalShardTask, .{ args, &plan.slots[st.shard_index] });
+                    return;
+                }
+                poolSpawn(pool, i, shardTask, .{ shard_opts, &plan.slots[st.shard_index] });
             }
-        }
-        try group.await(io);
+        };
+        const ctx: Ctx = .{ .io = io, .wgpa = wgpa, .slots = slots, .eco_plans = eco_plans, .eco_dirs = eco_dirs, .prev_eco_dirs = prev_eco_dirs, .pack_dirs = pack_dirs, .tasks = shard_tasks.items, .generation = claimed.generation };
+        try runBounded(io, wgpa, w4, .{ .bytes = opts.mem_budget, .weights = task_bytes }, shard_tasks.items.len, ctx, Ctx.spawnOne);
     }
     timings.shard_build_ns = elapsedNs(io, t_shard_start);
-    timings.shard_tasks = total_shard_tasks;
-    timings.partition_ns = elapsedNs(io, t_fetch_start) -| timings.fetch_ns -| timings.shard_build_ns;
+    timings.shard_tasks = shard_tasks.items.len;
+
+    // The packs have served their purpose; drop them before the manifest
+    // is assembled so a crash from here on leaves nothing under `tmp/`.
+    for (pack_dirs) |*d| if (d.*) |dd| {
+        dd.close(io);
+        d.* = null;
+    };
+    db_dir.deleteTree(io, tmp_gen_path) catch {};
+    db_dir.deleteDir(io, "tmp") catch {};
 
     // Assemble BASE_ECO/ECO/SHARD inputs and hard-link carried-forward
     // ecosystems' previous shards into the new generation (design.md
     // §7.2 case 1/3).
     var bases: std.ArrayList(publish.BaseEcoInput) = .empty;
     defer bases.deinit(wgpa);
+    // In lockstep with `bases`: the `BASE_ECO.zent_len` each row gets.
+    var zent_lens: std.ArrayList(u32) = .empty;
+    defer zent_lens.deinit(wgpa);
     var outcomes: std.ArrayList(EcosystemOutcome) = .empty;
     defer outcomes.deinit(wgpa);
     var any_failed = false;
-    var shard_cursor: usize = 0;
+    var work: Work = .{};
 
     for (slots, 0..) |*s, i| {
         if (s.carry_forward) |pe| {
             const status: format.BaseEcoStatus = if (s.carry_forward_after_failure) .carried_forward_after_failure else .carried_forward;
             if (s.carry_forward_after_failure) any_failed = true;
-            try appendCarriedForward(io, wgpa, db_dir, claimed.dir, prev_current, prev_manifest.?, s.name, pe, status, &bases, &outcomes);
+            try appendCarriedForward(io, wgpa, db_dir, claimed.dir, prev_current, prev_manifest.?, s.name, pe, status, &bases, &zent_lens, &outcomes);
             continue;
         }
 
@@ -564,7 +1543,7 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
             // *or parse*" identically) — carry it forward instead of
             // silently publishing zero shards for it.
             if (prev_by_name.get(s.name)) |pe| {
-                try appendCarriedForward(io, wgpa, db_dir, claimed.dir, prev_current, prev_manifest.?, s.name, pe, .carried_forward_after_failure, &bases, &outcomes);
+                try appendCarriedForward(io, wgpa, db_dir, claimed.dir, prev_current, prev_manifest.?, s.name, pe, .carried_forward_after_failure, &bases, &zent_lens, &outcomes);
             } else {
                 try outcomes.append(wgpa, .{ .name = s.name, .status = .carried_forward_after_failure, .shard_count = 0, .advisory_count = 0, .err_name = @errorName(err) });
             }
@@ -577,7 +1556,7 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
         var task_failed = false;
         var total_adv: u32 = 0;
         for (0..n_shards) |k| {
-            const sl = &shard_slots[shard_cursor + k];
+            const sl = &plan.slots[k];
             if (sl.err) |_| {
                 task_failed = true;
                 continue;
@@ -585,7 +1564,6 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
             shard_rows[k] = sl.row;
             total_adv += sl.row.advisory_count;
         }
-        shard_cursor += n_shards;
 
         if (task_failed) {
             any_failed = true;
@@ -594,12 +1572,49 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
             // names "fails the encoder consistency check"; an injected
             // test fault behaves identically here).
             if (prev_by_name.get(s.name)) |pe| {
-                try appendCarriedForward(io, wgpa, db_dir, claimed.dir, prev_current, prev_manifest.?, s.name, pe, .carried_forward_after_failure, &bases, &outcomes);
+                try appendCarriedForward(io, wgpa, db_dir, claimed.dir, prev_current, prev_manifest.?, s.name, pe, .carried_forward_after_failure, &bases, &zent_lens, &outcomes);
             } else {
                 try outcomes.append(wgpa, .{ .name = s.name, .status = .carried_forward_after_failure, .shard_count = 0, .advisory_count = 0, .err_name = "ShardBuildFailed" });
             }
             continue;
         }
+
+        var outcome: EcosystemOutcome = .{ .name = s.name, .status = .fresh, .shard_count = @intCast(n_shards), .advisory_count = total_adv, .entries_inflated = s.inflated };
+        var dropped_git_ranges = s.stats.dropped_git_ranges;
+        var raw_fallback_rows = s.stats.raw_fallback_rows;
+        if (s.incremental) |inc| {
+            // Exact per-eco counts: every dropped advisory lived in a
+            // rebuilt shard, whose task counted its records per eco.
+            for (plan.eco_table, 0..) |*e, k| {
+                var dropped: u32 = 0;
+                for (plan.slots) |sl| if (k < sl.dropped_by_eco.len) {
+                    dropped += sl.dropped_by_eco[k];
+                };
+                e.advisory_count -|= dropped;
+            }
+            // The two data-quality counters are not recoverable from
+            // shards (raw-fallback list members are never stored), so
+            // they carry the previous value plus this run's: an upper
+            // bound, informational only (`db status`).
+            dropped_git_ranges += inc.prev.row.dropped_git_ranges;
+            raw_fallback_rows += inc.prev.row.raw_fallback_rows;
+            outcome.incremental = true;
+            outcome.changed = inc.changed;
+            outcome.added = inc.added;
+            outcome.removed = inc.removed;
+            for (plan.slots) |sl| {
+                if (sl.rebuilt) outcome.shards_rebuilt += 1 else outcome.shards_linked += 1;
+                if (sl.scanned) outcome.shards_scanned += 1;
+            }
+            work.incremental_ecosystems += 1;
+        } else {
+            outcome.shards_rebuilt = @intCast(n_shards);
+        }
+        work.zip_entries += s.entry_count;
+        work.entries_inflated += outcome.entries_inflated;
+        work.shards_rebuilt += outcome.shards_rebuilt;
+        work.shards_linked += outcome.shards_linked;
+        work.shards_scanned += outcome.shards_scanned;
 
         const eco_inputs = try wgpa.alloc(publish.EcoInput, plan.eco_table.len);
         for (plan.eco_table, eco_inputs) |e, *out| {
@@ -619,21 +1634,33 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
             .upstream_zip_blake3 = dl.blake3,
             .upstream_url = null,
             .upstream_etag = dl.etag,
-            .zip_entry_count = 0,
-            .dropped_git_ranges = s.stats.dropped_git_ranges,
-            .raw_fallback_rows = s.stats.raw_fallback_rows,
+            .zip_entry_count = s.entry_count,
+            .dropped_git_ranges = dropped_git_ranges,
+            .raw_fallback_rows = raw_fallback_rows,
             .ecos = eco_inputs,
             .shards = shard_rows,
         });
-        try outcomes.append(wgpa, .{ .name = s.name, .status = .fresh, .shard_count = @intCast(n_shards), .advisory_count = total_adv });
+        try zent_lens.append(wgpa, s.zent_len);
+        try outcomes.append(wgpa, outcome);
     }
 
-    const manifest_bytes = try publish.buildManifestBytes(wgpa, .{
+    const assembled = try publish.buildManifestBytes(wgpa, .{
         .generation = claimed.generation,
         .previous_generation = if (prev_current) |c| c.generation else 0,
         .built_unix_ns = nowNs(io),
         .bases = bases.items,
     });
+    defer wgpa.free(assembled);
+    // Stamp `BASE_ECO.zent_len` (format minor 1) and re-encode; the
+    // trailer and header CRC are recomputed by `manifest_mod.encode`.
+    const manifest_bytes = blk: {
+        const parsed = try manifest_mod.parse(assembled);
+        const rows = try wgpa.dupe(format.BaseEcoRow, parsed.base_ecos);
+        defer wgpa.free(rows);
+        std.debug.assert(rows.len == zent_lens.items.len);
+        for (rows, zent_lens.items) |*r, zl| r.zent_len = zl;
+        break :blk try manifest_mod.reencode(wgpa, parsed, rows);
+    };
     defer wgpa.free(manifest_bytes);
 
     const t_publish_start = Io.Clock.awake.now(io);
@@ -646,13 +1673,50 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
         .generation = claimed.generation,
         .outcomes = try gpa.dupe(EcosystemOutcome, outcomes.items),
         .any_failed = any_failed,
-        .timings = if (opts.timings) blk: {
-            timings.fetch_ns = elapsedNs(io, t_fetch_start) -| (timings.shard_build_ns);
-            _ = t_plan_start;
-            _ = t_total_start;
-            break :blk timings;
-        } else null,
+        .timings = if (opts.timings) timings else null,
+        .work = work,
     };
+}
+
+/// The incremental path's eco table (design.md §4.1): the previous
+/// generation's ECO rows for this base ecosystem keep their ids and
+/// names (hard-linked shards reference them), every exact ecosystem
+/// string first seen this run gets the next free id, and counts are
+/// previous + new (the parent subtracts what S4 dropped afterwards).
+/// Sorted by name like `shard_writer.buildEcoTable`.
+fn mergeEcoTable(
+    gpa: std.mem.Allocator,
+    base_eco_id: u16,
+    prev_manifest: manifest_mod.Manifest,
+    prev_ecos: []const format.EcoRow,
+    counts: []const shard_writer.EcoCount,
+    starting_eco_id: u16,
+) !shard_writer.EcoTableResult {
+    var entries: std.ArrayList(shard_writer.EcoEntry) = .empty;
+    var by_name: std.StringHashMap(usize) = .init(gpa);
+    defer by_name.deinit();
+    for (prev_ecos) |er| {
+        const name = try prev_manifest.name(er.name_off);
+        try by_name.put(name, entries.items.len);
+        try entries.append(gpa, .{ .eco_id = er.eco_id, .base_eco_id = base_eco_id, .scheme = try scheme_mod.fromByte(er.scheme), .name = name, .advisory_count = er.advisory_count });
+    }
+    var next = starting_eco_id;
+    for (counts) |c| {
+        if (by_name.get(c.name)) |k| {
+            entries.items[k].advisory_count += c.count;
+        } else {
+            try by_name.put(c.name, entries.items.len);
+            try entries.append(gpa, .{ .eco_id = next, .base_eco_id = base_eco_id, .scheme = partition.nativeSchemeForBase(partition.baseEcoOf(c.name)), .name = c.name, .advisory_count = c.count });
+            next += 1;
+        }
+    }
+    const items = try entries.toOwnedSlice(gpa);
+    std.mem.sort(shard_writer.EcoEntry, items, {}, struct {
+        fn lessThan(_: void, a: shard_writer.EcoEntry, b: shard_writer.EcoEntry) bool {
+            return std.mem.order(u8, a.name, b.name) == .lt;
+        }
+    }.lessThan);
+    return .{ .entries = items, .next_eco_id = next };
 }
 
 // --- tests ---------------------------------------------------------------
@@ -1155,13 +2219,16 @@ test "runUpdate: a shard-build failure (fault injected after P1's shard link) ke
     // injected right after S4 links its one shard file into place —
     // `shardTask` catches this into the shard's own slot (Constitution
     // II: a task reports failure through its slot), so `runUpdate` itself
-    // completes rather than returning `error.InjectedFault`.
+    // completes rather than returning `error.InjectedFault`. The
+    // incremental path is disabled for this round: the zip's entries are
+    // byte-identical to round 1's, so it would hard-link every shard and
+    // never reach the shard-link fault point this test is about.
     const debian_zip2 = try buildEcoZip(arena, io, "Debian", &debian_names);
     const routes2 = [_]RouteResponse{.{ .path = "/Debian/all.zip", .zip = debian_zip2, .etag = "\"debian-v2\"" }};
     var srv2 = try TestServer.start(arena, io);
     srv2.serve(io, &routes2, &.{}, 1);
     publish.fault_point = .after_shard_link;
-    const result2 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv2.base_url, .ecosystems = &.{"Debian"}, .parallel = 1 });
+    const result2 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv2.base_url, .ecosystems = &.{"Debian"}, .parallel = 1, .incremental = false });
     publish.fault_point = null;
     defer gpa.free(result2.outcomes);
     try srv2.finish(io);
@@ -1459,4 +2526,369 @@ test "runUpdate: crash injection before gc leaves the just-published generation 
     try testing.expectError(error.FileNotFound, db_dir.openDir(io, current_mod.formatGenDir(&buf1, result1.generation), .{}));
     var buf2: [current_mod.gen_dir_name_len]u8 = undefined;
     try testing.expectError(error.FileNotFound, db_dir.openDir(io, current_mod.formatGenDir(&buf2, result2.generation), .{}));
+}
+
+// ---------------------------------------------------------------------
+// Incremental update tests (spec 008 T005, design.md §8.7 level 2)
+// ---------------------------------------------------------------------
+
+const reader = @import("reader.zig");
+const match_mod = @import("match.zig");
+const types = @import("../types.zig");
+const osrelease = @import("../osrelease.zig");
+
+fn readFixture(arena: std.mem.Allocator, io: Io, eco_dir: []const u8, name: []const u8) ![]const u8 {
+    var path_buf: [256]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, "testdata/osv-corpus/{s}/{s}", .{ eco_dir, name });
+    return Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited);
+}
+
+/// DSA-1234-1 with a later fix and `modified` date: same id, same
+/// package, different bytes — a *changed* central-directory entry.
+const dsa_1234_v2 =
+    \\{"id":"DSA-1234-1","summary":"openssl: fixed-range advisory (revised)","modified":"2024-06-01T00:00:00Z","published":"2024-02-15T00:00:00Z","aliases":["CVE-2024-0001"],"severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],"affected":[{"package":{"ecosystem":"Debian:12","name":"openssl"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"3.0.11-1~deb12u3"}]}]}]}
+;
+/// A brand-new advisory on a package no other fixture names.
+const dsa_5555_v3 =
+    \\{"id":"DSA-5555-1","summary":"zlib: new advisory","modified":"2024-07-01T00:00:00Z","published":"2024-06-30T00:00:00Z","aliases":["CVE-2024-5555"],"affected":[{"package":{"ecosystem":"Debian:12","name":"zlib"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1:1.2.13.dfsg-2"}]}]}]}
+;
+
+fn manifestOfGeneration(arena: std.mem.Allocator, io: Io, db_dir: Io.Dir, generation: u64) !manifest_mod.Manifest {
+    var gbuf: [current_mod.gen_dir_name_len]u8 = undefined;
+    var gen_dir = try db_dir.openDir(io, current_mod.formatGenDir(&gbuf, generation), .{});
+    defer gen_dir.close(io);
+    const bytes = try gen_dir.readFileAllocOptions(io, "MANIFEST.z2m", arena, .unlimited, .of(format.ManifestHeader), null);
+    return manifest_mod.parse(bytes);
+}
+
+fn baseRowNamed(m: manifest_mod.Manifest, name: []const u8) !format.BaseEcoRow {
+    for (m.base_ecos) |row| if (std.mem.eql(u8, try m.name(row.name_off), name)) return row;
+    return error.TestExpectedBaseEco;
+}
+
+fn outcomeNamed(result: Result, name: []const u8) !EcosystemOutcome {
+    for (result.outcomes) |o| if (std.mem.eql(u8, o.name, name)) return o;
+    return error.TestExpectedOutcome;
+}
+
+/// Every `(package, advisory id, fixed version)` `match.zig` reports for
+/// `packages` on a Debian 12 image against the database in `tmp`, sorted.
+fn matchSummary(arena: std.mem.Allocator, gpa: std.mem.Allocator, io: Io, tmp: *testing.TmpDir, packages: []const types.Package) ![]const []const u8 {
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const db_path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var db = try reader.open(gpa, io, db_path, .{});
+    defer db.close();
+    const os_release: osrelease.OsRelease = .{ .family = "debian", .version_id = "12", .pretty_name = "", .id_like = "" };
+    const result = try match_mod.match(arena, gpa, io, &db, packages, os_release, .{ .parallel = 1 });
+    var lines: std.ArrayList([]const u8) = .empty;
+    for (result.findings) |f| for (f.vulns) |v| {
+        try lines.append(arena, try std.fmt.allocPrint(arena, "{s}|{s}|{s}", .{ f.package.name, v.id, v.fixed_version orelse "-" }));
+    };
+    std.mem.sort([]const u8, lines.items, {}, struct {
+        fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.order(u8, a, b) == .lt;
+        }
+    }.lessThan);
+    return lines.items;
+}
+
+fn expectSameLines(a: []const []const u8, b: []const []const u8) !void {
+    try testing.expectEqual(a.len, b.len);
+    for (a, b) |x, y| try testing.expectEqualStrings(x, y);
+}
+
+test "runUpdate: incremental update inflates only the changed entries, rebuilds only their shards, hard-links the rest, and equals a full rebuild" {
+    const gpa = testing.allocator;
+    var arena_instance: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const db_dir = try tmp.dir.openDir(io, ".", .{ .iterate = true });
+
+    // 64 shards over 1024 sub-buckets so a two-package ecosystem has many
+    // shards that a one-advisory change must leave alone. One changed
+    // entry of three is above the default 30 % change limit, which this
+    // corpus is far too small to be meaningful for, so it is lifted.
+    const n_shards: u32 = 64;
+    const eco_list = [_][]const u8{ "Debian", "Alpine" };
+    const base_opts: Options = .{ .base_url = "", .ecosystems = &eco_list, .parallel = 2, .shards = n_shards, .incremental_max_change_ratio = 1.0 };
+    var round_opts = base_opts;
+    const alpine_zip = try buildEcoZip(arena, io, "Alpine", &alpine_names);
+    const dsa_1234_v1 = try readFixture(arena, io, "Debian", "DSA-1234-1.json");
+    const dsa_9999 = try readFixture(arena, io, "Debian", "DSA-9999-1.json");
+    const ghsa_multi = try readFixture(arena, io, "Debian", "GHSA-multi-eco.json");
+
+    // v1: the fixture corpus as committed.
+    const debian_v1 = try zipcd.buildZip(arena, &.{
+        .{ .name = "DSA-1234-1.json", .data = dsa_1234_v1 },
+        .{ .name = "DSA-9999-1.json", .data = dsa_9999 },
+        .{ .name = "GHSA-multi-eco.json", .data = ghsa_multi },
+    });
+    var srv1 = try TestServer.start(arena, io);
+    srv1.serve(io, &.{
+        .{ .path = "/Debian/all.zip", .zip = debian_v1, .etag = "\"debian-v1\"" },
+        .{ .path = "/Alpine/all.zip", .zip = alpine_zip, .etag = "\"alpine-v1\"" },
+    }, &.{}, 2);
+    round_opts.base_url = srv1.base_url;
+    const result1 = try runUpdate(gpa, io, db_dir, round_opts);
+    defer gpa.free(result1.outcomes);
+    try srv1.finish(io);
+    try testing.expect(!result1.any_failed);
+    const debian1 = try outcomeNamed(result1, "Debian");
+    try testing.expect(!debian1.incremental);
+    try testing.expectEqual(n_shards, debian1.shard_count);
+    try testing.expectEqual(@as(u32, 3), debian1.entries_inflated);
+    try testing.expectEqual(@as(u64, 6), result1.work.zip_entries);
+    try testing.expectEqual(@as(u64, 6), result1.work.entries_inflated);
+
+    // The fresh build recorded a central-directory table for every base
+    // ecosystem, and the manifest's length reference matches the file.
+    const m1 = try manifestOfGeneration(arena, io, db_dir, result1.generation);
+    try testing.expectEqual(@as(u16, 1), m1.header.format_minor);
+    for (eco_list) |name| {
+        const row = try baseRowNamed(m1, name);
+        try testing.expect(row.zent_len > 0);
+        var slug_buf: [names.max_name_len]u8 = undefined;
+        var gbuf: [current_mod.gen_dir_name_len]u8 = undefined;
+        var gen_dir = try db_dir.openDir(io, current_mod.formatGenDir(&gbuf, result1.generation), .{});
+        defer gen_dir.close(io);
+        var eco_dir = try gen_dir.openDir(io, ecoSlug(&slug_buf, name), .{});
+        defer eco_dir.close(io);
+        const st = try eco_dir.statFile(io, zent.file_name, .{});
+        try testing.expectEqual(@as(u64, row.zent_len), st.size);
+        const bytes = try eco_dir.readFileAllocOptions(io, zent.file_name, arena, .unlimited, .of(zent.Entry), null);
+        const parsed = try zent.parse(bytes);
+        try testing.expectEqual(row.zip_entry_count, parsed.header.entry_count);
+        try testing.expectEqualSlices(u8, &row.upstream_zip_blake3, &parsed.header.upstream_zip_blake3);
+    }
+
+    // v2: one of Debian's three entries changed (a new fixed version);
+    // Alpine unchanged (304).
+    const debian_v2 = try zipcd.buildZip(arena, &.{
+        .{ .name = "DSA-1234-1.json", .data = dsa_1234_v2 },
+        .{ .name = "DSA-9999-1.json", .data = dsa_9999 },
+        .{ .name = "GHSA-multi-eco.json", .data = ghsa_multi },
+    });
+    const routes_v2 = [_]RouteResponse{
+        .{ .path = "/Debian/all.zip", .zip = debian_v2, .etag = "\"debian-v2\"" },
+        .{ .path = "/Alpine/all.zip", .zip = alpine_zip, .etag = "\"alpine-v1\"" },
+    };
+    var srv2 = try TestServer.start(arena, io);
+    srv2.serve(io, &routes_v2, &.{}, 2);
+    round_opts.base_url = srv2.base_url;
+    const result2 = try runUpdate(gpa, io, db_dir, round_opts);
+    defer gpa.free(result2.outcomes);
+    try srv2.finish(io);
+    try testing.expect(!result2.any_failed);
+    const debian2 = try outcomeNamed(result2, "Debian");
+    try testing.expectEqual(format.BaseEcoStatus.fresh, debian2.status);
+    try testing.expect(debian2.incremental);
+    try testing.expectEqual(@as(u32, 1), debian2.changed);
+    try testing.expectEqual(@as(u32, 0), debian2.added);
+    try testing.expectEqual(@as(u32, 0), debian2.removed);
+    // The counters spec 008 SC-002 is measured by: one entry inflated of
+    // three, one shard rebuilt of 64 (the one with new bytes), the other
+    // 63 scanned for the changed advisory's old rows (it could have moved
+    // to another package) and hard-linked.
+    try testing.expectEqual(@as(u32, 1), debian2.entries_inflated);
+    try testing.expectEqual(@as(u32, 1), debian2.shards_rebuilt);
+    try testing.expectEqual(n_shards - 1, debian2.shards_linked);
+    try testing.expectEqual(n_shards - 1, debian2.shards_scanned);
+    try testing.expectEqual(format.BaseEcoStatus.carried_forward, (try outcomeNamed(result2, "Alpine")).status);
+    try testing.expectEqual(@as(u64, 3), result2.work.zip_entries);
+    try testing.expectEqual(@as(u64, 1), result2.work.entries_inflated);
+    try testing.expectEqual(@as(u64, 1), result2.work.shards_rebuilt);
+    try testing.expectEqual(@as(u64, n_shards - 1), result2.work.shards_linked);
+    try testing.expectEqual(@as(u32, 1), result2.work.incremental_ecosystems);
+    try verifyDbDirClean(arena, io, &tmp);
+
+    // Exactly one Debian shard is a new inode; every other one is
+    // generation 1's file, hard-linked.
+    const m2 = try manifestOfGeneration(arena, io, db_dir, result2.generation);
+    const deb_row2 = try baseRowNamed(m2, "Debian");
+    try testing.expect(deb_row2.zent_len > 0);
+    var new_inodes: u32 = 0;
+    for (0..n_shards) |k| {
+        const before = try shardFileOf(io, db_dir, result1.generation, "Debian", @intCast(k));
+        const after = try shardFileOf(io, db_dir, result2.generation, "Debian", @intCast(k));
+        if (before.inode != after.inode) new_inodes += 1;
+    }
+    try testing.expectEqual(@as(u32, 1), new_inodes);
+
+    // Against a from-scratch build of v2: every untouched shard is
+    // byte-identical (body BLAKE3), the rebuilt one holds the same rows
+    // (`shard_writer` orders a run's rows by ingest order, so a merged
+    // shard is equal in content, not necessarily in bytes — round 3's
+    // match parity is the bar for touched shards).
+    var tmp_ref2 = testing.tmpDir(.{});
+    defer tmp_ref2.cleanup();
+    const ref2_dir = try tmp_ref2.dir.openDir(io, ".", .{ .iterate = true });
+    var srv_ref2 = try TestServer.start(arena, io);
+    srv_ref2.serve(io, &routes_v2, &.{}, 2);
+    round_opts.base_url = srv_ref2.base_url;
+    const ref2 = try runUpdate(gpa, io, ref2_dir, round_opts);
+    defer gpa.free(ref2.outcomes);
+    try srv_ref2.finish(io);
+    const mref2 = try manifestOfGeneration(arena, io, ref2_dir, ref2.generation);
+    const deb_ref2 = try baseRowNamed(mref2, "Debian");
+    try testing.expectEqual(deb_ref2.shard_count, deb_row2.shard_count);
+    try testing.expectEqual(deb_ref2.advisory_count, deb_row2.advisory_count);
+    try testing.expectEqual(deb_ref2.package_count, deb_row2.package_count);
+    try testing.expectEqual(deb_ref2.range_count, deb_row2.range_count);
+    for (m2.shards[deb_row2.shard_first..][0..deb_row2.shard_count], mref2.shards[deb_ref2.shard_first..][0..deb_ref2.shard_count], 0..) |a, b, k| {
+        try testing.expectEqual(a.bucket_lo, b.bucket_lo);
+        try testing.expectEqual(a.bucket_hi, b.bucket_hi);
+        try testing.expectEqual(b.package_count, a.package_count);
+        try testing.expectEqual(b.advisory_count, a.advisory_count);
+        try testing.expectEqual(b.range_count, a.range_count);
+        const before = try shardFileOf(io, db_dir, result1.generation, "Debian", @intCast(k));
+        const after = try shardFileOf(io, db_dir, result2.generation, "Debian", @intCast(k));
+        if (before.inode == after.inode) try testing.expectEqualSlices(u8, &a.body_blake3, &b.body_blake3);
+    }
+    try testing.expectEqualSlices(format.EcoRow, mref2.ecos[deb_ref2.eco_first..][0..deb_ref2.eco_count], m2.ecos[deb_row2.eco_first..][0..deb_row2.eco_count]);
+
+    // v3: GHSA-multi-eco removed (its curl rows must disappear), DSA-5555-1
+    // added on a new package. Nothing changed in place.
+    const debian_v3 = try zipcd.buildZip(arena, &.{
+        .{ .name = "DSA-1234-1.json", .data = dsa_1234_v2 },
+        .{ .name = "DSA-9999-1.json", .data = dsa_9999 },
+        .{ .name = "DSA-5555-1.json", .data = dsa_5555_v3 },
+    });
+    const routes_v3 = [_]RouteResponse{
+        .{ .path = "/Debian/all.zip", .zip = debian_v3, .etag = "\"debian-v3\"" },
+        .{ .path = "/Alpine/all.zip", .zip = alpine_zip, .etag = "\"alpine-v1\"" },
+    };
+    var srv3 = try TestServer.start(arena, io);
+    srv3.serve(io, &routes_v3, &.{}, 2);
+    round_opts.base_url = srv3.base_url;
+    const result3 = try runUpdate(gpa, io, db_dir, round_opts);
+    defer gpa.free(result3.outcomes);
+    try srv3.finish(io);
+    try testing.expect(!result3.any_failed);
+    const debian3 = try outcomeNamed(result3, "Debian");
+    try testing.expect(debian3.incremental);
+    try testing.expectEqual(@as(u32, 0), debian3.changed);
+    try testing.expectEqual(@as(u32, 1), debian3.added);
+    try testing.expectEqual(@as(u32, 1), debian3.removed);
+    try testing.expectEqual(@as(u32, 1), debian3.entries_inflated);
+    // zlib's shard (new bytes) and curl's shard (a removed advisory, found
+    // by the scan) — the same shard only if the two names share one.
+    try testing.expect(debian3.shards_rebuilt >= 1 and debian3.shards_rebuilt <= 2);
+    try testing.expectEqual(n_shards, debian3.shards_rebuilt + debian3.shards_linked);
+    try testing.expect(debian3.shards_scanned >= n_shards - 1);
+    try verifyDbDirClean(arena, io, &tmp);
+
+    // Match parity with a from-scratch v3 build: the removed advisory is
+    // gone, the added one and the revised fix are present, identically.
+    var tmp_ref3 = testing.tmpDir(.{});
+    defer tmp_ref3.cleanup();
+    const ref3_dir = try tmp_ref3.dir.openDir(io, ".", .{ .iterate = true });
+    var srv_ref3 = try TestServer.start(arena, io);
+    srv_ref3.serve(io, &routes_v3, &.{}, 2);
+    round_opts.base_url = srv_ref3.base_url;
+    const ref3 = try runUpdate(gpa, io, ref3_dir, round_opts);
+    defer gpa.free(ref3.outcomes);
+    try srv_ref3.finish(io);
+
+    const packages = [_]types.Package{
+        .{ .name = "openssl", .version = "3.0.9-1", .ecosystem = .debian },
+        .{ .name = "curl", .version = "7.80.0-1", .ecosystem = .debian },
+        .{ .name = "zlib", .version = "1:1.2.11.dfsg-2", .ecosystem = .debian },
+    };
+    const incr_lines = try matchSummary(arena, gpa, io, &tmp, &packages);
+    const ref_lines = try matchSummary(arena, gpa, io, &tmp_ref3, &packages);
+    try expectSameLines(ref_lines, incr_lines);
+    try testing.expectEqual(@as(usize, 2), incr_lines.len);
+    // spec 006 T003: the CVE alias is what `db/match.zig` reports as the id.
+    try testing.expectEqualStrings("openssl|CVE-2024-0001|3.0.11-1~deb12u3", incr_lines[0]);
+    try testing.expectEqualStrings("zlib|CVE-2024-5555|1:1.2.13.dfsg-2", incr_lines[1]);
+    for (incr_lines) |l| try testing.expect(std.mem.indexOf(u8, l, "curl") == null);
+
+    // The manifest's per-ecosystem counts stayed exact through the
+    // merge: the removed advisory's records were subtracted.
+    const m3 = try manifestOfGeneration(arena, io, db_dir, result3.generation);
+    const mref3 = try manifestOfGeneration(arena, io, ref3_dir, ref3.generation);
+    const deb_row3 = try baseRowNamed(m3, "Debian");
+    const deb_ref3 = try baseRowNamed(mref3, "Debian");
+    try testing.expectEqual(deb_ref3.advisory_count, deb_row3.advisory_count);
+    try testing.expectEqual(deb_ref3.package_count, deb_row3.package_count);
+    try testing.expectEqual(deb_ref3.range_count, deb_row3.range_count);
+    try testing.expectEqual(deb_ref3.zip_entry_count, deb_row3.zip_entry_count);
+    for (m3.ecos[deb_row3.eco_first..][0..deb_row3.eco_count], mref3.ecos[deb_ref3.eco_first..][0..deb_ref3.eco_count]) |a, b| {
+        try testing.expectEqualStrings(try mref3.name(b.name_off), try m3.name(a.name_off));
+        try testing.expectEqual(b.advisory_count, a.advisory_count);
+    }
+}
+
+test "runUpdate: the incremental path falls back to a full parse without a previous entries.zent, when disabled, and takes a no-op diff for free" {
+    const gpa = testing.allocator;
+    var arena_instance: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const db_dir = try tmp.dir.openDir(io, ".", .{ .iterate = true });
+    const debian_zip = try buildEcoZip(arena, io, "Debian", &debian_names);
+
+    var srv1 = try TestServer.start(arena, io);
+    srv1.serve(io, &.{.{ .path = "/Debian/all.zip", .zip = debian_zip, .etag = "\"debian-v1\"" }}, &.{}, 1);
+    const result1 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv1.base_url, .ecosystems = &.{"Debian"}, .parallel = 1 });
+    defer gpa.free(result1.outcomes);
+    try srv1.finish(io);
+    try testing.expect(!result1.any_failed);
+
+    // An older z2 (or a lost file): the manifest references a table that
+    // is not there. The update warns and parses every entry.
+    {
+        var gbuf: [current_mod.gen_dir_name_len]u8 = undefined;
+        var gen_dir = try db_dir.openDir(io, current_mod.formatGenDir(&gbuf, result1.generation), .{});
+        defer gen_dir.close(io);
+        try gen_dir.deleteFile(io, "Debian/" ++ zent.file_name);
+    }
+    var srv2 = try TestServer.start(arena, io);
+    srv2.serve(io, &.{.{ .path = "/Debian/all.zip", .zip = debian_zip, .etag = "\"debian-v2\"" }}, &.{}, 1);
+    const result2 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv2.base_url, .ecosystems = &.{"Debian"}, .parallel = 1 });
+    defer gpa.free(result2.outcomes);
+    try srv2.finish(io);
+    try testing.expect(!result2.any_failed);
+    try testing.expect(!result2.outcomes[0].incremental);
+    try testing.expectEqual(format.BaseEcoStatus.fresh, result2.outcomes[0].status);
+    try testing.expectEqual(@as(u32, 3), result2.outcomes[0].entries_inflated);
+    try testing.expectEqual(result2.outcomes[0].shard_count, result2.outcomes[0].shards_rebuilt);
+
+    // Disabled by option: full parse even though generation 2 has a table.
+    var srv3 = try TestServer.start(arena, io);
+    srv3.serve(io, &.{.{ .path = "/Debian/all.zip", .zip = debian_zip, .etag = "\"debian-v3\"" }}, &.{}, 1);
+    const result3 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv3.base_url, .ecosystems = &.{"Debian"}, .parallel = 1, .incremental = false });
+    defer gpa.free(result3.outcomes);
+    try srv3.finish(io);
+    try testing.expect(!result3.outcomes[0].incremental);
+    try testing.expectEqual(@as(u32, 3), result3.outcomes[0].entries_inflated);
+
+    // A re-served zip whose entries are all byte-identical (new ETag, so
+    // no 304): every shard is hard-linked, nothing is inflated.
+    var srv4 = try TestServer.start(arena, io);
+    srv4.serve(io, &.{.{ .path = "/Debian/all.zip", .zip = debian_zip, .etag = "\"debian-v4\"" }}, &.{}, 1);
+    const result4 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv4.base_url, .ecosystems = &.{"Debian"}, .parallel = 1 });
+    defer gpa.free(result4.outcomes);
+    try srv4.finish(io);
+    try testing.expect(result4.outcomes[0].incremental);
+    try testing.expectEqual(@as(u32, 0), result4.outcomes[0].entries_inflated);
+    try testing.expectEqual(@as(u32, 0), result4.outcomes[0].shards_rebuilt);
+    try testing.expectEqual(result4.outcomes[0].shard_count, result4.outcomes[0].shards_linked);
+    const before = try shardFileOf(io, db_dir, result3.generation, "Debian", 0);
+    const after = try shardFileOf(io, db_dir, result4.generation, "Debian", 0);
+    try testing.expectEqual(before.inode, after.inode);
+    try verifyDbDirClean(arena, io, &tmp);
 }
