@@ -16,17 +16,21 @@
 //! other shard's range. `RecordSource.records` (an in-memory slice) is
 //! kept for unit tests.
 //!
-//! Deviation note: the body is assembled fully in memory
-//! (`std.Io.Writer.Allocating`) before one positional write, rather than
-//! streamed through a 1 MiB buffered writer while hashing (design.md
-//! §8.5's literal wording). Shards are capped at `--shard-bytes` (16 MiB
-//! default, 64 MiB max) by construction (§4.2), and design.md's own memory
-//! accounting already budgets "records + build structures + write buffer"
-//! at `~3 × shard_bytes` per concurrent shard task (§8.5) — building the
-//! body in memory fits inside that same budget, so nothing here changes
-//! SC-005's numbers; it just replaces a streaming writer with a simpler
-//! one-shot `Allocating` buffer plus a single post-hoc BLAKE3/page-CRC
-//! pass over it.
+//! The body is streamed through a 1 MiB buffered writer straight to the
+//! output file (`BodyStream`, design.md §8.5's literal wording), hashing
+//! and page-CRC'ing each section's already-assembled bytes as they are
+//! written, rather than first concatenating every section into one extra
+//! in-memory `body` copy (spec 008 F001: that copy — on top of the
+//! section builders above it and the decoded pack records below — was
+//! measured as the largest reducible share of a hot shard-build task's
+//! peak RSS on the real 10-ecosystem OSV corpus; see `followups.md` for
+//! the before/after numbers). The section builders themselves
+//! (`pkg_rows`, `names_buf`, `keys`, `strings`, ...) still hold the whole
+//! shard's encoded content in memory at once — the sort order they
+//! require (PKG by hash bucket, RUN by `eco_id`, RANGE by `(advisory_idx,
+//! lo_key)`) is only known once every record has been seen, so nothing
+//! shard-scoped can be written before they are complete — but the file
+//! itself is no longer a second full copy of that same content.
 
 const std = @import("std");
 const format = @import("format.zig");
@@ -292,10 +296,93 @@ fn writeSectionEntry(table: *[format.shard_section_count]format.SectionEntry, id
     table[idx] = .{ .off = off, .len = len };
 }
 
-fn padTo(buf: *std.ArrayList(u8), gpa: std.mem.Allocator, alignment: u64) !void {
-    const rem = buf.items.len % alignment;
-    if (rem == 0) return;
-    try buf.appendNTimes(gpa, 0, alignment - rem);
+const zero_page = [_]u8{0} ** format.shard_page_size;
+
+/// Streams a shard's body straight to the output file (design.md §8.5's
+/// literal wording: "streamed through a ... buffered writer feeding the
+/// body BLAKE3 and the page CRC table" — see the file doc comment's
+/// updated deviation note). Each section's already-assembled bytes
+/// (`pkg_rows.items`, `names_buf.items`, ... — built above by the same
+/// logic as before) are written exactly once, immediately hashed into a
+/// running BLAKE3 and folded into the page CRC table, instead of first
+/// being concatenated into one extra in-memory `body` copy: that copy
+/// used to be the largest single reducible cost of a hot shard-build
+/// task's peak RSS (spec 008 F001).
+const BodyStream = struct {
+    fw: *Io.Writer,
+    hasher: std.crypto.hash.Blake3,
+    page_buf: [format.shard_page_size]u8 = undefined,
+    page_len: usize = 0,
+    cur: u64 = 0,
+    /// One CRC-32C per completed 4 KiB page of every *tracked* write
+    /// (sections 0-10 and their padding) — design.md §3.5's PAGE_CRC.
+    page_crc: std.ArrayList(u8) = .empty,
+
+    fn init(fw: *Io.Writer) BodyStream {
+        return .{ .fw = fw, .hasher = std.crypto.hash.Blake3.init(.{}) };
+    }
+
+    fn deinit(self: *BodyStream, gpa: std.mem.Allocator) void {
+        self.page_crc.deinit(gpa);
+    }
+
+    /// Sections 0-10 and their inter-section padding: folded into
+    /// PAGE_CRC one completed 4 KiB page at a time, across section and
+    /// padding boundaries alike (a page need not align with a section).
+    fn writeTracked(self: *BodyStream, gpa: std.mem.Allocator, bytes: []const u8) !void {
+        try self.writeRaw(bytes);
+        var rem = bytes;
+        while (rem.len > 0) {
+            const take = @min(rem.len, format.shard_page_size - self.page_len);
+            @memcpy(self.page_buf[self.page_len..][0..take], rem[0..take]);
+            self.page_len += take;
+            rem = rem[take..];
+            if (self.page_len == format.shard_page_size) {
+                var b: [4]u8 = undefined;
+                std.mem.writeInt(u32, &b, format.crc32c(&self.page_buf), .little);
+                try self.page_crc.appendSlice(gpa, &b);
+                self.page_len = 0;
+            }
+        }
+    }
+
+    /// The PAGE_CRC section itself and anything written after it: still
+    /// written and hashed into `body_blake3`, never folded into PAGE_CRC
+    /// (design.md §3.5: "page_count body pages covered by PAGE_CRC" is
+    /// sections 0-10 only).
+    fn writeRaw(self: *BodyStream, bytes: []const u8) !void {
+        try self.fw.writeAll(bytes);
+        self.hasher.update(bytes);
+        self.cur += bytes.len;
+    }
+
+    fn padTracked(self: *BodyStream, gpa: std.mem.Allocator, alignment: u64) !void {
+        const rem = self.cur % alignment;
+        if (rem == 0) return;
+        try self.writeTracked(gpa, zero_page[0 .. alignment - rem]);
+    }
+
+    fn padRaw(self: *BodyStream, alignment: u64) !void {
+        const rem = self.cur % alignment;
+        if (rem == 0) return;
+        try self.writeRaw(zero_page[0 .. alignment - rem]);
+    }
+};
+
+/// Writes one tracked section (its bytes, section-table entry, then its
+/// 64-byte or (for RANGE_RAW) page-size padding).
+fn writeSection(
+    stream: *BodyStream,
+    gpa: std.mem.Allocator,
+    table: *[format.shard_section_count]format.SectionEntry,
+    section: format.Section,
+    bytes: []const u8,
+    pad_align: u64,
+) !void {
+    const start = stream.cur;
+    try stream.writeTracked(gpa, bytes);
+    writeSectionEntry(table, @intFromEnum(section), format.shard_body_off + start, bytes.len);
+    try stream.padTracked(gpa, pad_align);
 }
 
 pub const PreviousShard = struct {
@@ -348,9 +435,10 @@ pub const WriteShardResult = struct {
 /// The per-record accumulation step of a shard build: packages by
 /// (hash, name), advisories by id, rows grouped into runs by exact
 /// `eco_id` (design.md §8.5). Everything lives in the shard task's scratch
-/// arena; the record's strings are borrowed (they outlive the build —
-/// either the in-memory slice or the pack bytes read into the same
-/// arena).
+/// arena; every string a package, advisory or row keeps is copied into it
+/// (`add` below), never borrowed from `rec` — `addPacks`'s pack buffer is
+/// freed as soon as one pack's records are ingested (spec 008 F001), so
+/// nothing here may outlive it by reference.
 const Ingest = struct {
     gpa: std.mem.Allocator,
     plan: ShardPlan,
@@ -359,6 +447,18 @@ const Ingest = struct {
     pkgs: std.ArrayList(PkgBuild) = .empty,
     adv_map: std.StringHashMap(u32),
     advs: std.ArrayList(AdvisoryBuild) = .empty,
+    /// Content-addressed pool for every row-level string (`lo_raw`,
+    /// `hi_raw`, `lo_key`, `hi_key`, exact-version raw/key) — unlike
+    /// `pkg_map`/`adv_map`'s per-package/advisory dedup, rows are never
+    /// deduplicated against each other, so without this a hot bucket
+    /// whose many rows repeat the same bound string (a package fixed at
+    /// the same version by several advisories, or the same version
+    /// string recurring across many affected entries) would keep one
+    /// independent copy per row. The map key and value are the same
+    /// arena-owned slice — safe because an arena's allocations never move
+    /// or get reused while it is alive, unlike a growing buffer's slices
+    /// (spec 008 F001).
+    row_strings: std.StringHashMap([]const u8),
 
     fn init(gpa: std.mem.Allocator, plan: ShardPlan, eco_table: []const EcoEntry) !Ingest {
         var self: Ingest = .{
@@ -367,9 +467,21 @@ const Ingest = struct {
             .eco_lookup = .init(gpa),
             .pkg_map = .init(gpa),
             .adv_map = .init(gpa),
+            .row_strings = .init(gpa),
         };
         for (eco_table) |e| try self.eco_lookup.put(e.name, e);
         return self;
+    }
+
+    fn internRowString(self: *Ingest, s: []const u8) ![]const u8 {
+        if (self.row_strings.get(s)) |owned| return owned;
+        const owned = try self.gpa.dupe(u8, s);
+        try self.row_strings.put(owned, owned);
+        return owned;
+    }
+
+    fn internRowStringOpt(self: *Ingest, s: ?[]const u8) !?[]const u8 {
+        return if (s) |v| try self.internRowString(v) else null;
     }
 
     fn add(self: *Ingest, rec: partition.Record) !void {
@@ -377,33 +489,41 @@ const Ingest = struct {
         if (rec.sub_bucket < self.plan.bucket_lo or rec.sub_bucket > self.plan.bucket_hi) return;
         const eco = self.eco_lookup.get(rec.eco_string) orelse return;
 
+        // `pkg_map`/`adv_map` dedupe across every pack this shard reads,
+        // so their keys must outlive all of them; `getOrPut` would store
+        // `rec.name`/`rec.advisory_id` themselves as the map key on a
+        // miss, which is exactly the borrowed-from-the-pack-buffer
+        // reference `addPacks` frees between packs — so a *miss* is
+        // handled with an explicit owned-key `put`, never `getOrPut`.
         const pkg_idx = blk: {
-            const gop = try self.pkg_map.getOrPut(rec.name);
-            if (!gop.found_existing) {
-                gop.value_ptr.* = self.pkgs.items.len;
-                try self.pkgs.append(gpa, .{ .name = rec.name, .name_hash = rec.name_hash });
-            }
-            break :blk gop.value_ptr.*;
+            if (self.pkg_map.get(rec.name)) |idx| break :blk idx;
+            const owned_name = try gpa.dupe(u8, rec.name);
+            const idx = self.pkgs.items.len;
+            try self.pkg_map.put(owned_name, idx);
+            try self.pkgs.append(gpa, .{ .name = owned_name, .name_hash = rec.name_hash });
+            break :blk idx;
         };
         const pkg = &self.pkgs.items[pkg_idx];
 
         const adv_idx = blk: {
-            const gop = try self.adv_map.getOrPut(rec.advisory_id);
-            if (!gop.found_existing) {
-                gop.value_ptr.* = @intCast(self.advs.items.len);
-                try self.advs.append(gpa, .{
-                    .id = rec.advisory_id,
-                    .aliases = rec.aliases,
-                    .modified = rec.modified,
-                    .published_unix = rec.published_unix,
-                    .summary = rec.summary,
-                    .cvss_vector = rec.cvss_vector,
-                    .severity_class = rec.severity_class,
-                    .severity_source = rec.severity_source,
-                    .cvss_x10 = rec.cvss_x10,
-                });
-            }
-            break :blk gop.value_ptr.*;
+            if (self.adv_map.get(rec.advisory_id)) |idx| break :blk idx;
+            const owned_id = try gpa.dupe(u8, rec.advisory_id);
+            const idx: u32 = @intCast(self.advs.items.len);
+            const owned_aliases = try gpa.alloc([]const u8, rec.aliases.len);
+            for (rec.aliases, owned_aliases) |a, *oa| oa.* = try gpa.dupe(u8, a);
+            try self.adv_map.put(owned_id, idx);
+            try self.advs.append(gpa, .{
+                .id = owned_id,
+                .aliases = owned_aliases,
+                .modified = try gpa.dupe(u8, rec.modified),
+                .published_unix = rec.published_unix,
+                .summary = if (rec.summary) |s| try gpa.dupe(u8, s) else null,
+                .cvss_vector = if (rec.cvss_vector) |v| try gpa.dupe(u8, v) else null,
+                .severity_class = rec.severity_class,
+                .severity_source = rec.severity_source,
+                .cvss_x10 = rec.cvss_x10,
+            });
+            break :blk idx;
         };
 
         const run_idx = blk: {
@@ -414,17 +534,21 @@ const Ingest = struct {
         const run = &pkg.runs.items[run_idx];
 
         for (rec.rows) |row| {
+            const owned_exact = try gpa.alloc(partition.ExactVersion, row.exact_versions.len);
+            for (row.exact_versions, owned_exact) |ev, *oev| {
+                oev.* = .{ .raw = try self.internRowString(ev.raw), .key = try self.internRowStringOpt(ev.key) };
+            }
             try run.rows.append(gpa, .{
                 .advisory_tmp_idx = adv_idx,
                 .kind = row.kind,
                 .scheme = row.scheme,
-                .lo_raw = row.lo_raw,
-                .hi_raw = row.hi_raw,
-                .lo_key = row.lo_key,
-                .hi_key = row.hi_key,
+                .lo_raw = try self.internRowStringOpt(row.lo_raw),
+                .hi_raw = try self.internRowStringOpt(row.hi_raw),
+                .lo_key = try self.internRowStringOpt(row.lo_key),
+                .hi_key = try self.internRowStringOpt(row.hi_key),
                 .lo_is_raw = row.lo_is_raw_fallback,
                 .hi_is_raw = row.hi_is_raw_fallback,
-                .exact_versions = row.exact_versions,
+                .exact_versions = owned_exact,
             });
             pkg.range_total += 1;
             // Bit `(scheme's enum value - 1)`, not the enum value itself:
@@ -446,20 +570,32 @@ const Ingest = struct {
 
     /// design.md §8.5 step 1: `readPositional` this shard's contiguous
     /// byte run from every pack (only `[dir[lo], dir[hi+1])`, never the
-    /// whole file), then decode and ingest each record. The bytes stay in
-    /// the scratch arena because the decoded records borrow from them.
-    fn addPacks(self: *Ingest, io: Io, src: PackSource) !void {
+    /// whole file), then decode and ingest each record.
+    ///
+    /// `buf_gpa` (the real backing allocator, not `self.gpa`'s shard-wide
+    /// scratch arena) backs one pack's bytes and its decoded-record
+    /// arrays at a time, in a per-pack arena freed as soon as that pack's
+    /// records have been ingested (`add` copies out everything it keeps,
+    /// so nothing here may be referenced afterwards). Before this, every
+    /// pack's bytes stayed mapped for the whole shard task — the measured
+    /// cost of a hot shard-build task holding every source pack, its
+    /// decoded records, its build map and its output body simultaneously
+    /// (spec 008 F001; `followups.md` has the before/after peak RSS).
+    fn addPacks(self: *Ingest, io: Io, src: PackSource, buf_gpa: std.mem.Allocator) !void {
         for (src.packs) |p| {
             const r = p.range(self.plan.bucket_lo, self.plan.bucket_hi);
             if (r.len == 0) continue;
-            const buf = try self.gpa.alloc(u8, @intCast(r.len));
+            var pack_arena: std.heap.ArenaAllocator = .init(buf_gpa);
+            defer pack_arena.deinit();
+            const pa = pack_arena.allocator();
+            const buf = try pa.alloc(u8, @intCast(r.len));
             const file = try src.dir.openFile(io, p.name, .{ .mode = .read_only });
             defer file.close(io);
             const n = try file.readPositionalAll(io, buf, partition.pack_data_off + r.off);
             if (n != buf.len) return error.CorruptPack;
             var pos: usize = 0;
             while (pos < buf.len) {
-                const dec = try partition.decodeRecord(self.gpa, buf[pos..]);
+                const dec = try partition.decodeRecord(pa, buf[pos..]);
                 try self.add(dec.record);
                 pos += dec.len;
             }
@@ -484,10 +620,26 @@ pub fn writeShard(opts: WriteShardOptions) !WriteShardResult {
     var ingest = try Ingest.init(gpa, opts.plan, opts.eco_table);
     switch (opts.source) {
         .records => |recs| for (recs) |rec| try ingest.add(rec),
-        .packs => |src| try ingest.addPacks(opts.io, src),
+        .packs => |src| try ingest.addPacks(opts.io, src, opts.gpa),
     }
     const pkgs = ingest.pkgs;
     const advs = ingest.advs;
+
+    // Exact final sizes of every fixed-row section and of NAMES/ALIASES,
+    // known now that every record has been ingested (spec 008 F001):
+    // reserving them precisely below avoids the up-to-2x transient
+    // overallocation an `ArrayList`'s geometric growth would otherwise
+    // leave behind on a shard with millions of rows (Ubuntu's).
+    var total_names_bytes: usize = 0;
+    var total_runs: usize = 0;
+    var total_ranges: usize = 0;
+    for (pkgs.items) |p| {
+        total_names_bytes += 2 + p.name.len;
+        total_runs += p.runs.items.len;
+        total_ranges += p.range_total;
+    }
+    var total_aliases: usize = 0;
+    for (advs.items) |a| total_aliases += a.aliases.len;
 
     // Advisory permutation: final ADVISORY table is sorted by id bytes.
     const adv_order = try gpa.alloc(u32, advs.items.len);
@@ -531,6 +683,13 @@ pub fn writeShard(opts: WriteShardOptions) !WriteShardResult {
     var lists_buf: std.ArrayList(u8) = .empty;
     var advisory_rows: std.ArrayList(format.AdvisoryRow) = .empty;
     var aliases_buf: std.ArrayList(u32) = .empty;
+    try pkg_rows.ensureTotalCapacityPrecise(gpa, pkgs.items.len);
+    try names_buf.ensureTotalCapacityPrecise(gpa, total_names_bytes);
+    try runs_buf.ensureTotalCapacityPrecise(gpa, total_runs);
+    try ranges_buf.ensureTotalCapacityPrecise(gpa, total_ranges);
+    try range_raw_buf.ensureTotalCapacityPrecise(gpa, total_ranges);
+    try advisory_rows.ensureTotalCapacityPrecise(gpa, advs.items.len);
+    try aliases_buf.ensureTotalCapacityPrecise(gpa, total_aliases);
     defer {
         pkg_rows.deinit(gpa);
         names_buf.deinit(gpa);
@@ -691,93 +850,59 @@ pub fn writeShard(opts: WriteShardOptions) !WriteShardResult {
         if (r.flags & (format.range_flag_lo_is_raw_string | format.range_flag_hi_is_raw_string) != 0) has_raw_fallback = true;
     }
 
-    // --- write sections into one contiguous body buffer ---
-    var body: std.ArrayList(u8) = .empty;
-    defer body.deinit(gpa);
+    // --- stream sections straight to the output file (see `BodyStream`'s
+    // doc comment for why this replaces the old one-shot `body` buffer) ---
+    var atomic_file = try opts.dir.createFileAtomic(opts.io, opts.file_name, .{ .replace = false });
+    defer atomic_file.deinit(opts.io);
+    // 256 KiB (matches `partition.PackWriter`'s own write buffer, not
+    // design.md §8.5's literal "1 MiB": that figure is a fixed per-task
+    // cost regardless of shard size, and with up to `--parallel` small
+    // shard tasks admitted concurrently by the byte-budgeted wave
+    // scheduler (`update.zig`'s `w4`/`waveWidth`), a smaller buffer still
+    // amortises the write syscall while leaving more of the memory
+    // budget for the tasks whose bucket range is actually large — spec
+    // 008 F001. Freed with `scratch`.
+    const write_buf = try gpa.alloc(u8, 256 * 1024);
+    var fw = atomic_file.file.writer(opts.io, write_buf);
+    // The header (256 B) and section table (256 B) occupy the first page;
+    // they are filled in and written positionally after the body below,
+    // once every field they carry (file_len, body_blake3, ...) is known.
+    fw.pos = format.shard_body_off;
+
+    var stream: BodyStream = .init(&fw.interface);
+    defer stream.deinit(gpa);
     var section_table: [format.shard_section_count]format.SectionEntry = undefined;
 
-    const base_off = format.shard_body_off;
-    var cur: u64 = 0;
-
-    try body.appendSlice(gpa, std.mem.sliceAsBytes(buckets.items));
-    writeSectionEntry(&section_table, @intFromEnum(format.Section.buckets), base_off + cur, @as(u64, buckets.items.len) * @sizeOf(format.BucketEntry));
-    cur = body.items.len;
-    try padTo(&body, gpa, 64);
-    cur = body.items.len;
-
-    try body.appendSlice(gpa, std.mem.sliceAsBytes(pkg_rows.items));
-    writeSectionEntry(&section_table, @intFromEnum(format.Section.pkg), base_off + cur, @as(u64, pkg_rows.items.len) * @sizeOf(format.PkgRow));
-    try padTo(&body, gpa, 64);
-    cur = body.items.len;
-
-    try body.appendSlice(gpa, names_buf.items);
-    writeSectionEntry(&section_table, @intFromEnum(format.Section.names), base_off + cur, names_buf.items.len);
-    try padTo(&body, gpa, 64);
-    const hot_len = body.items.len; // sections 0-2
-    cur = body.items.len;
-
-    try body.appendSlice(gpa, std.mem.sliceAsBytes(runs_buf.items));
-    writeSectionEntry(&section_table, @intFromEnum(format.Section.runs), base_off + cur, @as(u64, runs_buf.items.len) * @sizeOf(format.RunRow));
-    try padTo(&body, gpa, 64);
-    cur = body.items.len;
-
-    try body.appendSlice(gpa, std.mem.sliceAsBytes(ranges_buf.items));
-    writeSectionEntry(&section_table, @intFromEnum(format.Section.ranges), base_off + cur, @as(u64, ranges_buf.items.len) * @sizeOf(format.RangeRow));
-    try padTo(&body, gpa, 64);
-    cur = body.items.len;
-
-    try body.appendSlice(gpa, keys.buf.items);
-    writeSectionEntry(&section_table, @intFromEnum(format.Section.keys), base_off + cur, keys.buf.items.len);
-    try padTo(&body, gpa, 64);
-    cur = body.items.len;
-
-    try body.appendSlice(gpa, lists_buf.items);
-    writeSectionEntry(&section_table, @intFromEnum(format.Section.lists), base_off + cur, lists_buf.items.len);
-    try padTo(&body, gpa, 64);
-    cur = body.items.len;
-
-    try body.appendSlice(gpa, std.mem.sliceAsBytes(advisory_rows.items));
-    writeSectionEntry(&section_table, @intFromEnum(format.Section.advisory), base_off + cur, @as(u64, advisory_rows.items.len) * @sizeOf(format.AdvisoryRow));
-    try padTo(&body, gpa, 64);
-    cur = body.items.len;
-
-    try body.appendSlice(gpa, std.mem.sliceAsBytes(aliases_buf.items));
-    writeSectionEntry(&section_table, @intFromEnum(format.Section.aliases), base_off + cur, @as(u64, aliases_buf.items.len) * @sizeOf(u32));
-    try padTo(&body, gpa, 64);
-    cur = body.items.len;
-
-    try body.appendSlice(gpa, strings.buf.items);
-    writeSectionEntry(&section_table, @intFromEnum(format.Section.strings), base_off + cur, strings.buf.items.len);
-    try padTo(&body, gpa, 64);
-    cur = body.items.len;
-
-    try body.appendSlice(gpa, std.mem.sliceAsBytes(range_raw_buf.items));
-    writeSectionEntry(&section_table, @intFromEnum(format.Section.range_raw), base_off + cur, @as(u64, range_raw_buf.items.len) * @sizeOf(format.RangeRawRow));
+    try writeSection(&stream, gpa, &section_table, .buckets, std.mem.sliceAsBytes(buckets.items), 64);
+    try writeSection(&stream, gpa, &section_table, .pkg, std.mem.sliceAsBytes(pkg_rows.items), 64);
+    try writeSection(&stream, gpa, &section_table, .names, names_buf.items, 64);
+    const hot_len = stream.cur; // sections 0-2
+    try writeSection(&stream, gpa, &section_table, .runs, std.mem.sliceAsBytes(runs_buf.items), 64);
+    try writeSection(&stream, gpa, &section_table, .ranges, std.mem.sliceAsBytes(ranges_buf.items), 64);
+    try writeSection(&stream, gpa, &section_table, .keys, keys.buf.items, 64);
+    try writeSection(&stream, gpa, &section_table, .lists, lists_buf.items, 64);
+    try writeSection(&stream, gpa, &section_table, .advisory, std.mem.sliceAsBytes(advisory_rows.items), 64);
+    try writeSection(&stream, gpa, &section_table, .aliases, std.mem.sliceAsBytes(aliases_buf.items), 64);
+    try writeSection(&stream, gpa, &section_table, .strings, strings.buf.items, 64);
     // PAGE_CRC must start page-aligned (design.md §3.5).
-    try padTo(&body, gpa, format.shard_page_size);
-    cur = body.items.len;
+    try writeSection(&stream, gpa, &section_table, .range_raw, std.mem.sliceAsBytes(range_raw_buf.items), format.shard_page_size);
 
-    const page_count: u32 = @intCast(cur / format.shard_page_size);
-    var page_crc: std.ArrayList(u8) = .empty;
-    defer page_crc.deinit(gpa);
+    const page_count: u32 = @intCast(stream.cur / format.shard_page_size);
+    const page_crc_crc32c = format.crc32c(stream.page_crc.items);
     {
-        var p: usize = 0;
-        while (p < page_count) : (p += 1) {
-            const page = body.items[p * format.shard_page_size ..][0..format.shard_page_size];
-            var b: [4]u8 = undefined;
-            std.mem.writeInt(u32, &b, format.crc32c(page), .little);
-            try page_crc.appendSlice(gpa, &b);
-        }
+        // Untracked (see `BodyStream.writeRaw`'s doc comment): PAGE_CRC
+        // is not itself covered by PAGE_CRC.
+        const start = stream.cur;
+        try stream.writeRaw(stream.page_crc.items);
+        writeSectionEntry(&section_table, @intFromEnum(format.Section.page_crc), format.shard_body_off + start, stream.cur - start);
+        try stream.padRaw(64);
     }
-    try body.appendSlice(gpa, page_crc.items);
-    writeSectionEntry(&section_table, @intFromEnum(format.Section.page_crc), base_off + cur, page_crc.items.len);
-    try padTo(&body, gpa, 64);
+    for (12..format.shard_section_count) |idx| writeSectionEntry(&section_table, idx, format.shard_body_off + stream.cur, 0);
 
-    for (12..format.shard_section_count) |idx| writeSectionEntry(&section_table, idx, base_off + body.items.len, 0);
-
-    const body_blake3 = format.blake3(body.items);
-    const file_len = format.shard_body_off + body.items.len;
-    const page_crc_crc32c = format.crc32c(page_crc.items);
+    try fw.interface.flush();
+    var body_blake3: [32]u8 = undefined;
+    stream.hasher.final(&body_blake3);
+    const file_len = format.shard_body_off + stream.cur;
 
     var header: format.ShardHeader = .{
         .magic = format.magic_shard,
@@ -817,6 +942,14 @@ pub fn writeShard(opts: WriteShardOptions) !WriteShardResult {
 
     // Hard-link within-rebuild dedup (design.md §7.2/§8.5): identical body
     // bytes to the previous generation's shard at this same bucket range.
+    // The body has already been streamed into `atomic_file` above (we
+    // can't know whether it will match `prev` before streaming it — the
+    // hash is only final once every byte has passed through it); on a
+    // match the deferred `atomic_file.deinit` discards that ephemeral
+    // file unlinked, and this is the only path in the rebuild-heavy real
+    // corpus build where that costs anything (`opts.previous` is null on
+    // a fresh, non-incremental build — see `update.zig`'s deviation note
+    // on `WriteShardOptions.previous` not being wired up there).
     if (opts.previous) |prev| {
         if (std.mem.eql(u8, &prev.body_blake3, &body_blake3)) {
             if (opts.previous_dir) |prev_dir| {
@@ -829,11 +962,8 @@ pub fn writeShard(opts: WriteShardOptions) !WriteShardResult {
         }
     }
 
-    var atomic_file = try opts.dir.createFileAtomic(opts.io, opts.file_name, .{ .replace = false });
-    defer atomic_file.deinit(opts.io);
     try atomic_file.file.writePositionalAll(opts.io, std.mem.asBytes(&header), 0);
     try atomic_file.file.writePositionalAll(opts.io, std.mem.sliceAsBytes(&section_table), format.shard_section_table_off);
-    try atomic_file.file.writePositionalAll(opts.io, body.items, format.shard_body_off);
     try atomic_file.file.sync(opts.io);
     try atomic_file.link(opts.io);
     try publish.checkFault(.after_shard_link);

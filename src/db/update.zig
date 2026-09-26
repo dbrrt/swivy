@@ -142,6 +142,9 @@ pub const EcosystemOutcome = struct {
     /// Shards whose ADVISORY table was scanned for dropped ids to decide
     /// between the two (incremental only).
     shards_scanned: u32 = 0,
+    /// Shards a sub-bucket hint ruled out without reading them at all
+    /// (spec 008 F002; incremental only, disjoint from `shards_scanned`).
+    shards_hint_ruled_out: u32 = 0,
 };
 
 /// Run-wide work counters summed over every ecosystem that was fetched
@@ -155,6 +158,7 @@ pub const Work = struct {
     shards_rebuilt: u64 = 0,
     shards_linked: u64 = 0,
     shards_scanned: u64 = 0,
+    shards_hint_ruled_out: u64 = 0,
     incremental_ecosystems: u32 = 0,
 };
 
@@ -241,8 +245,21 @@ fn planReusable(pe: PrevEco, base_eco_id: usize) bool {
 /// What S1 decided for an ecosystem that takes the incremental path.
 const Incremental = struct {
     prev: PrevEco,
-    /// Ascending id hashes whose previous rows must go: changed + removed.
+    /// Ascending id hashes whose previous rows must go: changed + removed
+    /// (`drop_hashes[0..changed]` are the changed ones, in step with
+    /// `drop_hints`; the rest are removed).
     drop_hashes: []const u64,
+    /// Parallel to `drop_hashes`: each one's sub-bucket routing hint,
+    /// initially from the previous `entries.zent` (spec 008 F002), so S4
+    /// can rule a shard out without reading it. `zent.sub_buckets_overflow`
+    /// means the previous table had no hint for that id (an old-format
+    /// table, or an advisory affecting more than `zent.max_sub_bucket_hints`
+    /// packages). Mutable: the post-S2 merge step upgrades a *changed*
+    /// entry's hint from this run's own freshly parsed records when they
+    /// resolve what the previous table couldn't — a removed entry has no
+    /// fresh data to upgrade from, so it keeps whatever the previous table
+    /// had.
+    drop_hints: []zent.SubBuckets,
     changed: u32,
     added: u32,
     removed: u32,
@@ -267,9 +284,22 @@ const EcoSlot = struct {
     entry_count: u32 = 0,
     /// `entries.len` as recorded before the listing arena is freed.
     inflated: u32 = 0,
-    /// Bytes of the `entries.zent` S1 wrote for this run's listing into
-    /// the claimed generation (0 when none could be written).
+    /// Bytes of the `entries.zent` written for this run's listing into the
+    /// claimed generation (0 when none could be written); set once the
+    /// file is actually written, after S2 (sub-bucket hints need this
+    /// run's decoded records first), not by S1 itself any more.
     zent_len: u32 = 0,
+    /// This run's `.zent` rows (id/crc/size/offset), built by S1 from the
+    /// new zip's central directory, `slot.arena`-owned; `sub_buckets` in
+    /// each one is still whatever `zent.build` defaulted it to
+    /// (`sub_buckets_overflow`) until the post-S2 merge step fills it in
+    /// from this run's fresh records or the previous table. Empty when the
+    /// listing wasn't diffable (no table this run either).
+    zent_entries: []zent.Entry = &.{},
+    /// The previous generation's `.zent` rows (ascending by `id_hash`),
+    /// `slot.arena`-owned, kept only long enough to carry sub-bucket hints
+    /// forward for ids this run didn't re-parse (incremental path only).
+    prev_zent_entries: []const zent.Entry = &.{},
     incremental: ?Incremental = null,
     /// Merged by the parent from this ecosystem's parse slots after S2.
     stats: partition.Stats = .{},
@@ -355,7 +385,12 @@ fn ecosystemTaskFallible(io: Io, ctx: S1Ctx, prev: ?PrevEco, slot: *EcoSlot) !vo
             // The table for the *next* update, built while the names are
             // still around; a listing that cannot be tabled (two entries
             // with one id hash, an entry over 4 GiB) simply gets no table
-            // and the next update parses in full.
+            // and the next update parses in full. Writing it is deferred
+            // to the post-S2 merge step (parent, after `await`): its rows'
+            // sub-bucket hints (spec 008 F002) need this run's decoded
+            // records, which don't exist yet here — only a copy of the
+            // rows themselves (owned by `slot.arena`, so it outlives this
+            // task) is kept.
             const table: ?zent.Table = zent.build(std.heap.smp_allocator, listed) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => blk: {
@@ -367,15 +402,7 @@ fn ecosystemTaskFallible(io: Io, ctx: S1Ctx, prev: ?PrevEco, slot: *EcoSlot) !vo
                 std.heap.smp_allocator.free(t.entries);
                 std.heap.smp_allocator.free(t.order);
             };
-            if (table) |t| {
-                var slug_buf: [names.max_name_len]u8 = undefined;
-                var eco_dir = try ctx.claimed_dir.createDirPathOpen(io, ecoSlug(&slug_buf, slot.name), .{});
-                defer eco_dir.close(io);
-                slot.zent_len = zent.write(std.heap.smp_allocator, io, eco_dir, zent.file_name, t.entries, dl.blake3) catch |err| blk: {
-                    std.log.warn("db update: {s}: could not write entries.zent ({s}); the next update will parse in full", .{ slot.name, @errorName(err) });
-                    break :blk 0;
-                };
-            }
+            if (table) |t| slot.zent_entries = try slot.arena.allocator().dupe(zent.Entry, t.entries);
             if (ctx.incremental) if (prev) |p| try planIncremental(io, ctx, p, slot, table, compact);
         },
     }
@@ -433,10 +460,23 @@ fn planIncremental(io: Io, ctx: S1Ctx, p: PrevEco, slot: *EcoSlot, table: ?zent.
         @memcpy(drop[d.changed.len..], d.removed);
         std.mem.sort(u64, drop, {}, std.sort.asc(u64));
 
+        // Each drop hash's sub-bucket routing hint from the *previous*
+        // table (spec 008 F002): every one of them, changed or removed,
+        // was necessarily in `parsed.entries` (that's how `diff` found
+        // it), so this is an exact lookup, not a fallback. `parsed`
+        // aliases `bytes`, freed when this function returns, so both the
+        // hints (copied per-value below) and a duped copy of the whole
+        // previous table (for the post-S2 merge step to carry forward
+        // hints of ids this run isn't re-parsing) must be taken now.
+        const drop_hints = try gpa.alloc(zent.SubBuckets, drop.len);
+        for (drop, drop_hints) |h, *hint| hint.* = zent.subBucketsOf(parsed.entries, h);
+        slot.prev_zent_entries = try gpa.dupe(zent.Entry, parsed.entries);
+
         slot.entries = subset;
         slot.incremental = .{
             .prev = p,
             .drop_hashes = drop,
+            .drop_hints = drop_hints,
             .changed = @intCast(d.changed.len),
             .added = @intCast(d.added.len),
             .removed = @intCast(d.removed.len),
@@ -518,8 +558,13 @@ const ShardSlot = struct {
     /// the previous file was hard-linked untouched).
     rebuilt: bool = false,
     /// Incremental path: the previous shard's ADVISORY table was scanned
-    /// for dropped ids.
+    /// (read from disk) for dropped ids because at least one drop hash's
+    /// sub-bucket hint could not rule this shard out.
     scanned: bool = false,
+    /// Incremental path (spec 008 F002): every drop hash's sub-bucket hint
+    /// proved it cannot be in this shard's range, so the scan above was
+    /// skipped entirely — no file read at all for this shard.
+    hint_ruled_out: bool = false,
     /// Incremental path: previous records dropped per position in the
     /// ecosystem's eco table (parent-allocated, task-written), so the
     /// parent can keep `ECO.advisory_count` exact.
@@ -544,6 +589,9 @@ const IncrementalShardArgs = struct {
     prev_eco_dir: Io.Dir,
     prev_row: format.ShardRow,
     drop_hashes: []const u64,
+    /// Parallel to `drop_hashes` (spec 008 F002): each dropped advisory's
+    /// sub-bucket routing hint from the previous `entries.zent`.
+    drop_hints: []const zent.SubBuckets,
     packs: shard_writer.PackSource,
     /// New record bytes in this shard's bucket range (from the pack
     /// directories); zero means only a dropped advisory can touch it.
@@ -575,8 +623,27 @@ fn incrementalShardTaskFallible(a: IncrementalShardArgs, slot: *ShardSlot) !void
 
     var rebuild = a.new_bytes > 0;
     if (!rebuild and a.drop_hashes.len > 0) {
-        slot.scanned = true;
-        rebuild = try shardHasDroppedAdvisory(sa, a.io, a.prev_eco_dir, file_name, a.prev_row, a.drop_hashes);
+        // spec 008 F002: skip the scan entirely when every drop hash's
+        // sub-bucket hint proves none of them can be in this shard's
+        // range — the common case on the real Debian corpus (over 99.9%
+        // of advisories affect <= 4 distinct package names, so almost
+        // every hint is exact, not an overflow). Any single unknown or
+        // overlapping hint falls back to the same file scan as before
+        // (`shardHasDroppedAdvisory` is otherwise unchanged and remains
+        // the sole source of truth for correctness).
+        var maybe_here = false;
+        for (a.drop_hints) |h| {
+            if (!zent.hintRulesOutRange(h, a.write.plan.bucket_lo, a.write.plan.bucket_hi)) {
+                maybe_here = true;
+                break;
+            }
+        }
+        if (maybe_here) {
+            slot.scanned = true;
+            rebuild = try shardHasDroppedAdvisory(sa, a.io, a.prev_eco_dir, file_name, a.prev_row, a.drop_hashes);
+        } else {
+            slot.hint_ruled_out = true;
+        }
     }
     if (!rebuild) {
         try a.prev_eco_dir.hardLink(file_name, a.write.dir, file_name, a.io, .{});
@@ -600,6 +667,53 @@ fn incrementalShardTaskFallible(a: IncrementalShardArgs, slot: *ShardSlot) !void
     const result = try shard_writer.writeShard(opts);
     slot.row = result.row;
     slot.hard_linked = result.hard_linked;
+}
+
+/// Decodes every record this run's packs hold (design.md §4.1's whole
+/// sub-bucket range, not one shard's slice — this runs once per ecosystem,
+/// in the parent, not per shard task) purely to learn which sub-buckets
+/// each advisory id's rows touched, for `entries.zent`'s hints (spec 008
+/// F002). Scratch-only: nothing here outlives the call except the
+/// returned map, which the caller owns.
+fn buildFreshSubBucketHints(gpa: std.mem.Allocator, io: Io, pack_dir: Io.Dir, packs: []const partition.PackInfo) !std.AutoHashMap(u64, zent.SubBuckets) {
+    var out: std.AutoHashMap(u64, zent.SubBuckets) = .init(gpa);
+    errdefer out.deinit();
+    // One pack at a time, folding straight into `out` and resetting the
+    // scratch arena between packs (peak <= one pack's decoded records, the
+    // same 16 MiB-ish bound design.md §8.3/§8.9 already holds S2 to) —
+    // *not* `readPackRecords` over the whole ecosystem's bucket range into
+    // one `std.ArrayList(Record)`, which held every decoded record for the
+    // whole ecosystem in memory at once (measured ~1 GB extra peak RSS on
+    // the real Debian corpus alone, reproducing exactly the whole-ecosystem
+    // buffering wave 4's FR-000b/§8.3 streaming packs, and F001, eliminated
+    // — spec 008 review). `zent.idHash` only needs each record's bytes
+    // transiently to fold one `(id_hash, sub_bucket)` pair into `out`;
+    // nothing about the merged hints depends on any pack's buffer, or any
+    // individual record, surviving past its own fold.
+    var scratch: std.heap.ArenaAllocator = .init(gpa);
+    defer scratch.deinit();
+    const bucket_hi: u16 = @intCast(partition.sub_bucket_count - 1);
+    for (packs) |p| {
+        const r = p.range(0, bucket_hi);
+        if (r.len == 0) continue;
+        const sa = scratch.allocator();
+        const buf = try sa.alloc(u8, @intCast(r.len));
+        const file = try pack_dir.openFile(io, p.name, .{ .mode = .read_only });
+        defer file.close(io);
+        const n = try file.readPositionalAll(io, buf, partition.pack_data_off + r.off);
+        if (n != buf.len) return error.CorruptPack;
+        var pos: usize = 0;
+        while (pos < buf.len) {
+            const dec = try partition.decodeRecord(sa, buf[pos..]);
+            const h = zent.idHash(dec.record.advisory_id);
+            const gop = try out.getOrPut(h);
+            if (!gop.found_existing) gop.value_ptr.* = zent.sub_buckets_empty;
+            zent.addSubBucket(gop.value_ptr, dec.record.sub_bucket);
+            pos += dec.len;
+        }
+        _ = scratch.reset(.retain_capacity);
+    }
+    return out;
 }
 
 /// design.md §8.5 step 1 for the merge: this shard's contiguous byte run
@@ -1317,6 +1431,39 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
                 while (it.next()) |kv| : (j += 1) list[j] = .{ .name = kv.key_ptr.*, .count = kv.value_ptr.* };
                 s.eco_counts = list;
             }
+            // Sub-bucket hints for this run's `.zent` (spec 008 F002):
+            // decode the records this run just parsed (every one on the
+            // full path, the changed+added subset on the incremental one —
+            // whatever `s.packs` holds) once, purely to learn which
+            // sub-buckets each advisory id routed to; ids this run didn't
+            // touch keep whatever the previous table already knew. Skipped
+            // when the listing wasn't diffable this run either (no table
+            // to attach hints to).
+            if (s.zent_entries.len > 0) {
+                var fresh = buildFreshSubBucketHints(wgpa, io, pack_dirs[i].?, s.packs) catch |err| blk: {
+                    std.log.warn("db update: {s}: could not compute sub-bucket hints ({s}); entries.zent will need a scan next time", .{ s.name, @errorName(err) });
+                    break :blk null;
+                };
+                if (fresh) |*f| {
+                    defer f.deinit();
+                    zent.mergeSubBucketHints(s.zent_entries, f, s.prev_zent_entries);
+                    // Upgrade a *changed* drop hash's hint from this run's
+                    // own fresh records (spec 008 F002): the previous
+                    // table's hint for it can be `sub_buckets_overflow`
+                    // (an old-format table, or an advisory that used to
+                    // affect more than `zent.max_sub_bucket_hints`
+                    // packages) even though this run's own parse resolves
+                    // it exactly — every changed id was necessarily just
+                    // parsed (it's in `s.packs`), so `f` always has an
+                    // entry for it. A removed id has no fresh data to
+                    // upgrade from and keeps the previous table's hint.
+                    if (s.incremental) |inc| {
+                        for (inc.drop_hashes[0..inc.changed], inc.drop_hints[0..inc.changed]) |h, *hint| {
+                            if (f.get(h)) |fh| hint.* = fh;
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1425,6 +1572,15 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
         const slug = ecoSlug(&slug_buf, s.name);
         eco_dirs[i] = try claimed.dir.createDirPathOpen(io, slug, .{});
         if (s.incremental != null) prev_eco_dirs[i] = try prev_gen_dir.?.openDir(io, slug, .{});
+        // Now that the post-S2 merge has filled in sub-bucket hints (spec
+        // 008 F002), `entries.zent` is finally written (S1 only built the
+        // in-memory rows — see `EcoSlot.zent_entries`'s doc comment).
+        if (s.zent_entries.len > 0) {
+            s.zent_len = zent.write(std.heap.smp_allocator, io, eco_dirs[i].?, zent.file_name, s.zent_entries, s.fetch_result.?.blake3) catch |err| blk: {
+                std.log.warn("db update: {s}: could not write entries.zent ({s}); the next update will parse in full", .{ s.name, @errorName(err) });
+                break :blk 0;
+            };
+        }
     }
 
     // A reused previous plan (incremental path: shards sized by an earlier
@@ -1488,6 +1644,7 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
                         .prev_eco_dir = c.prev_eco_dirs[st.eco_index].?,
                         .prev_row = prev_row,
                         .drop_hashes = inc.drop_hashes,
+                        .drop_hints = inc.drop_hints,
                         .packs = .{ .dir = c.pack_dirs[st.eco_index].?, .packs = s.packs },
                         .new_bytes = st.bytes,
                         .write = merge_opts,
@@ -1605,6 +1762,7 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
             for (plan.slots) |sl| {
                 if (sl.rebuilt) outcome.shards_rebuilt += 1 else outcome.shards_linked += 1;
                 if (sl.scanned) outcome.shards_scanned += 1;
+                if (sl.hint_ruled_out) outcome.shards_hint_ruled_out += 1;
             }
             work.incremental_ecosystems += 1;
         } else {
@@ -1615,6 +1773,7 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
         work.shards_rebuilt += outcome.shards_rebuilt;
         work.shards_linked += outcome.shards_linked;
         work.shards_scanned += outcome.shards_scanned;
+        work.shards_hint_ruled_out += outcome.shards_hint_ruled_out;
 
         const eco_inputs = try wgpa.alloc(publish.EcoInput, plan.eco_table.len);
         for (plan.eco_table, eco_inputs) |e, *out| {
@@ -2650,7 +2809,7 @@ test "runUpdate: incremental update inflates only the changed entries, rebuilds 
     // The fresh build recorded a central-directory table for every base
     // ecosystem, and the manifest's length reference matches the file.
     const m1 = try manifestOfGeneration(arena, io, db_dir, result1.generation);
-    try testing.expectEqual(@as(u16, 1), m1.header.format_minor);
+    try testing.expectEqual(format.format_minor, m1.header.format_minor);
     for (eco_list) |name| {
         const row = try baseRowNamed(m1, name);
         try testing.expect(row.zent_len > 0);
@@ -2694,12 +2853,16 @@ test "runUpdate: incremental update inflates only the changed entries, rebuilds 
     try testing.expectEqual(@as(u32, 0), debian2.removed);
     // The counters spec 008 SC-002 is measured by: one entry inflated of
     // three, one shard rebuilt of 64 (the one with new bytes), the other
-    // 63 scanned for the changed advisory's old rows (it could have moved
-    // to another package) and hard-linked.
+    // 63 hard-linked. Before spec 008 F002's sub-bucket hints, all 63
+    // would have needed a scan (reading the changed advisory's old rows
+    // could have moved to another package); DSA-1234-1's previous
+    // `entries.zent` hint (one package, one sub-bucket) rules every one of
+    // them out without reading any of them.
     try testing.expectEqual(@as(u32, 1), debian2.entries_inflated);
     try testing.expectEqual(@as(u32, 1), debian2.shards_rebuilt);
     try testing.expectEqual(n_shards - 1, debian2.shards_linked);
-    try testing.expectEqual(n_shards - 1, debian2.shards_scanned);
+    try testing.expectEqual(@as(u32, 0), debian2.shards_scanned);
+    try testing.expectEqual(n_shards - 1, debian2.shards_hint_ruled_out);
     try testing.expectEqual(format.BaseEcoStatus.carried_forward, (try outcomeNamed(result2, "Alpine")).status);
     try testing.expectEqual(@as(u64, 3), result2.work.zip_entries);
     try testing.expectEqual(@as(u64, 1), result2.work.entries_inflated);
@@ -2777,11 +2940,17 @@ test "runUpdate: incremental update inflates only the changed entries, rebuilds 
     try testing.expectEqual(@as(u32, 1), debian3.added);
     try testing.expectEqual(@as(u32, 1), debian3.removed);
     try testing.expectEqual(@as(u32, 1), debian3.entries_inflated);
-    // zlib's shard (new bytes) and curl's shard (a removed advisory, found
-    // by the scan) — the same shard only if the two names share one.
+    // zlib's shard (new bytes) and curl's shard (a removed advisory) — the
+    // same shard only if the two names share one. GHSA-multi-eco's
+    // sub-bucket hint (curl, one sub-bucket) rules every shard but its own
+    // out without reading them (spec 008 F002); curl's own shard still
+    // gets an actual scan to confirm the drop, unless it's the same shard
+    // zlib's new bytes already forced a rebuild of (no scan needed then —
+    // rebuild was already decided).
     try testing.expect(debian3.shards_rebuilt >= 1 and debian3.shards_rebuilt <= 2);
     try testing.expectEqual(n_shards, debian3.shards_rebuilt + debian3.shards_linked);
-    try testing.expect(debian3.shards_scanned >= n_shards - 1);
+    try testing.expectEqual(debian3.shards_rebuilt - 1, debian3.shards_scanned);
+    try testing.expectEqual(debian3.shards_linked, debian3.shards_hint_ruled_out);
     try verifyDbDirClean(arena, io, &tmp);
 
     // Match parity with a from-scratch v3 build: the removed advisory is

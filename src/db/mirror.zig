@@ -1833,11 +1833,12 @@ test "tamper fuzz: one flipped byte in the manifest, the signature file or any s
     var mirror_root = try mirror_tmp.dir.openDir(io, ".", .{ .iterate = true });
     defer mirror_root.close(io);
 
-    var targets: std.ArrayList([]const u8) = .empty;
-    try listFiles(arena, io, mirror_root, "", &targets);
+    // Every mirror-served file is a fuzz target (spec 008 F003 added
+    // `index.json`/`index.sig` to the pre-existing manifest/sig/shards):
+    // flipping a byte anywhere must be rejected before publish.
     var candidates: std.ArrayList([]const u8) = .empty;
-    for (targets.items) |t| if (!std.mem.eql(u8, t, index_name)) try candidates.append(arena, t);
-    try testing.expectEqual(@as(usize, 4), candidates.items.len); // manifest, sig, 2 shards
+    try listFiles(arena, io, mirror_root, "", &candidates);
+    try testing.expectEqual(@as(usize, 6), candidates.items.len); // index, index sig, manifest, sig, 2 shards
 
     var seed: u64 = 0;
     while (seed < 50) : (seed += 1) {
@@ -1880,14 +1881,20 @@ test "tamper fuzz: one flipped byte in the manifest, the signature file or any s
 
 // --- format major, keys ---------------------------------------------------
 
-fn rewriteIndex(arena: std.mem.Allocator, io: Io, mirror_dir: Io.Dir, extra: []const IndexGeneration, keep_existing: bool) !void {
+fn rewriteIndex(arena: std.mem.Allocator, io: Io, mirror_dir: Io.Dir, key_pair: Ed25519.KeyPair, extra: []const IndexGeneration, keep_existing: bool) !void {
     const bytes = try mirror_dir.readFileAlloc(io, index_name, arena, .unlimited);
     const old = try std.json.parseFromSliceLeaky(Index, arena, bytes, .{});
     var gens: std.ArrayList(IndexGeneration) = .empty;
     if (keep_existing) try gens.appendSlice(arena, old.generations);
     try gens.appendSlice(arena, extra);
-    const json = try std.json.Stringify.valueAlloc(arena, Index{ .generations = gens.items, .key_id = old.key_id }, .{});
-    try mirror_dir.writeFile(io, .{ .sub_path = index_name, .data = json });
+    // Goes through the same `writeSignedIndex` as `pack` (its own doc
+    // comment: "the two files can never drift apart") so the rewritten
+    // index still carries a signature that verifies, even though a test
+    // stands in here for a mirror operator — otherwise `install`'s
+    // index-signature check (spec 008 F003) would reject it before the
+    // scenario under test (a stale/newer generation, not a tampered one)
+    // is ever reached.
+    try writeSignedIndex(arena, io, mirror_dir, key_pair, .{ .generations = gens.items, .key_id = old.key_id });
 }
 
 test "install: a generation with a newer format major is skipped with a message; none compatible is an error" {
@@ -1923,13 +1930,13 @@ test "install: a generation with a newer format major is skipped with a message;
         .shard_count = 0,
         .total_bytes = 0,
     };
-    try rewriteIndex(arena, io, mirror_tmp.dir, &.{future}, true);
+    try rewriteIndex(arena, io, mirror_tmp.dir, key_pair, &.{future}, true);
     const installed = try install(gpa, io, mirror_path, dst_db, key_pair.public_key, .{});
     try testing.expectEqual(InstallStatus.installed, installed.status);
     try testing.expectEqual(@as(u64, 1), installed.mirror_generation);
     try testing.expectEqual(@as(?u64, 99), installed.skipped_newer_major);
 
-    try rewriteIndex(arena, io, mirror_tmp.dir, &.{future}, false);
+    try rewriteIndex(arena, io, mirror_tmp.dir, key_pair, &.{future}, false);
     var empty_tmp = testing.tmpDir(.{});
     defer empty_tmp.cleanup();
     const empty_db = try openIter(&empty_tmp, io);
@@ -1964,11 +1971,15 @@ test "install: no key is refused unless insecure; a different key is rejected by
     try expectNothingPublished(io, dst_db);
 
     const other = try Ed25519.KeyPair.generateDeterministic([_]u8{0x07} ** seed_len);
-    try testing.expectError(error.KeyIdMismatch, install(gpa, io, mirror_path, dst_db, other.public_key, .{}));
+    // Spec 008 F003: the index's own `key_id` field is no longer checked
+    // before verifying — a signature that fails to verify against the
+    // pinned key is `SignatureInvalid` directly, whatever `key_id` claims.
+    try testing.expectError(error.SignatureInvalid, install(gpa, io, mirror_path, dst_db, other.public_key, .{}));
     try expectNothingPublished(io, dst_db);
 
-    // Same key id claimed, wrong signature: strip the id so the check
-    // reaches Ed25519 itself.
+    // Same, with the index's `key_id` field stripped too: confirms the
+    // rejection really comes from Ed25519 verification, not from a
+    // `key_id` comparison that merely happens to also fail above.
     {
         const bytes = try mirror_tmp.dir.readFileAlloc(io, index_name, arena, .unlimited);
         const old = try std.json.parseFromSliceLeaky(Index, arena, bytes, .{});

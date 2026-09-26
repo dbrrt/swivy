@@ -19,11 +19,12 @@
 //!  18   2  reserved
 //!  20  32  upstream_zip_blake3   the zip this table lists (must equal the BASE_ECO row's)
 //!  52  12  reserved
-//! Entries: entry_count × 24 bytes, sorted by id_hash ascending, no duplicates
+//! Entries: entry_count × 32 bytes, sorted by id_hash ascending, no duplicates
 //!   0   8  id_hash          XxHash3-64 of the advisory id (entry name minus ".json")
 //!   8   4  crc32            the entry's CRC-32 from the central directory
 //!  12   4  size             uncompressed size
 //!  16   8  local_header_offset
+//!  24   8  sub_buckets      up to 4 × u16 routing sub-buckets (see below)
 //! Trailer: 4 bytes, CRC-32C over everything before it
 //! ```
 //!
@@ -38,6 +39,29 @@
 //! advisory id is taken from the entry *name* (OSV names every entry
 //! `<id>.json`), which is also what `update.zig` hashes when it looks a
 //! removed advisory up in a previous shard's ADVISORY table.
+//!
+//! **Sub-bucket hints (spec 008 F002, format minor 2).** Each entry also
+//! carries up to `max_sub_bucket_hints` of the routing sub-buckets (design.md
+//! §4.1) its rows landed in the *last time this table was written* — a
+//! near-free byproduct of `update.zig`'s own record decoding, not a second
+//! parse. Because sub-bucket routing is a pure function of the advisory's
+//! affected package names (fixed name-normalisation bits, the routing hash's
+//! seed) and never of shard boundaries, a hint stays valid across any number
+//! of later generations as long as the encoding identity (`hash_algo`,
+//! `name_norm_version`) hasn't changed — the same gate that already governs
+//! shard carry-forward (design.md §7.2). `update.zig`'s incremental path
+//! uses a dropped/changed advisory's hint to skip reading (never to skip
+//! *rebuilding*) a shard whose bucket range the hint proves the advisory's
+//! rows cannot reach, instead of opening and scanning every shard the
+//! rebuilt ones didn't already cover. On the real Debian corpus, over 99.9%
+//! of advisories affect four or fewer distinct package names, so the common
+//! case is an exact answer; an advisory with more (or one this table never
+//! saw) gets `sub_bucket_overflow` in every slot, meaning "unknown — scan
+//! it", the same safe, correctness-preserving fallback `shardHasDroppedAdvisory`
+//! already provides. This is purely an at-rest optimisation: `diff`'s
+//! semantics (what changed) are unaffected, and a `.zent` from before this
+//! format minor simply fails the (unchanged) length check in `parse` and
+//! falls back to a full parse, exactly like any other stale/corrupt table.
 
 const std = @import("std");
 const Io = std.Io;
@@ -58,17 +82,108 @@ pub const Header = extern struct {
     reserved1: [12]u8 = [_]u8{0} ** 12,
 };
 
+/// The number of routing sub-buckets tracked inline per entry (see the
+/// module doc comment). Chosen from the real Debian corpus's affected-
+/// package-name distribution (median 1, over 99.9% at or below 4).
+pub const max_sub_bucket_hints = 4;
+pub const SubBuckets = [max_sub_bucket_hints]u16;
+
+/// A slot that has never been assigned a real sub-bucket. Distinct from
+/// `sub_bucket_overflow` so accumulation (`addSubBucket`) can tell "still
+/// room" from "already gave up" — both starting states matter, since an
+/// advisory can legitimately touch fewer than `max_sub_bucket_hints`
+/// sub-buckets. No valid sub-bucket (`0..1023`, design.md §4.1's
+/// `sub_bucket_bits = 10`) can ever equal this.
+pub const sub_bucket_empty: u16 = 0xFFFF;
+/// "More than `max_sub_bucket_hints` distinct sub-buckets, or never
+/// computed at all": the caller must fall back to scanning every shard,
+/// exactly as if this table didn't exist.
+pub const sub_bucket_overflow: u16 = 0xFFFE;
+
+pub const sub_buckets_empty: SubBuckets = .{sub_bucket_empty} ** max_sub_bucket_hints;
+pub const sub_buckets_overflow: SubBuckets = .{sub_bucket_overflow} ** max_sub_bucket_hints;
+
+pub fn isOverflow(hints: SubBuckets) bool {
+    return hints[0] == sub_bucket_overflow;
+}
+
+/// Records one more sub-bucket a given advisory's rows touched, in place:
+/// a no-op if `sub_bucket` is already present or the hint has already
+/// overflowed; fills the next empty slot if there is room; overflows
+/// (every slot set to `sub_bucket_overflow`) on the `max_sub_bucket_hints
+/// + 1`th distinct value. Called once per row while decoding this run's
+/// freshly parsed records (`update.zig`) — never from a hot match path.
+pub fn addSubBucket(hints: *SubBuckets, sub_bucket: u16) void {
+    std.debug.assert(sub_bucket != sub_bucket_empty and sub_bucket != sub_bucket_overflow);
+    if (isOverflow(hints.*)) return;
+    for (hints) |h| if (h == sub_bucket) return;
+    for (hints) |*h| {
+        if (h.* == sub_bucket_empty) {
+            h.* = sub_bucket;
+            return;
+        }
+    }
+    hints.* = sub_buckets_overflow;
+}
+
+/// Whether `hints` proves an advisory's rows cannot reach shard range
+/// `[lo, hi]` (design.md §4.2: a shard is a contiguous sub-bucket range).
+/// `false` ("cannot rule the shard out") on any overflowed or unknown
+/// hint — the caller must fall back to actually checking the shard.
+pub fn hintRulesOutRange(hints: SubBuckets, lo: u16, hi: u16) bool {
+    for (hints) |h| {
+        if (h == sub_bucket_overflow) return false;
+        if (h == sub_bucket_empty) continue;
+        if (h >= lo and h <= hi) return false;
+    }
+    return true;
+}
+
+/// The sub-bucket hint `sorted` (ascending by `id_hash`, as `parse`
+/// guarantees) has for `hash`, or `sub_bucket_overflow` in every slot when
+/// `hash` isn't in the table at all (an id this table never saw: safe to
+/// treat exactly like an unknown/overflowed one).
+pub fn subBucketsOf(sorted: []const Entry, hash: u64) SubBuckets {
+    const idx = std.sort.binarySearch(Entry, sorted, hash, struct {
+        fn cmp(h: u64, item: Entry) std.math.Order {
+            return std.math.order(h, item.id_hash);
+        }
+    }.cmp) orelse return sub_buckets_overflow;
+    return sorted[idx].sub_buckets;
+}
+
+/// Fills every entry's `sub_buckets` in place: from `fresh` (this run's
+/// freshly decoded records — covers every entry on a full/fresh build, and
+/// the changed+added subset on an incremental one) when present, else
+/// carried forward from `prev_sorted` (the previous generation's table,
+/// ascending by `id_hash`) for an id this run didn't re-parse, else
+/// `sub_buckets_overflow` (an id neither run has routing for — e.g. one
+/// whose only affected entries were all withdrawn, so it produced no
+/// records; safe, just conservative).
+pub fn mergeSubBucketHints(entries: []Entry, fresh: *const std.AutoHashMap(u64, SubBuckets), prev_sorted: []const Entry) void {
+    for (entries) |*e| {
+        if (fresh.get(e.id_hash)) |h| {
+            e.sub_buckets = h;
+        } else if (prev_sorted.len != 0) {
+            e.sub_buckets = subBucketsOf(prev_sorted, e.id_hash);
+        } else {
+            e.sub_buckets = sub_buckets_overflow;
+        }
+    }
+}
+
 pub const Entry = extern struct {
     id_hash: u64,
     crc32: u32,
     size: u32,
     local_header_offset: u64,
+    sub_buckets: SubBuckets = sub_buckets_overflow,
 };
 
 comptime {
     std.debug.assert(@sizeOf(Header) == 64);
     std.debug.assert(@offsetOf(Header, "upstream_zip_blake3") == 20);
-    std.debug.assert(@sizeOf(Entry) == 24);
+    std.debug.assert(@sizeOf(Entry) == 32);
 }
 
 pub const trailer_len: usize = 4;
@@ -416,4 +531,68 @@ test "write then read back through a directory" {
     try testing.expectEqual(@as(usize, len), bytes.len);
     const parsed = try parse(bytes);
     try testing.expectEqual(idHash("X"), parsed.entries[0].id_hash);
+}
+
+test "addSubBucket/hintRulesOutRange/subBucketsOf/mergeSubBucketHints: overflow past 4 distinct, empty slots are harmless, exact lookups" {
+    var hints: SubBuckets = sub_buckets_empty;
+    addSubBucket(&hints, 10);
+    addSubBucket(&hints, 20);
+    addSubBucket(&hints, 10); // duplicate: no-op
+    try testing.expectEqualSlices(u16, &.{ 10, 20, sub_bucket_empty, sub_bucket_empty }, &hints);
+    try testing.expect(!isOverflow(hints));
+    try testing.expect(hintRulesOutRange(hints, 100, 200));
+    try testing.expect(!hintRulesOutRange(hints, 0, 15));
+    try testing.expect(!hintRulesOutRange(hints, 20, 20));
+
+    addSubBucket(&hints, 30);
+    addSubBucket(&hints, 40);
+    try testing.expect(!isOverflow(hints)); // exactly 4 distinct: still precise
+    try testing.expect(hintRulesOutRange(hints, 50, 60));
+    addSubBucket(&hints, 50); // a 5th distinct value: overflow
+    try testing.expect(isOverflow(hints));
+    try testing.expect(!hintRulesOutRange(hints, 900, 1023)); // overflow never rules anything out
+    addSubBucket(&hints, 60); // still overflowed: idempotent
+    try testing.expect(isOverflow(hints));
+
+    const gpa = testing.allocator;
+    const listed = try fakeListed(gpa, &.{
+        .{ .name = "A.json", .crc = 1, .size = 10 },
+        .{ .name = "B.json", .crc = 2, .size = 20 },
+    });
+    defer gpa.free(listed);
+    const table = try build(gpa, listed);
+    defer gpa.free(table.entries);
+    defer gpa.free(table.order);
+    const sorted = try gpa.dupe(Entry, table.entries);
+    defer gpa.free(sorted);
+    for (sorted) |*e| if (e.id_hash == idHash("A")) {
+        e.sub_buckets = sub_buckets_empty; // a fresh accumulation always starts empty, never overflow
+        addSubBucket(&e.sub_buckets, 5);
+    };
+    try testing.expectEqualSlices(u16, &.{ 5, sub_bucket_empty, sub_bucket_empty, sub_bucket_empty }, &subBucketsOf(sorted, idHash("A")));
+    try testing.expectEqual(sub_buckets_overflow, subBucketsOf(sorted, idHash("A") +% 1)); // not in the table at all
+
+    // mergeSubBucketHints: fresh wins, then the previous table, then overflow.
+    const entries = try gpa.dupe(Entry, table.entries);
+    defer gpa.free(entries);
+    var fresh: std.AutoHashMap(u64, SubBuckets) = .init(gpa);
+    defer fresh.deinit();
+    try fresh.put(idHash("B"), .{ 7, sub_bucket_empty, sub_bucket_empty, sub_bucket_empty });
+    mergeSubBucketHints(entries, &fresh, sorted); // sorted has A's hint (5, ...), not B's
+    for (entries) |e| {
+        if (e.id_hash == idHash("A")) try testing.expectEqualSlices(u16, &.{ 5, sub_bucket_empty, sub_bucket_empty, sub_bucket_empty }, &e.sub_buckets);
+        if (e.id_hash == idHash("B")) try testing.expectEqualSlices(u16, &.{ 7, sub_bucket_empty, sub_bucket_empty, sub_bucket_empty }, &e.sub_buckets);
+    }
+    // Neither fresh nor a previous table (empty slice): overflow, the safe default.
+    const entries2 = try gpa.dupe(Entry, table.entries);
+    defer gpa.free(entries2);
+    var empty_fresh: std.AutoHashMap(u64, SubBuckets) = .init(gpa);
+    defer empty_fresh.deinit();
+    mergeSubBucketHints(entries2, &empty_fresh, &.{});
+    for (entries2) |e| try testing.expect(isOverflow(e.sub_buckets));
+}
+
+test "Entry defaults to an overflow hint (unknown routing is always the safe default)" {
+    const e: Entry = .{ .id_hash = 0, .crc32 = 0, .size = 0, .local_header_offset = 0 };
+    try testing.expect(isOverflow(e.sub_buckets));
 }

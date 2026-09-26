@@ -53,7 +53,21 @@ pub const format_major: u8 = 0x01;
 /// `<slug>/entries.zent` (`zent.zig`, design.md §8.7 level 2) so the next
 /// `db update` can diff zip entries instead of re-parsing every one. A
 /// minor-0 manifest reads as "no table" (zero) and is otherwise identical.
-pub const format_minor: u16 = 0x0001;
+///
+/// 2 (spec 008 F002): `zent.Entry` grows from 24 to 32 bytes, adding a
+/// per-advisory sub-bucket routing hint (`zent.zig`'s doc comment) so an
+/// incremental update can skip *reading* a shard it can prove a dropped or
+/// changed advisory's rows never reached, instead of scanning every shard
+/// the rebuild didn't already cover. This is a `.zent`-only change: it does
+/// not touch `ManifestHeader`/`ShardHeader` layout or the encoding-identity
+/// triple (`hash_algo`/`name_norm_version`/`encoders_version`), so it never
+/// affects shard carry-forward eligibility (design.md §7.2) — only whether
+/// an old `.zent` file's *length* still matches its own `entry_count`,
+/// which a minor-1 (24-byte-entry) table now fails, exactly like any other
+/// stale/corrupt table (`zent.parse`'s existing `error.CorruptZent`),
+/// falling back to a full parse for that one ecosystem on the first update
+/// after upgrading — a one-time cost, not a correctness issue.
+pub const format_minor: u16 = 0x0002;
 
 /// Stored in every manifest and shard header (`byte_order` field). A
 /// little-endian host reading a file written by a big-endian one (or vice
