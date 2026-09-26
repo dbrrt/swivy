@@ -54,6 +54,20 @@ pub const db_publish = @import("db/publish.zig");
 pub const db_update = @import("db/update.zig");
 pub const db_cli = @import("db/cli.zig");
 pub const db_mirror = @import("db/mirror.zig");
+// trivy-db ingestion (spec 013): a new build-time data source, isolated
+// under its own directory (plan.md's Structure Decision) since its only
+// shared surface with the OSV.dev path is the small set of helpers
+// `partition.zig` exports for reuse (`pickCvssCore`, `CvssInfo`,
+// `severityClassFromString`, `nativeSchemeForBase`). Flat top-level
+// import for the same reason as db_* above: `std.testing.refAllDecls`
+// only reaches tests transitively imported from this file.
+pub const db_trivydb_bolt = @import("db/trivydb/bolt.zig");
+pub const db_trivydb_bolt_fixture_test = @import("db/trivydb/bolt_fixture_test.zig");
+pub const db_trivydb_fetch = @import("db/trivydb/fetch.zig");
+pub const db_trivydb_ingest = @import("db/trivydb/ingest.zig");
+pub const db_trivydb_ingest_test = @import("db/trivydb/ingest_test.zig");
+pub const db_trivydb_drive = @import("db/trivydb/drive.zig");
+pub const db_trivydb_sidecar = @import("db/trivydb/sidecar.zig");
 // Test-only fixture builder (spec 004, `db/testutil.zig`'s own doc
 // comment: "the small Zig helper" that writes a whole valid on-disk
 // generation straight from `format.zig`'s structs). Re-exported (not just

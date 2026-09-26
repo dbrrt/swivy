@@ -33,9 +33,11 @@ const update = @import("update.zig");
 const mirror = @import("mirror.zig");
 const fetch = @import("fetch.zig");
 const names_mod = @import("names.zig");
+const trivydb_sidecar = @import("trivydb/sidecar.zig");
 
 pub const usage =
     \\usage: z2 db update   [--db-dir <dir>] [--ecosystems <a,b,c>] [--base-url <url>]
+    \\                       [--source osv|trivy-db|both]
     \\                       [--parallel <n>] [--shard-bytes <n>] [--gc-grace <seconds>]
     \\                       [--wait[=<seconds>]] [--timings]
     \\       z2 db update   --mirror <url|dir> [--mirror-key <hex> | --insecure-mirror]
@@ -170,6 +172,7 @@ fn runUpdate(
 ) !u8 {
     var db_dir_path: ?[]const u8 = null;
     var ecosystems: []const []const u8 = &default_ecosystems;
+    var source: update.Source = .osv;
     var base_url: []const u8 = fetch.default_base_url;
     var parallel: u32 = 4;
     var shard_bytes: u64 = 16 * 1024 * 1024;
@@ -197,6 +200,16 @@ fn runUpdate(
             allow_mirror_rollback = true;
         } else if (std.mem.eql(u8, arg, "--ecosystems")) {
             ecosystems = try splitCsv(arena, try nextArg(args, &i));
+        } else if (std.mem.eql(u8, arg, "--source")) {
+            const val = try nextArg(args, &i);
+            source = if (std.mem.eql(u8, val, "osv"))
+                .osv
+            else if (std.mem.eql(u8, val, "trivy-db"))
+                .trivy_db
+            else if (std.mem.eql(u8, val, "both"))
+                .both
+            else
+                return fail("invalid --source value (want osv|trivy-db|both): {s}\n", .{val});
         } else if (std.mem.eql(u8, arg, "--base-url")) {
             base_url = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--parallel")) {
@@ -223,8 +236,8 @@ fn runUpdate(
     var db_dir = try openOrCreateDbDir(io, dir_path);
     defer db_dir.close(io);
 
-    if (mirror_source) |source| {
-        return runMirrorUpdate(io, environ_map, stdout, db_dir, source, mirror_key_hex, insecure_mirror, .{
+    if (mirror_source) |mirror_src| {
+        return runMirrorUpdate(io, environ_map, stdout, db_dir, mirror_src, mirror_key_hex, insecure_mirror, .{
             .parallel = parallel,
             .gc_grace_ns = gc_grace_ns,
             .allow_rollback = allow_mirror_rollback,
@@ -234,6 +247,8 @@ fn runUpdate(
     const opts: update.Options = .{
         .base_url = base_url,
         .ecosystems = ecosystems,
+        .source = source,
+        .db_dir_path = dir_path,
         .parallel = parallel,
         .shard_bytes = shard_bytes,
         .gc_grace_ns = gc_grace_ns,
@@ -561,6 +576,19 @@ fn runStatus(
         }
     }
     try stdout.print("ecosystems:\n", .{});
+    // spec 013 US2/T017: per-source advisory totals, additive to the
+    // per-base-ecosystem listing below, not a replacement for it — every
+    // base ecosystem trivy-db ingests is grouped under one synthetic base
+    // named `update.trivy_db_base_name` (`update.zig`'s own doc comment on
+    // that constant explains why one aggregate base rather than one per
+    // real distro/language bucket), so summing `advisory_count` over base
+    // rows with that exact name gives the trivy-db total and everything
+    // else gives the osv total — this is exact, not an approximation,
+    // because `--source both` never routes a base ecosystem under both
+    // names at once (FR-004/FR-005: trivy-db and OSV.dev records converge
+    // on the same `AdvisoryRow` shape but never the same base row).
+    var osv_advisories: u64 = 0;
+    var trivy_db_advisories: u64 = 0;
     for (m.base_ecos) |row| {
         const name = try m.name(row.name_off);
         const status_name: []const u8 = if (format.baseEcoStatusOf(row.status)) |s| @tagName(s) else |_| "unknown";
@@ -573,6 +601,28 @@ fn runStatus(
             "  {s:<14} status={s:<28} shards={d:<4} advisories={d:<6} packages={d:<7} ranges={d:<7} dropped_git_ranges={d:<4} raw_fallback_rows={d:<6} upstream={s}\n",
             .{ name, status_name, row.shard_count, row.advisory_count, row.package_count, row.range_count, row.dropped_git_ranges, row.raw_fallback_rows, upstream },
         );
+        if (std.mem.eql(u8, name, update.trivy_db_base_name)) {
+            trivy_db_advisories += row.advisory_count;
+        } else {
+            osv_advisories += row.advisory_count;
+        }
+    }
+    try stdout.print("advisories:  osv={d} trivy_db={d}\n", .{ osv_advisories, trivy_db_advisories });
+    // spec 013 US3/T019: trivy-db's own `metadata.json` freshness fields,
+    // from the `TRIVYDB` sidecar (`trivydb/sidecar.zig`) — absent entirely
+    // (contracts/cli.md) when the current generation has no trivy-db-
+    // sourced data, exactly like `source:` above is "local build" rather
+    // than a placeholder when there is no `SOURCE` sidecar.
+    {
+        var gen_name_buf: [current_mod.gen_dir_name_len]u8 = undefined;
+        var gen_dir = try db_dir.openDir(io, current_mod.formatGenDir(&gen_name_buf, current.generation), .{});
+        defer gen_dir.close(io);
+        if (try trivydb_sidecar.read(arena, io, gen_dir)) |td| {
+            try stdout.print("trivy_db:\n", .{});
+            try stdout.print("  version:      {d}\n", .{td.version});
+            try stdout.print("  updated_at:   {s}\n", .{td.updated_at});
+            try stdout.print("  next_update:  {s}\n", .{td.next_update});
+        }
     }
     if (show_ecosystems) {
         try stdout.print("exact ecosystems:\n", .{});

@@ -33,6 +33,42 @@ automatically when it's fresh (`--db-max-age`, default 7 days); a stale or
 missing database falls back to querying OSV.dev online with a hint to run
 `db update`. `--db-only` refuses to fall back at all.
 
+## A second data source: trivy-db
+
+```sh
+z2 db update --source osv          # default, unchanged
+z2 db update --source trivy-db     # Trivy's own published database instead
+z2 db update --source both         # both, into the same generation
+```
+
+OSV.dev has thin or no coverage for several ecosystems Trivy covers well
+(SUSE, Photon OS, Azure Linux, CBL-Mariner, Oracle Linux, wolfi and
+others). `--source trivy-db` fetches Trivy's own published
+`ghcr.io/aquasecurity/trivy-db:2` OCI artifact (a gzipped BoltDB file),
+reads it with a purpose-built read-only BoltDB reader, and maps every
+bucket it contains into exactly the same `AdvisoryRow` shape and shard
+format OSV.dev ingestion already produces — the scanner's zero-lock match
+path doesn't know or care which source built a shard. `--source both` runs
+both ingests into one generation; where both sources cover the same
+ecosystem, both sources' records are present (no cross-source dedup).
+`--ecosystems` filtering applies only to the `osv` source.
+
+**Known limitation**: the real `"Red Hat"` bucket uses a different record
+shape (an internal CPE-index/status model, not a plain fixed-version
+string per package) than every other bucket this ingests, found during a
+real end-to-end parity re-run against actual Trivy. It's explicitly
+skipped (logged, not silently ingested as meaningless rows) rather than
+supported — real Red Hat support is tracked as follow-up work, not yet
+implemented. Every other ecosystem trivy-db provides — SUSE, Photon OS,
+Azure Linux, CBL-Mariner, Oracle Linux, rocky, wolfi, and more — ingests
+and matches correctly.
+
+`db status` shows per-source advisory totals and, when the generation
+includes trivy-db data, that artifact's own freshness fields
+(`version`/`updated_at`/`next_update`, from its `metadata.json`) alongside
+z2's own generation timestamp — so a finding's provenance and the
+upstream feed's own age are both visible.
+
 ## Why it's shaped this way
 
 - **Sharded by design, not by convenience.** Each base ecosystem's

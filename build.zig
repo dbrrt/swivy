@@ -249,6 +249,37 @@ pub fn build(b: *std.Build) void {
     }
     verify_online_step.dependOn(&verify_online_cmd.step);
 
+    // Opt-in real-artifact check for trivy-db ingestion (spec 013 T015,
+    // quickstart.md's "Real-artifact check"): a real fetch + full ingest
+    // of `ghcr.io/aquasecurity/trivy-db:2`, `z2 db verify`, and an
+    // assertion that `z2 db status --ecosystems` reports a nonzero
+    // advisory count for at least one of the real distro bucket names
+    // OSV.dev has no equivalent for (`"Red Hat"`/`"wolfi"`). Mirrors
+    // `verify-online`'s split exactly: its own top-level step, never
+    // added to `test_step`/`bench_step` (Constitution IV — this needs
+    // real network access to `ghcr.io`, ~1.4 GB uncompressed, plan.md's
+    // Constraints), and drives the installed `z2` binary through its CLI
+    // only, never the `z2` module, so it does not import `mod` either.
+    const trivydb_live_exe = b.addExecutable(.{
+        .name = "trivydb-live",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/trivydb_live.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    b.installArtifact(trivydb_live_exe);
+    const trivydb_live_step = b.step(
+        "trivydb-live",
+        "Opt-in: real trivy-db artifact `db update --source trivy-db`/`db verify`/ecosystem-count check (spec 013 T015, needs network, NOT part of test/ci)",
+    );
+    const trivydb_live_cmd = b.addRunArtifact(trivydb_live_exe);
+    trivydb_live_cmd.step.dependOn(b.getInstallStep());
+    if (b.args) |args| {
+        trivydb_live_cmd.addArgs(args);
+    }
+    trivydb_live_step.dependOn(&trivydb_live_cmd.step);
+
     // Opt-in multi-process concurrency stress test (spec 004 T031,
     // design.md §11 item 8): re-execs itself as several reader child
     // processes looping open->match->close while the parent publishes

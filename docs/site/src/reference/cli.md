@@ -50,6 +50,7 @@ Exactly one of `<image-ref>`, `--tar`, `--oci-layout`, `--fs`, `--repo`,
 
 ```text
 usage: z2 db update   [--db-dir <dir>] [--ecosystems <a,b,c>] [--base-url <url>]
+                       [--source osv|trivy-db|both]
                        [--parallel <n>] [--shard-bytes <n>] [--gc-grace <seconds>]
                        [--wait[=<seconds>]] [--timings]
        z2 db update   --mirror <url|dir> [--mirror-key <hex> | --insecure-mirror]
@@ -66,6 +67,16 @@ usage: z2 db update   [--db-dir <dir>] [--ecosystems <a,b,c>] [--base-url <url>]
 
 See [The local vulnerability database](../functionality/local-database.md)
 for what each subcommand is for.
+
+`--source osv|trivy-db|both` (default `osv`) picks `db update`'s data
+source(s): `osv` is today's unchanged OSV.dev-only ingest, `trivy-db` fetches
+and ingests Trivy's own published `ghcr.io/aquasecurity/trivy-db:2` OCI
+artifact instead, and `both` ingests both into the same generation.
+`--ecosystems` applies only to the `osv` source. `db status` reports
+per-source advisory totals (`advisories:  osv=<n> trivy_db=<n>`) and, only
+when the current generation includes trivy-db-sourced data, a `trivy_db:`
+block with that artifact's own `version`/`updated_at`/`next_update`
+freshness fields from its `metadata.json`.
 
 ## `z2 --version`
 

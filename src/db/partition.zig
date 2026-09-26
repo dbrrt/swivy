@@ -173,7 +173,11 @@ fn subBucketOf(name_hash: u64) u16 {
 // `ignore_unknown_fields`)
 // ---------------------------------------------------------------------
 
-const OsvEvent = struct {
+/// `pub` since trivy-db ingestion (wave 013) builds its own `OsvEvent`
+/// slices out of `VulnerableVersions` range-string clauses (there is no
+/// OSV JSON on that path) and feeds them through the same `sweepRange`
+/// interval-sweep below, rather than a second, parallel implementation.
+pub const OsvEvent = struct {
     introduced: ?[]const u8 = null,
     fixed: ?[]const u8 = null,
     last_affected: ?[]const u8 = null,
@@ -843,7 +847,7 @@ pub fn decodeRecord(gpa: std.mem.Allocator, bytes: []const u8) DecodeError!Decod
     };
 }
 
-const CvssInfo = struct {
+pub const CvssInfo = struct {
     vector: ?[]const u8 = null,
     x10: u16 = 0,
     class: format.SeverityClass = .unknown,
@@ -853,7 +857,9 @@ const CvssInfo = struct {
 /// Maps OSV's `database_specific.severity` free-text string to a severity
 /// bucket, `null` when it doesn't match a known value. Kept in sync with
 /// `osv.zig`'s `severityClassFromString` (the online path's equivalent).
-fn severityClassFromString(sev: []const u8) ?format.SeverityClass {
+/// `pub` since trivy-db ingestion (wave 013) needs the same mapping for
+/// trivy-db's own `Severity` string field.
+pub fn severityClassFromString(sev: []const u8) ?format.SeverityClass {
     if (std.ascii.eqlIgnoreCase(sev, "low")) return .low;
     if (std.ascii.eqlIgnoreCase(sev, "medium") or std.ascii.eqlIgnoreCase(sev, "moderate")) return .medium;
     if (std.ascii.eqlIgnoreCase(sev, "high")) return .high;
@@ -863,23 +869,23 @@ fn severityClassFromString(sev: []const u8) ?format.SeverityClass {
 
 /// Picks the CVSS vector/score to store (v3 preferred over v4 when both are
 /// present and parse), then decides the severity *class*/`severity_source`
-/// separately: `database_specific.severity` wins over the CVSS-derived
-/// class whenever it's present and maps to a known bucket, falling back to
-/// the CVSS-derived class otherwise (spec 006 clarification — this now
-/// matches `osv.zig`'s `buildVulnerability` online-path precedence exactly;
-/// see docs/report-schema.md for the shard-rebuild note this flip implies).
+/// separately: `severity_str` (OSV's `database_specific.severity`, or a
+/// caller-supplied equivalent) wins over the CVSS-derived class whenever
+/// it's present and maps to a known bucket, falling back to the
+/// CVSS-derived class otherwise (spec 006 clarification — this now matches
+/// `osv.zig`'s `buildVulnerability` online-path precedence exactly; see
+/// docs/report-schema.md for the shard-rebuild note this flip implies).
 /// The stored CVSS vector/score always reflect the best available CVSS
 /// data regardless of which source wins the class, mirroring `osv.zig`
 /// keeping `cvss_vector`/`cvss_score` independent of `severity_class`'s
 /// winner.
-fn pickCvss(advisory: OsvAdvisory) CvssInfo {
-    var v3_vector: ?[]const u8 = null;
-    var v4_vector: ?[]const u8 = null;
-    for (advisory.severity) |s| {
-        if (std.mem.eql(u8, s.type, "CVSS_V3") and v3_vector == null) v3_vector = s.score;
-        if (std.mem.eql(u8, s.type, "CVSS_V4") and v4_vector == null) v4_vector = s.score;
-    }
-
+///
+/// This is the source-agnostic precedence logic, factored out of
+/// `pickCvss` (which unpacks OSV's `OsvAdvisory` shape into these three
+/// inputs) so trivy-db ingestion (wave 013) can drive the same precedence
+/// from its own `Severity`-string/`CVSS`-map shape without a fake
+/// `OsvAdvisory` shim.
+pub fn pickCvssCore(severity_str: ?[]const u8, v3_vector: ?[]const u8, v4_vector: ?[]const u8) CvssInfo {
     var result: CvssInfo = .{};
     if (v3_vector) |v| {
         if (cvss.baseScore(v)) |score| {
@@ -894,14 +900,24 @@ fn pickCvss(advisory: OsvAdvisory) CvssInfo {
         }
     }
 
-    if (advisory.database_specific) |ds| {
-        if (ds.severity) |sev| {
-            if (severityClassFromString(sev)) |c| {
-                return .{ .vector = result.vector, .x10 = result.x10, .class = c, .source = .database_specific };
-            }
+    if (severity_str) |sev| {
+        if (severityClassFromString(sev)) |c| {
+            return .{ .vector = result.vector, .x10 = result.x10, .class = c, .source = .database_specific };
         }
     }
     return result;
+}
+
+fn pickCvss(advisory: OsvAdvisory) CvssInfo {
+    var v3_vector: ?[]const u8 = null;
+    var v4_vector: ?[]const u8 = null;
+    for (advisory.severity) |s| {
+        if (std.mem.eql(u8, s.type, "CVSS_V3") and v3_vector == null) v3_vector = s.score;
+        if (std.mem.eql(u8, s.type, "CVSS_V4") and v4_vector == null) v4_vector = s.score;
+    }
+
+    const severity_str = if (advisory.database_specific) |ds| ds.severity else null;
+    return pickCvssCore(severity_str, v3_vector, v4_vector);
 }
 
 // ---------------------------------------------------------------------
@@ -992,7 +1008,12 @@ test "sweepRange: `introduced 0` stays first even when the fix is a pre-release 
     try testing.expect(rows2.items[0].lo_raw == null);
 }
 
-fn sweepRange(
+/// `pub` for the same reason as `OsvEvent` above: trivy-db ingestion
+/// (wave 013) reuses this exact interval-sweep for language-ecosystem
+/// `VulnerableVersions` range strings, per-clause-parsed into `OsvEvent`s,
+/// rather than re-deriving the sweep's introduced/fixed/last_affected/
+/// limit pairing logic a second time.
+pub fn sweepRange(
     gpa: std.mem.Allocator,
     sa: std.mem.Allocator,
     scheme: Scheme,

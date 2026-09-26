@@ -66,17 +66,75 @@ const partition = @import("partition.zig");
 const shard_writer = @import("shard_writer.zig");
 const publish = @import("publish.zig");
 const zent = @import("zent.zig");
+const zocker = @import("zocker");
+const trivydb_bolt = @import("trivydb/bolt.zig");
+const trivydb_fetch = @import("trivydb/fetch.zig");
+const trivydb_drive = @import("trivydb/drive.zig");
+const trivydb_sidecar = @import("trivydb/sidecar.zig");
 
 test {
     _ = zent;
 }
 
+/// spec 013 contracts/cli.md's `--source`: which upstream(s) `runUpdate`
+/// ingests into this generation. `osv` (the default) is byte-for-byte
+/// today's behavior; `trivy_db`/`both` additionally (or exclusively) fetch
+/// + ingest `ghcr.io/aquasecurity/trivy-db:2` (`trivydb/fetch.zig` +
+/// `trivydb/drive.zig`) into one more `EcoSlot`, named `trivy_db_base_name`
+/// below, that flows through the exact same S3 (shard plan) → S4 (shard
+/// build) → manifest assembly → `publish.zig` stages every OSV.dev
+/// ecosystem already does — no second, parallel publish path (spec 013
+/// T014).
+pub const Source = enum { osv, trivy_db, both };
+
+/// The synthetic `BASE_ECO` name trivy-db's ingested records are grouped
+/// under. Deliberately one aggregate base rather than one per real distro/
+/// language ecosystem trivy-db's buckets name (`"Red Hat"`, `"wolfi"`,
+/// `"npm::..."`, ...): `shard_writer.buildEcoTable` already resolves each
+/// *exact* ecosystem string's own `Scheme` via
+/// `nativeSchemeForBase(baseEcoOf(name))` independently of this base's
+/// name, so scheme correctness is unaffected; `z2 db status --ecosystems`
+/// still lists every real bucket name with its own advisory count (spec
+/// 013 quickstart.md's real-artifact check greps for `"Red Hat"`/`"wolfi"`
+/// there, not for this base's name). The one known gap this simplification
+/// leaves (documented rather than silently accepted): `BASE_ECO.name_norm`
+/// is a single value per base, and `names.normFor` special-cases exactly
+/// four upstream ecosystem name strings (`"PyPI"`, `"NuGet"`,
+/// `"Packagist"`, `"crates.io"`) for case-folding/separator-collapsing
+/// normalization; a trivy-db language-ecosystem record sourced from one of
+/// those four (routed here under `"trivy-db"`, not under e.g. `"PyPI"`)
+/// will not get that fold applied at scan-match time
+/// (`match.zig`'s `names_mod.normalise(base_name, ...)` recomputes
+/// `normFor` from the literal `BASE_ECO` name), so an exact-case mismatch
+/// between a query package name and its stored trivy-db-sourced advisory
+/// could miss. Every OS-distro ecosystem (this wave's actual motivating
+/// gap — Red Hat, wolfi, etc.) is unaffected: `normFor` returns `.{}` (no
+/// folding) for every name other than those four, `"trivy-db"` included,
+/// so the aggregate base's normalization is identical to what a per-real-
+/// base scheme would have produced for every OS package.
+pub const trivy_db_base_name = "trivy-db";
+
 pub const Options = struct {
     base_url: []const u8 = fetch.default_base_url,
     /// Base ecosystem names to update this run (design.md §13 Q4: default
     /// scope is a product decision left to the caller — `cli.zig`, not
-    /// this file).
+    /// this file). Ignored entirely when `source == .trivy_db` (contracts/
+    /// cli.md: `--ecosystems` applies only to the `osv` source).
     ecosystems: []const []const u8,
+    /// spec 013: which upstream(s) to ingest this run. Default `.osv` is
+    /// unchanged, existing behavior.
+    source: Source = .osv,
+    /// The `db update --db-dir` path string (not an `Io.Dir`), needed only
+    /// when `source != .osv`: `trivydb/fetch.zig`'s `fetchTrivyDb`/
+    /// `extractDbTarGz` open files by path string
+    /// (`Io.Dir.cwd().openFile`/`createFile`), not through an `Io.Dir`
+    /// handle, so trivy-db's scratch directory
+    /// (`<db_dir_path>/cache/trivydb`) needs a real path string to hand
+    /// them, unlike every OSV.dev path in this file which goes through
+    /// `cache_dir`/`db_dir` handles instead. `runUpdate` fails fast
+    /// (`error.MissingDbDirPathForTrivyDb`) if this is left null while
+    /// `source != .osv`.
+    db_dir_path: ?[]const u8 = null,
     parallel: u32 = 4,
     shard_bytes: u64 = 16 * 1024 * 1024,
     /// design.md §8.4/§8.9 `--mem-budget`: caps how many S2 parse tasks
@@ -100,6 +158,16 @@ pub const Options = struct {
     /// design.md §8.7's "changed > 30 %" rule; the merge would read and
     /// rewrite nearly every shard anyway.
     incremental_max_change_ratio: f32 = 0.30,
+    /// Test-only override for the OCI image reference `trivyDbEcoTaskFallible`
+    /// fetches, mirroring `base_url`'s own test override for the OSV.dev
+    /// path: `null` (the default, real behavior) fetches the real
+    /// `ghcr.io/aquasecurity/trivy-db:2`; a test sets this to a loopback
+    /// `zocker.registry.TestRegistry` reference (e.g.
+    /// `"127.0.0.1:<port>/test/repo:latest"`) so `--source trivy-db`/`both`
+    /// can be exercised end-to-end through `runUpdate` with no real network
+    /// access (Constitution IV) — the same loopback fixture
+    /// `trivydb/fetch.zig`'s own `fetchTrivyDb` test already uses.
+    trivy_db_image_ref_override: ?[]const u8 = null,
 };
 
 /// design.md §8.3: `K = clamp(entries / 2000, 1, parallel)`.
@@ -277,6 +345,21 @@ const EcoSlot = struct {
     carry_forward: ?PrevEco = null,
     carry_forward_after_failure: bool = false,
     fetch_result: ?fetch.Downloaded = null,
+    /// Set only for the synthetic `trivy_db_base_name` slot (spec 013
+    /// T014): owns every arena `s.packs`/`s.eco_counts`/`s.stats` alias
+    /// (`trivydb_drive.IngestResult`'s own doc comment), kept alive
+    /// exactly as long as this slot's own `arena` is (both are freed in
+    /// the same `defer` loop, after S4 no longer needs the packs).
+    trivy_ingest: ?trivydb_drive.IngestResult = null,
+    /// Set only for the synthetic `trivy_db_base_name` slot, alongside
+    /// `trivy_ingest`: trivy-db's own `metadata.json` freshness fields
+    /// (spec 013 T019), copied onto `slot.arena` before
+    /// `trivyDbEcoTaskFallible` frees its own `smp`-backed fetch of them —
+    /// this is what `runUpdate` writes into the `TRIVYDB` sidecar
+    /// (`trivydb/sidecar.zig`) right before `publish.publish`, since this
+    /// process exits before a later `db status` invocation could ever read
+    /// it back out of memory.
+    trivy_metadata: ?trivydb_fetch.Metadata = null,
     /// The entries S2 inflates: the whole listing on the full path, the
     /// changed + added subset on the incremental one.
     entries: []const zipcd.Entry = &.{},
@@ -310,6 +393,86 @@ const EcoSlot = struct {
 
 fn spawn(group: *Io.Group, io: Io, function: anytype, args: std.meta.ArgsTuple(@TypeOf(function))) void {
     group.concurrent(io, function, args) catch group.async(io, function, args);
+}
+
+/// Everything the trivy-db task (spec 013 T014) needs besides its slot.
+/// Runs alongside S1's per-OSV-ecosystem `Io.Group` (its own, separate
+/// group — see `runUpdate`), so the `ghcr.io` fetch overlaps OSV.dev's own
+/// zip fetches instead of serializing after them.
+const TrivyDbCtx = struct {
+    /// `<db_dir_path>/cache/trivydb` as a real path string — see
+    /// `Options.db_dir_path`'s doc comment for why a string, not a
+    /// handle, is needed here.
+    scratch_dir_path: []const u8,
+    /// Already created (`db_dir.createDirPathOpen`) under this
+    /// generation's `tmp/<gen>/` tree, so the existing post-S4
+    /// `db_dir.deleteTree(io, tmp_gen_path)` cleans it up too — no
+    /// special-cased cleanup needed for this source.
+    pack_dir: Io.Dir,
+    pack_buffer_bytes: u64,
+    /// `Options.trivy_db_image_ref_override`, threaded through unchanged.
+    image_ref_override: ?[]const u8 = null,
+};
+
+fn trivyDbEcoTask(io: Io, ctx: TrivyDbCtx, slot: *EcoSlot) void {
+    trivyDbEcoTaskFallible(io, ctx, slot) catch |err| {
+        slot.err = err;
+    };
+}
+
+/// Fetch (`trivydb/fetch.zig`) + full-database ingest (`trivydb/drive.zig`)
+/// into `slot`, in the same shape every other `EcoSlot`-writing task uses
+/// (Constitution II: this task's own arena, merged by the parent only
+/// after its group's `await`). Ephemeral fetch plumbing (the HTTP client,
+/// the parsed `Reference`, path strings) is freed within this function via
+/// `std.heap.smp_allocator`, exactly like S1's own `ecosystemTaskFallible`
+/// frees its zip listing; only `trivydb_drive.IngestResult` (the packs and
+/// everything they alias) is kept alive past this task's return, in
+/// `slot.trivy_ingest`, on `slot.arena`. `slot.trivy_metadata` is kept the
+/// same way (spec 013 T019): copied onto `slot.arena` before this
+/// function's own `defer metadata.deinit(smp)` runs.
+fn trivyDbEcoTaskFallible(io: Io, ctx: TrivyDbCtx, slot: *EcoSlot) !void {
+    const smp = std.heap.smp_allocator;
+
+    const image_ref = if (ctx.image_ref_override) |r|
+        try smp.dupe(u8, r)
+    else
+        try std.fmt.allocPrint(smp, "ghcr.io/{s}:{s}", .{ trivydb_fetch.repo, trivydb_fetch.tag });
+    defer smp.free(image_ref);
+    const ref = try zocker.registry.parseReference(smp, image_ref);
+    defer ref.deinit(smp);
+
+    var policy: zocker.netpolicy.Policy = undefined;
+    policy.install(io);
+    defer policy.uninstall();
+    var client: std.http.Client = .{ .allocator = smp, .io = policy.io() };
+    defer client.deinit();
+
+    const insecure = zocker.registry.isLoopbackHost(ref.apiHost());
+    var session = try zocker.registry.Session.init(&client, smp, ref, .{ .insecure = insecure });
+    defer session.deinit();
+
+    const metadata = try trivydb_fetch.fetchTrivyDb(smp, io, &session, ref.manifestRef(), ctx.scratch_dir_path);
+    defer metadata.deinit(smp);
+    const arena_gpa = slot.arena.allocator();
+    slot.trivy_metadata = .{
+        .version = metadata.version,
+        .updated_at = try arena_gpa.dupe(u8, metadata.updated_at),
+        .next_update = try arena_gpa.dupe(u8, metadata.next_update),
+        .downloaded_at = try arena_gpa.dupe(u8, metadata.downloaded_at),
+    };
+
+    const db_path = try std.fmt.allocPrint(smp, "{s}/{s}", .{ ctx.scratch_dir_path, trivydb_fetch.trivy_db_file_name });
+    defer smp.free(db_path);
+
+    var bolt_db = try trivydb_bolt.BoltDb.open(io, db_path);
+    defer bolt_db.close();
+
+    const result = try trivydb_drive.ingestDatabase(slot.arena.allocator(), io, &bolt_db, ctx.pack_dir, ctx.pack_buffer_bytes);
+    slot.trivy_ingest = result;
+    slot.packs = result.packs;
+    slot.eco_counts = result.eco_counts;
+    slot.stats = result.stats;
 }
 
 /// Everything an S1 task needs besides its slot (all read-only, shared
@@ -1286,15 +1449,61 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
     var cache_dir = try db_dir.createDirPathOpen(io, "cache", .{});
     defer cache_dir.close(io);
 
-    // S1: one task per base ecosystem (fetch + central-directory listing).
+    // spec 013 T014: `--source trivy-db`/`--source both`. `--ecosystems`
+    // (`opts.ecosystems`) applies only to the `osv` source (contracts/
+    // cli.md), so a trivy-db-only run drives zero OSV.dev `EcoSlot`s
+    // regardless of what `opts.ecosystems` holds.
+    const want_trivy_db = opts.source != .osv;
+    if (want_trivy_db and opts.db_dir_path == null) return error.MissingDbDirPathForTrivyDb;
+    const effective_ecosystems: []const []const u8 = if (opts.source == .trivy_db) &.{} else opts.ecosystems;
+    const n_osv = effective_ecosystems.len;
+    const n_slots = n_osv + (if (want_trivy_db) @as(usize, 1) else 0);
+
+    // S2's `tmp/<gen>/` path is computed up front (moved ahead of its
+    // original S2 spot) so the trivy-db task below — which runs in S1's
+    // own `Io.Group`, overlapping OSV.dev's zip fetches instead of
+    // serializing after them — already has a pack directory to write
+    // into; the existing post-S4 `db_dir.deleteTree(io, tmp_gen_path)`
+    // cleans it up exactly like every OSV.dev ecosystem's own pack dir.
+    var tmp_gen_buf: ["tmp/".len + current_mod.gen_dir_name_len]u8 = undefined;
+    const tmp_gen_path = blk: {
+        var gbuf: [current_mod.gen_dir_name_len]u8 = undefined;
+        const gen_name = current_mod.formatGenDir(&gbuf, claimed.generation);
+        break :blk std.fmt.bufPrint(&tmp_gen_buf, "tmp/{s}", .{gen_name["gen-".len..]}) catch unreachable;
+    };
+
+    // S1: one task per base ecosystem (fetch + central-directory listing),
+    // plus (spec 013) one more task for trivy-db when requested.
     const t_fetch_start = Io.Clock.awake.now(io);
-    const slots = try wgpa.alloc(EcoSlot, opts.ecosystems.len);
+    const slots = try wgpa.alloc(EcoSlot, n_slots);
     defer wgpa.free(slots);
-    for (slots, opts.ecosystems) |*s, name| s.* = .{ .arena = .init(std.heap.smp_allocator), .entries_arena = .init(std.heap.smp_allocator), .name = name };
+    for (slots[0..n_osv], effective_ecosystems) |*s, name| s.* = .{ .arena = .init(std.heap.smp_allocator), .entries_arena = .init(std.heap.smp_allocator), .name = name };
     defer for (slots) |*s| {
+        if (s.trivy_ingest) |*ir| ir.deinit(s.arena.allocator());
         s.entries_arena.deinit();
         s.arena.deinit();
     };
+
+    // Only used when `want_trivy_db`; declared here (not inside the `if`
+    // below) so it stays open through S4's shard build, closed by the
+    // same generic `pack_dirs` cleanup `defer` the OSV.dev path already
+    // has.
+    var trivy_pack_dir: ?Io.Dir = null;
+    var trivy_scratch_path_buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    var trivy_ctx: TrivyDbCtx = undefined;
+    if (want_trivy_db) {
+        slots[n_osv] = .{ .arena = .init(std.heap.smp_allocator), .entries_arena = .init(std.heap.smp_allocator), .name = trivy_db_base_name };
+
+        var slug_buf: [names.max_name_len]u8 = undefined;
+        var path_buf: [tmp_gen_buf.len + 1 + names.max_name_len]u8 = undefined;
+        const path = try std.fmt.bufPrint(&path_buf, "{s}/{s}-src", .{ tmp_gen_path, ecoSlug(&slug_buf, trivy_db_base_name) });
+        trivy_pack_dir = try db_dir.createDirPathOpen(io, path, .{});
+
+        var trivy_cache_dir = try cache_dir.createDirPathOpen(io, "trivydb", .{});
+        defer trivy_cache_dir.close(io);
+        const scratch_path = try std.fmt.bufPrint(&trivy_scratch_path_buf, "{s}/cache/trivydb", .{opts.db_dir_path.?});
+        trivy_ctx = .{ .scratch_dir_path = scratch_path, .pack_dir = trivy_pack_dir.?, .pack_buffer_bytes = opts.pack_buffer_bytes, .image_ref_override = opts.trivy_db_image_ref_override };
+    }
 
     {
         const s1_ctx: S1Ctx = .{
@@ -1306,11 +1515,12 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
             .max_change_ratio = opts.incremental_max_change_ratio,
         };
         var group: Io.Group = .init;
-        for (slots, opts.ecosystems, 0..) |*s, name, i| {
+        for (slots[0..n_osv], effective_ecosystems, 0..) |*s, name, i| {
             var prev = prev_by_name.get(name);
             if (prev) |*p| p.plan_reusable = planReusable(p.*, i);
             spawn(&group, io, ecosystemTask, .{ io, s1_ctx, prev, s });
         }
+        if (want_trivy_db) spawn(&group, io, trivyDbEcoTask, .{ io, trivy_ctx, &slots[n_osv] });
         try group.await(io);
     }
     timings.fetch_ns = elapsedNs(io, t_fetch_start);
@@ -1321,15 +1531,10 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
     // tree is removed once S4 no longer needs it (and again by
     // `publish.zig`'s P4 / `gc` on any path that skips this one).
     const t_partition_start = Io.Clock.awake.now(io);
-    var tmp_gen_buf: ["tmp/".len + current_mod.gen_dir_name_len]u8 = undefined;
-    const tmp_gen_path = blk: {
-        var gbuf: [current_mod.gen_dir_name_len]u8 = undefined;
-        const gen_name = current_mod.formatGenDir(&gbuf, claimed.generation);
-        break :blk std.fmt.bufPrint(&tmp_gen_buf, "tmp/{s}", .{gen_name["gen-".len..]}) catch unreachable;
-    };
     var pack_dirs = try wgpa.alloc(?Io.Dir, slots.len);
     defer wgpa.free(pack_dirs);
     @memset(pack_dirs, null);
+    if (want_trivy_db) pack_dirs[n_osv] = trivy_pack_dir;
     defer {
         for (pack_dirs) |d| if (d) |dd| dd.close(io);
         db_dir.deleteTree(io, tmp_gen_path) catch {};
@@ -1342,7 +1547,7 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
     var parse_slots: std.ArrayList(ParseSlot) = .empty;
     defer parse_slots.deinit(wgpa);
     defer for (parse_slots.items) |*ps| ps.arena.deinit();
-    for (slots, 0..) |*s, i| {
+    for (slots[0..n_osv], 0..) |*s, i| {
         if (s.err != null or s.carry_forward != null) continue;
         var slug_buf: [names.max_name_len]u8 = undefined;
         var path_buf: [tmp_gen_buf.len + 1 + names.max_name_len]u8 = undefined;
@@ -1418,7 +1623,7 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
                 gop.value_ptr.* += c.count;
             }
         }
-        for (slots, 0..) |*s, i| {
+        for (slots[0..n_osv], 0..) |*s, i| {
             s.inflated = @intCast(s.entries.len);
             s.entries = &.{};
             _ = s.entries_arena.reset(.free_all);
@@ -1780,19 +1985,24 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
             out.* = .{ .name = e.name, .eco_id = e.eco_id, .scheme = e.scheme, .advisory_count = e.advisory_count };
         }
 
-        const dl = s.fetch_result.?;
+        // spec 013: the trivy-db slot has no `fetch_result` at all (it
+        // isn't an OSV.dev zip) — every zip-provenance field below simply
+        // takes its `BaseEcoInput` default (0/null) for it, exactly like
+        // `shard_opts.upstream_zip_blake3` already does a few stages
+        // earlier.
+        const dl = s.fetch_result;
         try bases.append(wgpa, .{
             .name = s.name,
             .default_scheme = partition.nativeSchemeForBase(s.name),
             .name_norm = @bitCast(names.normFor(s.name)),
             .status = .fresh,
-            .upstream_last_modified_unix = @intCast(dl.last_modified_unix orelse 0),
-            .upstream_zip_len = dl.len,
+            .upstream_last_modified_unix = if (dl) |d| @intCast(d.last_modified_unix orelse 0) else 0,
+            .upstream_zip_len = if (dl) |d| d.len else 0,
             .built_generation = claimed.generation,
             .built_unix_ns = nowNs(io),
-            .upstream_zip_blake3 = dl.blake3,
+            .upstream_zip_blake3 = if (dl) |d| d.blake3 else [_]u8{0} ** 32,
             .upstream_url = null,
-            .upstream_etag = dl.etag,
+            .upstream_etag = if (dl) |d| d.etag else null,
             .zip_entry_count = s.entry_count,
             .dropped_git_ranges = dropped_git_ranges,
             .raw_fallback_rows = raw_fallback_rows,
@@ -1821,6 +2031,22 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
         break :blk try manifest_mod.reencode(wgpa, parsed, rows);
     };
     defer wgpa.free(manifest_bytes);
+
+    // spec 013 T018/T019: the `TRIVYDB` sidecar (data-source attribution +
+    // metadata.json freshness fields), written only when this run actually
+    // ingested trivy-db (never for a plain `--source osv` run, matching
+    // `SOURCE`'s own "absent for a locally-built generation" contract) and
+    // only when the trivy-db task actually succeeded (`s.err`/`carry_forward`
+    // above leave both fields `null`, so a failed or carried-forward trivy-db
+    // slot simply writes no sidecar rather than a stale or empty one).
+    if (want_trivy_db) {
+        const s = &slots[n_osv];
+        if (s.trivy_ingest) |ir| {
+            if (s.trivy_metadata) |md| {
+                try trivydb_sidecar.write(wgpa, io, claimed.dir, md, ir.data_sources);
+            }
+        }
+    }
 
     const t_publish_start = Io.Clock.awake.now(io);
     claim_ok = false; // `publish` consumes/releases `claimed.building` itself from here
@@ -3060,4 +3286,210 @@ test "runUpdate: the incremental path falls back to a full parse without a previ
     const after = try shardFileOf(io, db_dir, result4.generation, "Debian", 0);
     try testing.expectEqual(before.inode, after.inode);
     try verifyDbDirClean(arena, io, &tmp);
+}
+
+// ---------------------------------------------------------------------
+// spec 013 T016/T018/T019: `--source both`/`trivy-db` end-to-end through
+// `runUpdate`, and the `TRIVYDB` sidecar's durability across the process
+// boundary `db status` actually runs in (a later, separate invocation).
+// ---------------------------------------------------------------------
+
+/// Builds a `db.tar.gz`-shaped byte slice around the committed BoltDB
+/// fixture (`tests/fixtures/trivydb/mini.trivy.db`), exactly like
+/// `trivydb/fetch.zig`'s own (private, so not reusable from here directly)
+/// `buildDbTarGz` test helper does — same fixture, same shape, so this
+/// exercises the identical `fetchTrivyDb`/`extractDbTarGz` path that helper
+/// proves in isolation, but now driven end-to-end from `runUpdate` itself.
+fn buildTrivyDbTarGz(gpa: std.mem.Allocator, io: Io, metadata_json: []const u8) ![]u8 {
+    const db_bytes = try Io.Dir.cwd().readFileAlloc(io, "tests/fixtures/trivydb/mini.trivy.db", gpa, .unlimited);
+    defer gpa.free(db_bytes);
+
+    var tar: Io.Writer.Allocating = .init(gpa);
+    defer tar.deinit();
+    var tw: std.tar.Writer = .{ .underlying_writer = &tar.writer };
+    try tw.writeFileBytes(trivydb_fetch.metadata_file_name, metadata_json, .{ .mode = 0o644 });
+    try tw.writeFileBytes(trivydb_fetch.trivy_db_file_name, db_bytes, .{ .mode = 0o644 });
+    try tw.finishPedantically();
+
+    var gz: Io.Writer.Allocating = try .initCapacity(gpa, 4096);
+    defer gz.deinit();
+    var window: [std.compress.flate.max_window_len]u8 = undefined;
+    var comp = try std.compress.flate.Compress.init(&gz.writer, &window, .gzip, .default);
+    try comp.writer.writeAll(tar.writer.buffered());
+    try comp.finish();
+    return gpa.dupe(u8, gz.writer.buffered());
+}
+
+const trivy_db_test_metadata_json =
+    \\{"Version":2,"UpdatedAt":"2026-09-26T19:03:57Z","NextUpdate":"2026-09-27T19:03:57Z","DownloadedAt":"0001-01-01T00:00:00Z"}
+;
+
+/// A loopback `zocker.registry.TestRegistry` serving `tar_gz` as the one
+/// layer of a synthetic trivy-db-shaped OCI artifact manifest — the same
+/// construction `trivydb/fetch.zig`'s own "end-to-end against a loopback
+/// registry" test uses, factored out here so `runUpdate` tests can drive
+/// the *whole* `--source trivy-db`/`both` path (fetch through ingest
+/// through the `TRIVYDB` sidecar) without ever touching the real
+/// `ghcr.io`, via `Options.trivy_db_image_ref_override` (Constitution IV).
+const TrivyDbTestRegistry = struct {
+    reg: zocker.registry.TestRegistry,
+    thread: std.Thread,
+    /// `Options.trivy_db_image_ref_override` for this instance.
+    image_ref: []const u8,
+
+    /// Initializes `self` in place (never returned by value): the spawned
+    /// thread below is handed `&self.reg`, which must stay at a stable
+    /// address for as long as that thread runs, so the caller must
+    /// already own `self`'s storage (a `var` in the test itself) before
+    /// calling this — exactly `TestServer.start`'s own shape in this file,
+    /// except that one returns by value because nothing takes its address
+    /// until after the copy (`serve` is called separately, afterwards).
+    fn start(self: *TrivyDbTestRegistry, arena: std.mem.Allocator, io: Io, tar_gz: []const u8) !void {
+        const layer_digest = try zocker.registry.digestOf(arena, tar_gz);
+        const config_json = "{}";
+        const config_digest = try zocker.registry.digestOf(arena, config_json);
+        const manifest_json = try std.fmt.allocPrint(arena,
+            \\{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{{"mediaType":"application/vnd.oci.empty.v1+json","digest":"{s}","size":{d}}},"layers":[{{"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","digest":"{s}","size":{d}}}]}}
+        , .{ config_digest, config_json.len, layer_digest, tar_gz.len });
+
+        var addr: net.IpAddress = .{ .ip4 = .loopback(0) };
+        const server = try addr.listen(io, .{ .reuse_address = true });
+        const port = server.socket.address.getPort();
+        const realm = try std.fmt.allocPrint(arena, "Bearer realm=\"http://127.0.0.1:{d}/token\",service=\"loopback\",scope=\"repository:test/repo:pull\"", .{port});
+        const cdn_base = try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}/cdn/", .{port});
+
+        self.* = .{
+            .reg = .{
+                .io = io,
+                .server = server,
+                .realm = realm,
+                .cdn_base = cdn_base,
+                .index_json = manifest_json,
+                .manifest_json = manifest_json,
+                .manifest_digest = "unused",
+                .config_json = config_json,
+                .config_digest = config_digest,
+                .blobs = &.{.{ .digest = layer_digest, .data = tar_gz }},
+            },
+            .thread = undefined,
+            .image_ref = try std.fmt.allocPrint(arena, "127.0.0.1:{d}/test/repo:latest", .{port}),
+        };
+        self.thread = try std.Thread.spawn(.{}, zocker.registry.TestRegistry.run, .{&self.reg});
+    }
+
+    /// Reverse of `start`'s spawn, in the exact order `fetch.zig`'s own
+    /// test's `defer` chain unwinds it (stop the accept loop, join the
+    /// handler thread, then close the listening socket).
+    fn finish(self: *TrivyDbTestRegistry, io: Io) !void {
+        self.reg.stop();
+        self.thread.join();
+        self.reg.server.deinit(io);
+        if (self.reg.err) |err| return err;
+    }
+};
+
+test "runUpdate: --source both ingests osv + trivy-db into one generation and persists the TRIVYDB sidecar" {
+    const gpa = testing.allocator;
+    var arena_instance: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const db_dir = try tmp.dir.openDir(io, ".", .{ .iterate = true });
+    const db_dir_path = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+
+    // OSV.dev side: one small ecosystem via the existing loopback fixture
+    // corpus (this file's own `buildEcoZip`/`TestServer`).
+    const debian_zip = try buildEcoZip(arena, io, "Debian", &debian_names);
+    const routes = [_]RouteResponse{
+        .{ .path = "/Debian/all.zip", .zip = debian_zip, .etag = "\"debian-v1\"" },
+    };
+    var srv = try TestServer.start(arena, io);
+    srv.serve(io, &routes, &.{}, 1);
+
+    // trivy-db side: a loopback `TestRegistry` serving the committed
+    // BoltDB fixture, reached through `trivy_db_image_ref_override` rather
+    // than the real `ghcr.io` (Constitution IV).
+    const tar_gz = try buildTrivyDbTarGz(arena, io, trivy_db_test_metadata_json);
+    var reg: TrivyDbTestRegistry = undefined;
+    try reg.start(arena, io, tar_gz);
+
+    const result = try runUpdate(gpa, io, db_dir, .{
+        .base_url = srv.base_url,
+        .ecosystems = &.{"Debian"},
+        .source = .both,
+        .db_dir_path = db_dir_path,
+        .trivy_db_image_ref_override = reg.image_ref,
+        .parallel = 2,
+    });
+    defer gpa.free(result.outcomes);
+
+    try srv.finish(io);
+    try reg.finish(io);
+
+    try testing.expectEqual(@as(u64, 1), result.generation);
+    try testing.expect(!result.any_failed);
+    try testing.expectEqual(@as(usize, 2), result.outcomes.len);
+    var by_name: std.StringHashMap(EcosystemOutcome) = .init(gpa);
+    defer by_name.deinit();
+    for (result.outcomes) |o| try by_name.put(o.name, o);
+    try testing.expectEqual(format.BaseEcoStatus.fresh, by_name.get("Debian").?.status);
+    try testing.expectEqual(format.BaseEcoStatus.fresh, by_name.get(trivy_db_base_name).?.status);
+    try testing.expect(by_name.get(trivy_db_base_name).?.advisory_count > 0);
+
+    // The sidecar is read back exactly the way `cli.zig`'s `runStatus`
+    // does: a fresh `Io.Dir` open of the generation directory, as a later,
+    // separate `db status` process invocation would have to (nothing here
+    // is read out of `runUpdate`'s own in-memory `Result`).
+    var gbuf: [current_mod.gen_dir_name_len]u8 = undefined;
+    var gen_dir = try db_dir.openDir(io, current_mod.formatGenDir(&gbuf, result.generation), .{});
+    defer gen_dir.close(io);
+    const sidecar = (try trivydb_sidecar.read(arena, io, gen_dir)).?;
+    try testing.expectEqual(@as(u32, 2), sidecar.version);
+    try testing.expectEqualStrings("2026-09-26T19:03:57Z", sidecar.updated_at);
+    try testing.expectEqualStrings("2026-09-27T19:03:57Z", sidecar.next_update);
+    try testing.expectEqual(@as(usize, 2), sidecar.data_sources.len);
+
+    var by_bucket: std.StringHashMap(trivydb_sidecar.DataSource) = .init(gpa);
+    defer by_bucket.deinit();
+    for (sidecar.data_sources) |d| try by_bucket.put(d.bucket_name, d);
+    try testing.expectEqualStrings("Debian Security Tracker", by_bucket.get("debian 12").?.source_name);
+    try testing.expectEqualStrings("Wolfi Secdb", by_bucket.get("wolfi").?.source_name);
+}
+
+test "runUpdate: --source osv (default) writes no TRIVYDB sidecar" {
+    const gpa = testing.allocator;
+    var arena_instance: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const db_dir = try tmp.dir.openDir(io, ".", .{ .iterate = true });
+
+    const debian_zip = try buildEcoZip(arena, io, "Debian", &debian_names);
+    const routes = [_]RouteResponse{
+        .{ .path = "/Debian/all.zip", .zip = debian_zip, .etag = "\"debian-v1\"" },
+    };
+    var srv = try TestServer.start(arena, io);
+    srv.serve(io, &routes, &.{}, 1);
+
+    const result = try runUpdate(gpa, io, db_dir, .{ .base_url = srv.base_url, .ecosystems = &.{"Debian"} });
+    defer gpa.free(result.outcomes);
+    try srv.finish(io);
+    try testing.expect(!result.any_failed);
+
+    var gbuf: [current_mod.gen_dir_name_len]u8 = undefined;
+    var gen_dir = try db_dir.openDir(io, current_mod.formatGenDir(&gbuf, result.generation), .{});
+    defer gen_dir.close(io);
+    try testing.expect((try trivydb_sidecar.read(arena, io, gen_dir)) == null);
 }
