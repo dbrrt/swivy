@@ -326,6 +326,40 @@ pub fn build(b: *std.Build) void {
     }
     synth_corpus_bench_step.dependOn(&synth_corpus_bench_cmd.step);
 
+    // Opt-in synthetic-tree walk benchmark (spec 009 T011, SC-002):
+    // generates a ~500k-file synthetic directory tree and walks it with
+    // `src/fswalk.zig`'s real `walkTree` in a fresh child process, reporting
+    // wall time and peak RSS against SC-002 (<2s, <200MB on 8 cores).
+    // Deliberately its own top-level step, never added to `test_step`, for
+    // the same reason as `db_mp_stress_step`/`synth_corpus_bench_step`
+    // above: a 500k-file tree generation and walk is squarely outside
+    // Constitution IV's "well under a minute" budget for `zig build test`.
+    // Imports `mod` because it calls `fswalk.walkTree` directly (in its
+    // measured child-process role) rather than driving the `z2` CLI binary
+    // — see `tools/fs_bench.zig`'s own doc comment for the full protocol.
+    const fs_bench_exe = b.addExecutable(.{
+        .name = "fs-bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/fs_bench.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "z2", .module = mod },
+            },
+        }),
+    });
+    b.installArtifact(fs_bench_exe);
+    const fs_bench_step = b.step(
+        "fs-bench",
+        "Opt-in: synthetic ~500k-file directory walk benchmark against SC-002 (spec 009 T011, offline, NOT part of test/ci)",
+    );
+    const fs_bench_cmd = b.addRunArtifact(fs_bench_exe);
+    fs_bench_cmd.step.dependOn(b.getInstallStep());
+    if (b.args) |args| {
+        fs_bench_cmd.addArgs(args);
+    }
+    fs_bench_step.dependOn(&fs_bench_cmd.step);
+
     // Trivy parity harness (spec 007 US1, T002-T005): `zig build parity --
     // <args>` pulls the pinned reference images (`bench/parity/images.json`)
     // with Docker, scans each with Trivy and z2, and diffs inventories and

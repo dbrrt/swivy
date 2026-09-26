@@ -34,6 +34,42 @@ pub const schema_version = 2;
 
 pub const Format = enum { table, json, sarif, cyclonedx };
 
+/// Which kind of thing a scan targeted (spec 009 FR-005): every source
+/// that already existed before this wave (a `docker save` tarball, an OCI
+/// layout directory, `--from docker`, a direct registry pull) is `.image`
+/// — unchanged in substance, just now named in the output; `.fs` is a
+/// `--fs <dir>` directory walk; `.repo` is a `--repo <path|url>` git
+/// working tree or shallow clone; `.sbom` is a `--sbom <file>` SBOM
+/// document read directly, matching spec.md's `TargetSource` key entity
+/// ("image | fs | repo | sbom"). `.sbom` carries no `commit` (an SBOM
+/// document has no working tree to resolve one from — see `Target.commit`).
+pub const TargetKind = enum { image, fs, repo, sbom };
+
+/// The scan's origin, threaded into `WriteOptions` (`main.zig`'s `runScan`
+/// fills this in once it knows which source ran) and — when set — printed/
+/// serialized alongside the report (spec 009 FR-005). `null`
+/// (`WriteOptions.target`'s default) reproduces the exact pre-wave-9 shape:
+/// no target line in the table, no `target` key in the JSON — see
+/// `writeJson`'s doc comment for why the key is omitted entirely rather
+/// than written `null`, the same convention `timings`/`ignored` already
+/// use (`docs/report-schema.md`).
+pub const Target = struct {
+    kind: TargetKind,
+    /// The image reference/tarball path/OCI-layout directory/`--fs`
+    /// directory/`--repo` path-or-url, exactly as given on the command
+    /// line — for a `--repo <url>` clone, this is the original URL, never
+    /// the scratch directory the clone was checked out into (which
+    /// `main.zig` deletes once the scan finishes, so recording it here
+    /// would name a path that no longer exists by the time a reader sees
+    /// the report).
+    path: []const u8,
+    /// `git rev-parse HEAD` for a `.repo` target, when `main.zig` could
+    /// determine one (best-effort — see `scanRepo`'s doc comment). `null`
+    /// for every other target kind, and for a `.repo` target that wasn't
+    /// actually a git repository or whose HEAD couldn't be resolved.
+    commit: ?[]const u8 = null,
+};
+
 const SeverityClass = @FieldType(types.Vulnerability, "severity_class");
 
 /// Extra inputs the newer formats need beyond `scanner.ScanResult` itself.
@@ -53,6 +89,13 @@ pub const WriteOptions = struct {
     /// CycloneDX `metadata.timestamp` (ISO-8601 UTC). Ignored by every
     /// other format.
     timestamp: []const u8 = "",
+    /// The scan's target (spec 009 FR-005): `.table` prints a "target:"
+    /// line and `.json` gains a top-level `target` key when set; `null`
+    /// (the default) reproduces the exact pre-wave-9 output for both.
+    /// `.sarif`/`.cyclonedx` don't read this yet — FR-005 also asks for
+    /// those two, left for a follow-up that touches
+    /// `report/sarif.zig`/`report/cyclonedx.zig` themselves.
+    target: ?Target = null,
 };
 
 /// Writes `result` to `w` in `format`. `arena` backs the `.table` writer's
@@ -61,8 +104,8 @@ pub const WriteOptions = struct {
 /// `.json` needs no allocation beyond what `w` itself buffers.
 pub fn write(arena: std.mem.Allocator, w: *Io.Writer, result: scanner.ScanResult, format: Format, opts: WriteOptions) !void {
     switch (format) {
-        .table => try writeTable(arena, w, result, opts.color),
-        .json => try writeJson(w, result),
+        .table => try writeTable(arena, w, result, opts.color, opts.target),
+        .json => try writeJson(w, result, opts.target),
         .sarif => try sarif.write(arena, w, result.findings, opts.tool_version),
         .cyclonedx => try cyclonedx.write(arena, w, result.packages, result.findings, opts.timestamp, opts.tool_version),
     }
@@ -124,7 +167,14 @@ fn rowLessThan(_: void, a: Row, b: Row) bool {
     return std.mem.order(u8, a.vuln.id, b.vuln.id) == .lt;
 }
 
-fn writeTable(arena: std.mem.Allocator, w: *Io.Writer, result: scanner.ScanResult, color: bool) !void {
+fn writeTable(arena: std.mem.Allocator, w: *Io.Writer, result: scanner.ScanResult, color: bool, target: ?Target) !void {
+    if (target) |t| {
+        if (t.commit) |commit| {
+            try w.print("target: {s} {s} ({s})\n", .{ @tagName(t.kind), t.path, commit });
+        } else {
+            try w.print("target: {s} {s}\n", .{ @tagName(t.kind), t.path });
+        }
+    }
     try w.print("scanned {d} layer(s), {d} package(s)\n\n", .{
         result.layers_scanned,
         result.packages.len,
@@ -190,7 +240,7 @@ fn writeTable(arena: std.mem.Allocator, w: *Io.Writer, result: scanner.ScanResul
 /// the scan ran with `Options.timings` — the key is absent otherwise, so
 /// an ordinary scan's report shape is unchanged from before this field
 /// existed, save for the new `schema_version` key itself.
-fn writeJson(w: *Io.Writer, result: scanner.ScanResult) !void {
+fn writeJson(w: *Io.Writer, result: scanner.ScanResult, target: ?Target) !void {
     const OsInfo = struct { family: []const u8, version: []const u8 };
     const os_info: ?OsInfo = if (result.os_release) |rel|
         .{ .family = rel.family, .version = rel.version_id }
@@ -200,6 +250,14 @@ fn writeJson(w: *Io.Writer, result: scanner.ScanResult) !void {
     try s.beginObject();
     try s.objectField("schema_version");
     try s.write(schema_version);
+    // spec 009 FR-005: present only when the caller set one (`main.zig`'s
+    // `runScan`, for every scan since this wave) — omitted entirely, not
+    // written `null`, when absent, matching `timings`/`ignored`'s existing
+    // "absent means not applicable" convention below.
+    if (target) |t| {
+        try s.objectField("target");
+        try s.write(t);
+    }
     try s.objectField("layers_scanned");
     try s.write(result.layers_scanned);
     try s.objectField("package_count");
@@ -234,9 +292,10 @@ test "writeJson emits schema_version, and timings only when present" {
         .packages = &.{},
         .findings = &.{},
         .layers_scanned = 1,
-    });
+    }, null);
     try std.testing.expect(std.mem.indexOf(u8, without.written(), "\"schema_version\": 2") != null);
     try std.testing.expect(std.mem.indexOf(u8, without.written(), "\"timings\"") == null);
+    try std.testing.expect(std.mem.indexOf(u8, without.written(), "\"target\"") == null);
     try std.testing.expect(std.mem.indexOf(u8, without.written(), "\"os\": null") != null);
     try std.testing.expect(std.mem.indexOf(u8, without.written(), "\"packages\": []") != null);
 
@@ -256,7 +315,7 @@ test "writeJson emits schema_version, and timings only when present" {
             .bytes_extracted = 300,
             .alloc_bytes = 400,
         },
-    });
+    }, null);
     const out = with.written();
     try std.testing.expect(std.mem.indexOf(u8, out, "\"timings\": null") == null);
     try std.testing.expect(std.mem.indexOf(u8, out, "\"manifest_ns\": 10") != null);
@@ -388,7 +447,7 @@ test "writeJson lists the whole inventory as packages[] in the findings[].packag
         .packages = &packages,
         .findings = &findings,
         .layers_scanned = 2,
-    });
+    }, null);
     const text = out.written();
 
     // `packages[]` sits between `package_count` and `findings` and has one
@@ -446,4 +505,98 @@ test "writeJson includes each finding's package.path (FR-006)" {
     const parsed = try std.json.parseFromSlice(Parsed, gpa, text, .{ .ignore_unknown_fields = true });
     defer parsed.deinit();
     try std.testing.expectEqualStrings("app/package-lock.json", parsed.value.findings[0].package.path);
+}
+
+// --- spec 009 FR-005: target kind/path/commit in the report -------------
+
+test "writeJson includes a 'target' key only when WriteOptions.target is set" {
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // Without a target: no key at all (same "absent, not null" convention
+    // as `timings`/`ignored`), matching the pre-wave-9 shape exactly.
+    var without: Io.Writer.Allocating = .init(gpa);
+    defer without.deinit();
+    try write(arena, &without.writer, .{
+        .packages = &.{},
+        .findings = &.{},
+        .layers_scanned = 1,
+    }, .json, .{});
+    try std.testing.expect(std.mem.indexOf(u8, without.written(), "\"target\"") == null);
+
+    // `.fs`, no commit.
+    var fs_out: Io.Writer.Allocating = .init(gpa);
+    defer fs_out.deinit();
+    try write(arena, &fs_out.writer, .{
+        .packages = &.{},
+        .findings = &.{},
+        .layers_scanned = 1,
+    }, .json, .{ .target = .{ .kind = .fs, .path = "/srv/app" } });
+    const fs_text = fs_out.written();
+    try std.testing.expect(std.mem.indexOf(u8, fs_text, "\"target\": {") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fs_text, "\"kind\": \"fs\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fs_text, "\"path\": \"/srv/app\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fs_text, "\"commit\": null") != null);
+
+    // `.repo`, with a commit — round-trips through the parser.
+    var repo_out: Io.Writer.Allocating = .init(gpa);
+    defer repo_out.deinit();
+    try write(arena, &repo_out.writer, .{
+        .packages = &.{},
+        .findings = &.{},
+        .layers_scanned = 1,
+    }, .json, .{ .target = .{ .kind = .repo, .path = "https://example.com/repo.git", .commit = "deadbeef" } });
+    const repo_text = repo_out.written();
+
+    const Parsed = struct { target: ?Target };
+    const parsed = try std.json.parseFromSlice(Parsed, gpa, repo_text, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try std.testing.expect(parsed.value.target != null);
+    try std.testing.expectEqual(TargetKind.repo, parsed.value.target.?.kind);
+    try std.testing.expectEqualStrings("https://example.com/repo.git", parsed.value.target.?.path);
+    try std.testing.expectEqualStrings("deadbeef", parsed.value.target.?.commit.?);
+
+    // `.sbom` (adversarial review fix: `main.zig`'s `--sbom` branch used
+    // to leave `WriteOptions.target` unset entirely, and `TargetKind` had
+    // no `.sbom` variant at all, despite spec.md's `TargetSource` key
+    // entity naming `image | fs | repo | sbom`).
+    var sbom_out: Io.Writer.Allocating = .init(gpa);
+    defer sbom_out.deinit();
+    try write(arena, &sbom_out.writer, .{
+        .packages = &.{},
+        .findings = &.{},
+        .layers_scanned = 1,
+    }, .json, .{ .target = .{ .kind = .sbom, .path = "bom.json" } });
+    const sbom_text = sbom_out.written();
+    try std.testing.expect(std.mem.indexOf(u8, sbom_text, "\"kind\": \"sbom\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sbom_text, "\"path\": \"bom.json\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sbom_text, "\"commit\": null") != null);
+}
+
+test "writeTable prints a 'target:' line only when WriteOptions.target is set" {
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var without: Io.Writer.Allocating = .init(gpa);
+    defer without.deinit();
+    try write(arena, &without.writer, .{
+        .packages = &.{},
+        .findings = &.{},
+        .layers_scanned = 1,
+    }, .table, .{});
+    try std.testing.expect(std.mem.indexOf(u8, without.written(), "target:") == null);
+
+    var with_commit: Io.Writer.Allocating = .init(gpa);
+    defer with_commit.deinit();
+    try write(arena, &with_commit.writer, .{
+        .packages = &.{},
+        .findings = &.{},
+        .layers_scanned = 1,
+    }, .table, .{ .target = .{ .kind = .repo, .path = "/srv/app", .commit = "abc123" } });
+    const text = with_commit.written();
+    try std.testing.expect(std.mem.indexOf(u8, text, "target: repo /srv/app (abc123)\n") != null);
 }

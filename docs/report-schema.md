@@ -254,6 +254,26 @@ the same data through `--format cyclonedx`.
 |--------------------|-------------------|-------|
 | `bytes_downloaded` | integer or `null` | Compressed layer bytes a registry pull consumed (zocker's per-layer `LayerResult.bytes`, summed after the pull). A layer answered from z2's layer cache is skipped before any blob request (spec 008 T010) and counts 0, so a fully cached image reads 0. `null` for a `--tar`/`--oci-layout`/`--from docker` scan, which downloads nothing. Only present with `--timings`, like every other `Timings` field. The live benchmark (`just bench-live`) records it as "bytes downloaded". |
 
+## schema_version 2 additions (spec 009, filesystem/repo/SBOM scan targets)
+
+Still version 2: additive.
+
+### Top-level `target` object (`src/report.zig`, FR-005)
+
+| Key      | Type                  | Notes |
+|----------|-----------------------|-------|
+| `target` | `Target` object       | **Present only when the caller set one** (`main.zig`'s `runScan`, for every scan since this wave — in practice always present from the CLI); omitted entirely, never `null`, for a report built without one (e.g. a bare library call in a test) — same "absent, not an empty/null placeholder" convention as `timings`/`ignored` above. |
+
+`Target`:
+
+| Key      | Type              | Notes |
+|----------|-------------------|-------|
+| `kind`   | string enum       | One of `image`, `fs`, `repo`, `sbom` — matching spec.md's `TargetSource` key entity exactly. Every source that existed before this wave (a `docker save` tarball, an OCI layout directory, `--from docker`, a direct registry pull) reports `image`, unchanged in substance, just now named in the output. `fs` is a `--fs <dir>` directory walk. `repo` is a `--repo <path\|url>` git working tree or shallow clone. `sbom` is a `--sbom <file>` SBOM document read directly. |
+| `path`   | string            | The image reference/tarball path/OCI-layout directory/`--fs` directory/`--repo` path-or-url/`--sbom` file path, exactly as given on the command line. For a `--repo <url>` clone, this is the original URL, **never** the scratch clone directory (which is deleted once the scan finishes, so recording it would name a path that no longer exists by the time a reader sees the report). |
+| `commit` | string or `null`  | `git rev-parse HEAD` for a `.repo` target, when it could be determined (best-effort: absent for a plain directory that isn't a git repository, or if `git` itself is unavailable — never a scan failure). Always `null` for `image`/`fs`/`sbom` targets. |
+
+`.table`'s writer gains a matching `target: <kind> <path> [(<commit>)]` line, present under the same "only when set" condition, printed before the `scanned N layer(s)...` summary line. `.sarif`/`.cyclonedx` do not read `WriteOptions.target` as of this wave — FR-005 asks for those two formats as well, left for a follow-up that touches `src/report/sarif.zig`/`src/report/cyclonedx.zig` themselves (their own file scope, not `src/report.zig`'s).
+
 ## SARIF / CycloneDX
 
 `--format sarif` (SARIF 2.1.0) and `--format cyclonedx` (CycloneDX 1.6)

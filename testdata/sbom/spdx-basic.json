@@ -1,0 +1,50 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "example-sbom",
+  "documentNamespace": "https://example.com/sbom/example-1",
+  "packages": [
+    {
+      "name": "left-pad",
+      "SPDXID": "SPDXRef-Package-left-pad",
+      "versionInfo": "1.3.0",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/left-pad@1.3.0"
+        }
+      ]
+    },
+    {
+      "name": "requests",
+      "SPDXID": "SPDXRef-Package-requests",
+      "versionInfo": "2.31.0",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/requests@2.31.0"
+        }
+      ]
+    },
+    {
+      "name": "mystery-conda-thing",
+      "SPDXID": "SPDXRef-Package-mystery",
+      "versionInfo": "9.9.9",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:conda/mystery-conda-thing@9.9.9"
+        }
+      ]
+    },
+    {
+      "name": "no-purl-thing",
+      "SPDXID": "SPDXRef-Package-no-purl",
+      "versionInfo": "1.0.0"
+    }
+  ]
+}

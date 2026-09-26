@@ -5,13 +5,21 @@
 //!   z2 scan <image-ref> --from docker     export via `docker save`, then scan
 //!   z2 scan --tar <path> [options]        scan an existing `docker save` tarball
 //!   z2 scan --oci-layout <dir> [options]  scan an OCI image layout directory
+//!   z2 scan --fs <dir> [options]          scan a directory tree/extracted rootfs
+//!   z2 scan --repo <path|url> [options]   scan a git working tree, or a
+//!                                         shallow clone of a repository URL
+//!                                         (spec 009)
+//!   z2 scan --sbom <file> [options]       read packages from an existing
+//!                                         CycloneDX 1.4+ or SPDX 2.3 JSON
+//!                                         SBOM instead of scanning a target
+//!                                         (spec 009 US3)
 //!   z2 db update|status|verify|gc|rollback|keygen|pack [options]
 //!                                         manage the local vulnerability
 //!                                         database (spec 004) — see
 //!                                         `db/cli.zig`'s own `usage` string
 //!
-//! Exactly one of `<image-ref>`, `--tar <path>`, `--oci-layout <dir>` may be
-//! given.
+//! Exactly one of `<image-ref>`, `--tar <path>`, `--oci-layout <dir>`,
+//! `--fs <dir>`, `--repo <path|url>`, `--sbom <file>` may be given.
 //!
 //! Options:
 //!   --from docker         export via `docker save` instead of pulling from
@@ -86,6 +94,12 @@
 //!                         TTY (spec 006 US4 acceptance #2); z2 has no
 //!                         progress spinner today; this flag only ever
 //!                         affects colour
+//!   --sbom <file>         read a CycloneDX 1.4+ or SPDX 2.3 JSON document
+//!                         and match its components/packages directly —
+//!                         no extraction, no walk, no classification;
+//!                         a component/package with no purl this scanner
+//!                         recognises is counted (not silently dropped)
+//!                         and logged as unsupported (spec 009 US3)
 //!
 //! Environment:
 //!   Z2_REGISTRY_TOKEN     bearer token for a registry pull, used as-is (no
@@ -117,7 +131,8 @@ const default_ignorefile_name = ".z2ignore";
 const tool_version: []const u8 = build_options.version;
 
 const usage =
-    \\usage: z2 scan (<image-ref> | --tar <path> | --oci-layout <dir>) [--from docker]
+    \\usage: z2 scan (<image-ref> | --tar <path> | --oci-layout <dir> | --fs <dir> |
+    \\                --repo <path|url> | --sbom <file>) [--from docker]
     \\                [--platform os/arch] [--username <user> --password <pass>]
     \\                [--format table|json|sarif|cyclonedx] [--chunk <n>] [--offline]
     \\                [--timings] [--no-cache] [--parallel <n>] [--scanners os|<list>]
@@ -217,6 +232,9 @@ fn runScan(
     var image_ref: ?[]const u8 = null;
     var tar_path: ?[]const u8 = null;
     var oci_layout_dir: ?[]const u8 = null;
+    var fs_dir: ?[]const u8 = null;
+    var repo_target: ?[]const u8 = null;
+    var sbom_path: ?[]const u8 = null;
     var from_docker = false;
     var platform_str: []const u8 = "linux/amd64";
     var username: ?[]const u8 = null;
@@ -242,6 +260,12 @@ fn runScan(
             tar_path = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--oci-layout")) {
             oci_layout_dir = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--fs")) {
+            fs_dir = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--repo")) {
+            repo_target = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--sbom")) {
+            sbom_path = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--from")) {
             const value = try nextArg(args, &i);
             if (!std.mem.eql(u8, value, "docker")) return fail("unknown --from value: {s} (only \"docker\" is supported)\n", .{value});
@@ -279,7 +303,14 @@ fn runScan(
         } else if (std.mem.eql(u8, arg, "--db-max-age")) {
             const secs = std.fmt.parseInt(u64, try nextArg(args, &i), 10) catch
                 return fail("invalid --db-max-age value\n", .{});
-            options.db_max_age_ns = secs * std.time.ns_per_s;
+            // Found by spec 009's adversarial review: a `secs` value above
+            // ~584 years overflowed `u64` nanoseconds here and panicked the
+            // whole process instead of failing cleanly. Saturating to the
+            // largest representable duration reads the same as "never
+            // treat the local database as stale", the sensible behaviour
+            // for an age *ceiling* this large — not a usage error, and
+            // certainly not a crash.
+            options.db_max_age_ns = dbMaxAgeNs(secs);
         } else if (std.mem.eql(u8, arg, "--db-only")) {
             options.db_only = true;
         } else if (std.mem.eql(u8, arg, "--online")) {
@@ -308,10 +339,13 @@ fn runScan(
 
     const source_count: u8 = @as(u8, @intFromBool(tar_path != null)) +
         @as(u8, @intFromBool(oci_layout_dir != null)) +
-        @as(u8, @intFromBool(image_ref != null));
-    if (source_count != 1) return fail("exactly one of <image-ref>, --tar, --oci-layout is required\n{s}", .{usage});
-    if (from_docker and (tar_path != null or oci_layout_dir != null))
-        return fail("--from docker requires an image reference, not --tar/--oci-layout\n{s}", .{usage});
+        @as(u8, @intFromBool(image_ref != null)) +
+        @as(u8, @intFromBool(fs_dir != null)) +
+        @as(u8, @intFromBool(repo_target != null)) +
+        @as(u8, @intFromBool(sbom_path != null));
+    if (source_count != 1) return fail("exactly one of <image-ref>, --tar, --oci-layout, --fs, --repo, --sbom is required\n{s}", .{usage});
+    if (from_docker and (tar_path != null or oci_layout_dir != null or fs_dir != null or repo_target != null or sbom_path != null))
+        return fail("--from docker requires an image reference, not --tar/--oci-layout/--fs/--repo/--sbom\n{s}", .{usage});
     if (options.db_only and options.online)
         return fail("--db-only and --online are mutually exclusive\n", .{});
 
@@ -375,12 +409,50 @@ fn runScan(
         break :blk null;
     };
 
+    // spec 009 FR-005: which target the scan came from, threaded into the
+    // report (table/JSON today — see `write_opts` below) alongside the
+    // path/commit that names it. Filled in by whichever branch below
+    // actually runs; every existing source (tarball, OCI layout,
+    // `--from docker`, registry) reports `.image`, unchanged in substance
+    // from before this wave, just now named in the output.
+    //
+    // Adversarial review note (spec 009): `.sbom` used to be left `null`
+    // here (no branch set it), so a `--sbom` report had no way to tell a
+    // reader it came from an SBOM document at all — `report.TargetKind`
+    // itself was also missing an `.sbom` variant, despite spec.md's
+    // `TargetSource` key entity naming `image | fs | repo | sbom`. Both
+    // are fixed: see the `--sbom` branch below and `report.TargetKind`.
+    var target_info: ?z2.report.Target = null;
+
     const result = if (tar_path) |path| blk: {
         std.log.info("scanning {s}...", .{path});
+        target_info = .{ .kind = .image, .path = path };
         break :blk try z2.scanner.scanImageTar(arena, gpa, io, path, options);
     } else if (oci_layout_dir) |dir| blk: {
         std.log.info("scanning oci-layout {s}...", .{dir});
+        target_info = .{ .kind = .image, .path = dir };
         break :blk try z2.scanner.scanImageOciLayout(arena, gpa, io, dir, options);
+    } else if (fs_dir) |dir| blk: {
+        std.log.info("scanning fs {s}...", .{dir});
+        target_info = .{ .kind = .fs, .path = dir };
+        break :blk try scanFs(arena, gpa, io, dir, parallel, options);
+    } else if (repo_target) |target| blk: {
+        std.log.info("scanning repo {s}...", .{target});
+        const repo_scan = try scanRepo(arena, gpa, io, target, parallel, options);
+        target_info = .{ .kind = .repo, .path = target, .commit = repo_scan.commit };
+        break :blk repo_scan.result;
+    } else if (sbom_path) |path| blk: {
+        std.log.info("reading sbom {s}...", .{path});
+        target_info = .{ .kind = .sbom, .path = path };
+        const data = Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited) catch |err|
+            return fail("failed to read --sbom {s}: {t}\n", .{ path, err });
+        const parsed = z2.sbom.parse(arena, data, null) catch |err|
+            return fail("failed to parse --sbom {s}: {t}\n", .{ path, err });
+        if (parsed.unsupported > 0) std.log.warn(
+            "{d} SBOM component(s)/package(s) had no purl this scanner recognises and were not matched",
+            .{parsed.unsupported},
+        );
+        break :blk try z2.sbom.scan(arena, gpa, io, parsed.packages, options);
     } else if (from_docker) blk: {
         const ref = image_ref.?;
         const dest = try std.fmt.allocPrint(arena, "/tmp/z2-{s}.tar", .{sanitize(arena, ref) catch ref});
@@ -388,10 +460,12 @@ fn runScan(
         try z2.image.save(arena, io, ref, dest);
         defer Io.Dir.cwd().deleteFile(io, dest) catch {};
         std.log.info("scanning {s}...", .{dest});
+        target_info = .{ .kind = .image, .path = ref };
         break :blk try z2.scanner.scanImageTar(arena, gpa, io, dest, options);
     } else blk: {
         const ref = image_ref.?;
         std.log.info("pulling {s}...", .{ref});
+        target_info = .{ .kind = .image, .path = ref };
         break :blk try scanRegistry(arena, gpa, io, ref, platform, credentials, bearer_token, parallel, options);
     };
 
@@ -462,6 +536,7 @@ fn runScan(
         .color = is_tty,
         .tool_version = tool_version,
         .timestamp = try nowIso8601(arena, io),
+        .target = target_info,
     };
 
     // The report stage is timed here rather than in the scanner because the
@@ -483,7 +558,7 @@ fn runScan(
         var file_buffer: [4096]u8 = undefined;
         var file_writer: Io.File.Writer = .init(file, io, &file_buffer);
         if (format == .json and ignored.len > 0) {
-            try writeJsonWithIgnored(arena, &file_writer.interface, filtered_result, ignored);
+            try writeJsonWithIgnored(arena, &file_writer.interface, filtered_result, ignored, target_info);
         } else {
             try z2.report.write(arena, &file_writer.interface, filtered_result, format, write_opts);
         }
@@ -494,7 +569,7 @@ fn runScan(
         }
     } else if (!quiet) {
         if (format == .json and ignored.len > 0) {
-            try writeJsonWithIgnored(arena, stdout, filtered_result, ignored);
+            try writeJsonWithIgnored(arena, stdout, filtered_result, ignored, target_info);
         } else {
             try z2.report.write(arena, stdout, filtered_result, format, write_opts);
         }
@@ -572,9 +647,9 @@ fn nowIso8601(arena: std.mem.Allocator, io: Io) ![]const u8 {
 /// exactly as that file produces it, additive-only per FR-002, and only
 /// runs at all when there's something to add (`ignored.len > 0`, checked
 /// by the caller) — an ordinary scan with no ignorefile pays nothing extra.
-fn writeJsonWithIgnored(arena: std.mem.Allocator, w: *Io.Writer, result: z2.scanner.ScanResult, ignored: []const z2.policy.IgnoredFinding) !void {
+fn writeJsonWithIgnored(arena: std.mem.Allocator, w: *Io.Writer, result: z2.scanner.ScanResult, ignored: []const z2.policy.IgnoredFinding, target: ?z2.report.Target) !void {
     var buf: Io.Writer.Allocating = .init(arena);
-    try z2.report.write(arena, &buf.writer, result, .json, .{});
+    try z2.report.write(arena, &buf.writer, result, .json, .{ .target = target });
 
     var parsed = try std.json.parseFromSlice(std.json.Value, arena, buf.written(), .{});
     var ignored_arr: std.json.Array = .init(arena);
@@ -608,6 +683,16 @@ test "exitCodeForError: error.Usage is 64, everything else is 2" {
     try testing.expectEqual(@as(u8, 64), exitCodeForError(error.Usage));
     try testing.expectEqual(@as(u8, 2), exitCodeForError(error.NoManifest));
     try testing.expectEqual(@as(u8, 2), exitCodeForError(error.LayerPullFailed));
+}
+
+test "dbMaxAgeNs: ordinary values multiply normally, an overflowing value saturates instead of panicking" {
+    try testing.expectEqual(@as(u64, 7 * std.time.ns_per_day), dbMaxAgeNs(7 * std.time.s_per_day));
+    try testing.expectEqual(@as(u64, 0), dbMaxAgeNs(0));
+    // Found by spec 009's adversarial review: this exact value
+    // (`--db-max-age 999999999999`) panicked with "integer overflow"
+    // before `dbMaxAgeNs` existed.
+    try testing.expectEqual(std.math.maxInt(u64), dbMaxAgeNs(999_999_999_999));
+    try testing.expectEqual(std.math.maxInt(u64), dbMaxAgeNs(std.math.maxInt(u64)));
 }
 
 test "todayDate: well-formed YYYY-MM-DD" {
@@ -656,7 +741,7 @@ test "writeJsonWithIgnored: 'ignored' is a distinct top-level array, not silentl
         .packages = &.{},
         .findings = &kept_findings,
         .layers_scanned = 1,
-    }, &ignored_entries);
+    }, &ignored_entries, null);
 
     const text = out.written();
 
@@ -1079,6 +1164,170 @@ const RegistrySinkCtx = struct {
         return .{ .ctx = self, .make = make };
     }
 };
+
+// --- spec 009: --fs / --repo scan targets (T004/T006) -------------------
+
+/// `--fs <dir>` (T004): walks a real directory tree with
+/// `z2.fswalk.walkTree` (one shard task per subtree, `--parallel`-capped
+/// exactly like the registry path's own worker count), then feeds the
+/// resulting slots into `scanner.mergeAndScan` — the same second half of
+/// the pipeline `scanImageTar`/`scanImageOciLayout`/`scanRegistry` already
+/// share, since `fswalk.walkTree` returns the identical `scanner.LayerSlot`
+/// shape those three build (see that function's own doc comment: "a
+/// caller ... hands this straight to `mergeAndScan` with no adapter in
+/// between"). Also `--repo`'s workhorse (`scanRepo` below): a repo target
+/// is exactly an `--fs` walk over the working tree/clone, plus a recorded
+/// commit.
+fn scanFs(
+    result_arena: std.mem.Allocator,
+    gpa: std.mem.Allocator,
+    io: Io,
+    dir_path: []const u8,
+    parallel: ?usize,
+    options: z2.scanner.Options,
+) !z2.scanner.ScanResult {
+    var counter: z2.scanner.CountingAllocator = .{ .child = result_arena };
+    const arena = if (options.timings) counter.allocator() else result_arena;
+    var timings: ?z2.scanner.Timings = if (options.timings) .{} else null;
+    var last: Io.Timestamp = if (options.timings) Io.Clock.awake.now(io) else .zero;
+
+    const walk_options: z2.fswalk.Options = .{
+        .scanners = options.scanners,
+        .skip_dirs = options.skip_dirs,
+        .skip_files = options.skip_files,
+        .parallel = parallel orelse 0,
+    };
+    const slots = try z2.fswalk.walkTree(gpa, io, dir_path, walk_options);
+    defer {
+        for (slots) |*slot| slot.arena.deinit();
+        gpa.free(slots);
+    }
+    if (timings) |*t| {
+        t.layer_tasks = slots.len;
+        t.layers_ns = lap(io, &last);
+    }
+
+    var result = try z2.scanner.mergeAndScan(arena, gpa, io, slots, options, timings, last);
+    if (result.timings) |*t| t.alloc_bytes = counter.bytes;
+    return result;
+}
+
+/// `--repo <path>`: a `scanFs` walk over that already-checked-out working
+/// tree, with `git -C <path> rev-parse HEAD` recorded alongside it,
+/// best-effort (T006 — not a git repository, or `git` itself missing, just
+/// means no commit is recorded, never a scan failure). `--repo <url>`
+/// (recognised by `looksLikeGitUrl`) is shallow-cloned first
+/// (`git clone --depth 1 <url> <scratch dir>`, spec.md's Assumptions) into
+/// a scratch directory under `/tmp` — the same "hand-rolled scratch path
+/// under the system temp directory, cleaned up when done" idiom
+/// `runScan`'s own `--from docker` export already uses for its `docker
+/// save` destination (`/tmp/z2-<sanitized-ref>.tar`) — then walked and
+/// deleted the same way.
+fn scanRepo(
+    result_arena: std.mem.Allocator,
+    gpa: std.mem.Allocator,
+    io: Io,
+    target: []const u8,
+    parallel: ?usize,
+    options: z2.scanner.Options,
+) !struct { result: z2.scanner.ScanResult, commit: ?[]const u8 } {
+    var scratch_dir: ?[]const u8 = null;
+    defer if (scratch_dir) |dir| {
+        Io.Dir.cwd().deleteTree(io, dir) catch |err| {
+            std.log.warn("--repo: failed to clean up scratch clone directory \"{s}\": {t}", .{ dir, err });
+        };
+    };
+
+    const repo_path = if (looksLikeGitUrl(target)) blk: {
+        const dir = try std.fmt.allocPrint(result_arena, "/tmp/z2-repo-{d}-{d}", .{
+            std.os.linux.getpid(),
+            std.Thread.getCurrentId(),
+        });
+        scratch_dir = dir;
+        try gitClone(result_arena, io, target, dir);
+        break :blk dir;
+    } else target;
+
+    const commit = gitRevParseHead(result_arena, io, repo_path) catch |err| blk: {
+        std.log.warn("--repo: could not determine a HEAD commit for \"{s}\": {t}", .{ repo_path, err });
+        break :blk null;
+    };
+
+    const result = try scanFs(result_arena, gpa, io, repo_path, parallel, options);
+    return .{ .result = result, .commit = commit };
+}
+
+/// A conservative "this `--repo` argument names something to clone, not a
+/// local working tree already on disk" check, checked before any
+/// filesystem access so a typo'd local path is never silently treated as
+/// a URL (or vice versa): a scheme prefix, an scp-like `user@host:path`
+/// shorthand (git's own accepted shorthand for ssh, distinguished from a
+/// literal `@`/`:` inside a local path by requiring no `/` between them),
+/// or a path ending in `.git`.
+fn looksLikeGitUrl(target: []const u8) bool {
+    const schemes = [_][]const u8{ "http://", "https://", "git://", "ssh://", "file://" };
+    for (schemes) |s| if (std.mem.startsWith(u8, target, s)) return true;
+    if (std.mem.endsWith(u8, target, ".git")) return true;
+    if (std.mem.indexOfScalar(u8, target, '@')) |at| {
+        const rest = target[at + 1 ..];
+        if (std.mem.indexOfScalar(u8, rest, ':')) |colon| {
+            if (std.mem.indexOfScalar(u8, rest[0..colon], '/') == null) return true;
+        }
+    }
+    return false;
+}
+
+/// `git clone --depth 1 <url> <dest>`, the same "shell out, check the exit
+/// code, log stderr on failure" idiom `image.zig`'s `save` (`docker save`)
+/// already uses.
+fn gitClone(gpa: std.mem.Allocator, io: Io, url: []const u8, dest: []const u8) !void {
+    const result = try std.process.run(gpa, io, .{
+        .argv = &.{ "git", "clone", "--depth", "1", url, dest },
+    });
+    defer gpa.free(result.stdout);
+    defer gpa.free(result.stderr);
+    switch (result.term) {
+        .exited => |code| if (code != 0) {
+            std.log.err("git clone --depth 1 {s} {s} exited with {d}: {s}", .{ url, dest, code, result.stderr });
+            return error.GitCloneFailed;
+        },
+        else => return error.GitCloneFailed,
+    }
+}
+
+/// `git -C <repo_path> rev-parse HEAD`, trimmed of its trailing newline.
+/// Any failure (not a git repository, detached worktree oddities, `git`
+/// missing) is surfaced as an error for `scanRepo` to catch and downgrade
+/// to "no commit recorded" (T006: best-effort, never fails the scan).
+fn gitRevParseHead(gpa: std.mem.Allocator, io: Io, repo_path: []const u8) ![]const u8 {
+    const result = try std.process.run(gpa, io, .{
+        .argv = &.{ "git", "-C", repo_path, "rev-parse", "HEAD" },
+    });
+    defer gpa.free(result.stderr);
+    switch (result.term) {
+        .exited => |code| if (code != 0) {
+            gpa.free(result.stdout);
+            return error.NotAGitRepo;
+        },
+        else => {
+            gpa.free(result.stdout);
+            return error.NotAGitRepo;
+        },
+    }
+    return std.mem.trimEnd(u8, result.stdout, "\n");
+}
+
+/// `--db-max-age <secs>` in nanoseconds, saturating instead of overflowing
+/// `u64` for a `secs` value above ~584 years (`std.math.maxInt(u64) /
+/// std.time.ns_per_s`) — found by spec 009's adversarial review: the plain
+/// `secs * std.time.ns_per_s` this replaced panicked the whole process on
+/// such a value instead of failing cleanly or saturating. The largest
+/// representable duration reads the same as "never treat the local
+/// database as stale", the sensible behaviour for an age *ceiling* this
+/// large.
+fn dbMaxAgeNs(secs: u64) u64 {
+    return std.math.mul(u64, secs, std.time.ns_per_s) catch std.math.maxInt(u64);
+}
 
 /// Parses `os/arch` or `os/arch/variant` into a `zocker.registry.Platform`.
 /// Slices borrow from `s`.
@@ -1755,4 +2004,265 @@ test "splitList" {
     try std.testing.expectEqual(@as(usize, 2), sparse.len);
     try std.testing.expectEqualStrings("a", sparse[0]);
     try std.testing.expectEqualStrings("b", sparse[1]);
+}
+
+// --- spec 009 T005/T007: --fs / --repo scan targets ----------------------
+
+test "looksLikeGitUrl recognises scheme prefixes, scp-like shorthand and .git, not local paths" {
+    try std.testing.expect(looksLikeGitUrl("https://github.com/example/repo.git"));
+    try std.testing.expect(looksLikeGitUrl("http://example.com/repo"));
+    try std.testing.expect(looksLikeGitUrl("git://example.com/repo"));
+    try std.testing.expect(looksLikeGitUrl("ssh://git@example.com/repo.git"));
+    try std.testing.expect(looksLikeGitUrl("git@github.com:example/repo.git"));
+    try std.testing.expect(looksLikeGitUrl("/some/local/checkout.git"));
+
+    try std.testing.expect(!looksLikeGitUrl("/some/local/checkout"));
+    try std.testing.expect(!looksLikeGitUrl("relative/dir"));
+    try std.testing.expect(!looksLikeGitUrl("."));
+    // A local path that happens to contain '@' before a '/' is not
+    // mistaken for scp-like shorthand (no ':' immediately after the
+    // '@'-prefixed host, or a '/' appears before the ':').
+    try std.testing.expect(!looksLikeGitUrl("/home/user@example/project"));
+}
+
+/// Untars `testdata/alpine/image.tar`'s single layer (the same
+/// `etc/os-release` + `lib/apk/db/installed` content wave 1's registry
+/// tests already compare against, see `buildRegistryFixture`'s doc
+/// comment) into a real temporary directory, returning its real absolute
+/// path — the fixture both parity tests below scan with `scanFs`.
+fn extractAlpineLayerToTmp(gpa: std.mem.Allocator, io: Io, tmp: *std.testing.TmpDir) ![]const u8 {
+    const layer_bytes = (try z2.image.readFileFromTar(gpa, io, "testdata/alpine/image.tar", "layer0/layer.tar")).?;
+    defer gpa.free(layer_bytes);
+
+    var reader: Io.Reader = .fixed(layer_bytes);
+    try std.tar.extract(io, tmp.dir, &reader, .{});
+
+    var buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    const n = try tmp.dir.realPath(io, &buf);
+    return gpa.dupe(u8, buf[0..n]);
+}
+
+test "scanFs on the extracted alpine fixture matches scanImageTar on the tarball itself (spec 009 SC-001)" {
+    const a = testing.allocator;
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(a);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root_path = try extractAlpineLayerToTmp(a, io, &tmp);
+    defer a.free(root_path);
+
+    const fs_result = try scanFs(arena, a, io, root_path, null, .{ .offline = true });
+    const tar_result = try z2.scanner.scanImageTar(arena, a, io, "testdata/alpine/image.tar", .{ .offline = true });
+
+    // Identical inventory and OS release — the literal SC-001 parity bar
+    // (target-kind/path metadata is `main.zig`'s own concern, not
+    // `ScanResult`'s, so there is nothing here to exclude).
+    try testing.expectEqual(tar_result.packages.len, fs_result.packages.len);
+    for (tar_result.packages, fs_result.packages) |x, y| {
+        try testing.expectEqualStrings(x.name, y.name);
+        try testing.expectEqualStrings(x.version, y.version);
+        try testing.expectEqual(x.ecosystem, y.ecosystem);
+    }
+    try testing.expect(fs_result.os_release != null);
+    try testing.expect(tar_result.os_release != null);
+    try testing.expectEqualStrings(tar_result.os_release.?.family, fs_result.os_release.?.family);
+    try testing.expectEqualStrings(tar_result.os_release.?.version_id, fs_result.os_release.?.version_id);
+    // `layers_scanned` isn't compared: for an image it counts manifest
+    // layers, for `--fs` it counts `fswalk`'s shard tasks (partitioned by
+    // `--parallel`/CPU count, see `fswalk.partitionShards`) — a different
+    // quantity entirely, not part of SC-001's parity bar (packages + OS
+    // release, asserted above).
+    try testing.expect(fs_result.layers_scanned >= 1);
+}
+
+test "scanFs on a language-only directory reports packages with real paths and no OS section" {
+    const a = testing.allocator;
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(a);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "app");
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "app/package-lock.json",
+        .data =
+        \\{"dependencies":{"leftpad":{"version":"1.0.0"}}}
+        ,
+    });
+
+    var buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    const n = try tmp.dir.realPath(io, &buf);
+    const root_path = try a.dupe(u8, buf[0..n]);
+    defer a.free(root_path);
+
+    const result = try scanFs(arena, a, io, root_path, null, .{ .offline = true });
+
+    try testing.expectEqual(@as(usize, 1), result.packages.len);
+    try testing.expectEqualStrings("leftpad", result.packages[0].name);
+    try testing.expectEqualStrings("app/package-lock.json", result.packages[0].path);
+    try testing.expect(result.os_release == null);
+}
+
+test "scanRepo on a local git working tree records the same commit git rev-parse HEAD reports (spec 009 T007)" {
+    const a = testing.allocator;
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(a);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "requirements.txt", .data = "flask==2.0.0\n" });
+
+    var buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    const n = try tmp.dir.realPath(io, &buf);
+    const repo_path = try a.dupe(u8, buf[0..n]);
+    defer a.free(repo_path);
+
+    // A real git repo, one commit — `scanRepo` shells out to the real
+    // `git` binary (Constitution IV note: this test needs `git` installed,
+    // same assumption `image.zig`'s `docker save` tests make about
+    // `docker`; it touches no network, only a fixture-local repo).
+    try runGit(a, io, repo_path, &.{ "init", "-q" });
+    try runGit(a, io, repo_path, &.{ "config", "user.email", "z2@example.com" });
+    try runGit(a, io, repo_path, &.{ "config", "user.name", "z2 test" });
+    try runGit(a, io, repo_path, &.{ "add", "requirements.txt" });
+    try runGit(a, io, repo_path, &.{ "commit", "-q", "-m", "initial" });
+
+    const expected_commit = try gitRevParseHead(arena, io, repo_path);
+
+    const repo_scan = try scanRepo(arena, a, io, repo_path, null, .{ .offline = true });
+
+    try testing.expect(repo_scan.commit != null);
+    try testing.expectEqualStrings(expected_commit, repo_scan.commit.?);
+    try testing.expectEqual(@as(usize, 1), repo_scan.result.packages.len);
+    try testing.expectEqualStrings("flask", repo_scan.result.packages[0].name);
+}
+
+test "scanRepo on a file:// URL clones, records the right commit, and cleans up its scratch clone (spec 009 T006, adversarial review item 5)" {
+    const a = testing.allocator;
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(a);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // A real source repo, one commit, outside z2's own working tree (same
+    // `/tmp` scratch idiom as the sibling non-git test below, and for the
+    // same reason: `git -C <dir> rev-parse HEAD` must not walk up into
+    // z2's own repository).
+    const src_path = try std.fmt.allocPrint(a, "/tmp/z2-test-repo-url-src-{d}-{d}", .{
+        std.os.linux.getpid(),
+        std.Thread.getCurrentId(),
+    });
+    defer a.free(src_path);
+    try Io.Dir.cwd().createDirPath(io, src_path);
+    defer Io.Dir.cwd().deleteTree(io, src_path) catch {};
+    {
+        var dir = try Io.Dir.cwd().openDir(io, src_path, .{});
+        defer dir.close(io);
+        try dir.writeFile(io, .{ .sub_path = "requirements.txt", .data = "flask==2.0.0\n" });
+    }
+    try runGit(a, io, src_path, &.{ "init", "-q" });
+    try runGit(a, io, src_path, &.{ "config", "user.email", "z2@example.com" });
+    try runGit(a, io, src_path, &.{ "config", "user.name", "z2 test" });
+    try runGit(a, io, src_path, &.{ "add", "requirements.txt" });
+    try runGit(a, io, src_path, &.{ "commit", "-q", "-m", "initial" });
+    const expected_commit = try gitRevParseHead(arena, io, src_path);
+
+    // `git clone --depth 1 file://<path>` is a real clone (not a
+    // hardlink/reflink local shortcut) but touches no network — this
+    // exercises `looksLikeGitUrl`'s `file://` recognition and `gitClone`
+    // exactly as a real `https://`/`ssh://` URL would, offline
+    // (Constitution IV).
+    const url = try std.fmt.allocPrint(arena, "file://{s}", .{src_path});
+    try testing.expect(looksLikeGitUrl(url));
+
+    const repo_scan = try scanRepo(arena, a, io, url, null, .{ .offline = true });
+    try testing.expect(repo_scan.commit != null);
+    try testing.expectEqualStrings(expected_commit, repo_scan.commit.?);
+    try testing.expectEqual(@as(usize, 1), repo_scan.result.packages.len);
+    try testing.expectEqualStrings("flask", repo_scan.result.packages[0].name);
+
+    // The scratch clone directory `scanRepo` must have used for this
+    // exact call (same pid, same thread — this test runs the call
+    // directly, not via a spawned task) must be gone once `scanRepo` has
+    // returned: cleanup is a `defer` inside `scanRepo` itself, not
+    // something the caller has to remember to do.
+    const scratch_dir = try std.fmt.allocPrint(arena, "/tmp/z2-repo-{d}-{d}", .{
+        std.os.linux.getpid(),
+        std.Thread.getCurrentId(),
+    });
+    try testing.expectError(error.FileNotFound, Io.Dir.cwd().openDir(io, scratch_dir, .{}));
+}
+
+test "scanRepo on a plain (non-git) directory records no commit rather than failing the scan" {
+    const a = testing.allocator;
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(a);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // Deliberately *not* `testing.tmpDir` (which lands under this repo's
+    // own `.zig-cache/tmp/`, itself inside z2's git working tree — `git -C
+    // <dir> rev-parse HEAD` would then walk up and find *z2's own* commit,
+    // defeating the point of this test): a scratch directory straight
+    // under `/tmp`, the same "outside any repo" idiom this file's own
+    // `--from docker`/`--repo <url>` scratch paths already rely on.
+    const repo_path = try std.fmt.allocPrint(a, "/tmp/z2-test-nogit-{d}-{d}", .{
+        std.os.linux.getpid(),
+        std.Thread.getCurrentId(),
+    });
+    defer a.free(repo_path);
+    try Io.Dir.cwd().createDirPath(io, repo_path);
+    defer Io.Dir.cwd().deleteTree(io, repo_path) catch {};
+
+    var dir = try Io.Dir.cwd().openDir(io, repo_path, .{});
+    defer dir.close(io);
+    try dir.writeFile(io, .{ .sub_path = "requirements.txt", .data = "flask==2.0.0\n" });
+
+    const repo_scan = try scanRepo(arena, a, io, repo_path, null, .{ .offline = true });
+    try testing.expect(repo_scan.commit == null);
+    try testing.expectEqual(@as(usize, 1), repo_scan.result.packages.len);
+}
+
+/// Runs `git <args>` with cwd `repo_path` (via `-C`, mirroring
+/// `gitRevParseHead`'s own invocation shape) and fails the test loudly on
+/// a non-zero exit, printing stderr — a small test-only helper, not part
+/// of `scanRepo`'s own contract (which tolerates `git` failing).
+fn runGit(gpa: std.mem.Allocator, io: Io, repo_path: []const u8, args: []const []const u8) !void {
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(gpa);
+    try argv.appendSlice(gpa, &.{ "git", "-C", repo_path });
+    try argv.appendSlice(gpa, args);
+
+    const result = try std.process.run(gpa, io, .{ .argv = argv.items });
+    defer gpa.free(result.stdout);
+    defer gpa.free(result.stderr);
+    switch (result.term) {
+        .exited => |code| if (code != 0) {
+            std.debug.print("git -C {s} ... failed ({d}): {s}\n", .{ repo_path, code, result.stderr });
+            return error.GitCommandFailed;
+        },
+        else => return error.GitCommandFailed,
+    }
 }
