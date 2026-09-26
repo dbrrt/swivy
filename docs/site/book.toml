@@ -1,0 +1,16 @@
+[book]
+title = "z2"
+description = "A high-performance, highly parallel container vulnerability scanner in Zig"
+authors = ["z2 contributors"]
+language = "en"
+src = "src"
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/authdog-labs/z2"
+edit-url-template = "https://github.com/authdog-labs/z2/edit/main/docs/site/{path}"
+
+[output.html.search]
+enable = true
+limit-results = 20

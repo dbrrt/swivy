@@ -8,3 +8,4 @@ bench/results/
 bench/fixturedb/
 # Release binaries from `zig build release` (spec 007 T009) — never committed.
 dist/
+docs/site/book/

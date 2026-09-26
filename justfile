@@ -81,3 +81,11 @@ zocker-check:
         exit 1
     fi
     echo "zocker-check: ../zocker is at the locked commit $head"
+
+# Build the documentation site (docs/site/, mdBook) to docs/site/book/ — needs `mdbook` on PATH
+docs-build:
+    mdbook build docs/site
+
+# Build and serve the documentation site locally at http://localhost:3000 with live reload
+docs-serve:
+    mdbook serve docs/site
