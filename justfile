@@ -9,6 +9,10 @@ build:
 run *args:
     zig build run -- {{args}}
 
+# Scan an image (registry reference, e.g. alpine:3.20) — pass extra z2 scan flags after the image
+scan image *args:
+    zig build run -- scan {{image}} {{args}}
+
 # Run all tests
 test:
     zig build test
