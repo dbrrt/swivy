@@ -10,10 +10,58 @@
 //!
 //! ```
 //! index.json                       generations[] + key_id (see `Index`)
+//! index.sig                        64-byte Ed25519 signature over index.json's exact bytes
 //! gen-<seq>/MANIFEST.z2m           the packed generation's manifest, verbatim
 //! gen-<seq>/MANIFEST.sig           64-byte Ed25519 signature ++ 32 B × shard_count
 //! shards/<body_blake3 hex>.z2s     one immutable shard file per distinct body hash
 //! ```
+//!
+//! Index signing (wave 8 follow-up F003). `index.json` picks which
+//! generation gets installed, so an unsigned index is the whole mirror's
+//! trust anchor left unlocked: a mirror (compromised, or just stale — an
+//! old snapshot restored over a newer one) could otherwise point `install`
+//! at an older, still validly-signed generation, or lie about a shard's
+//! hash to make the download step a silent no-op. `pack` therefore signs
+//! `index.json`'s exact final bytes (the JSON plus its trailing newline,
+//! nothing normalized or re-encoded) with the same Ed25519 key as the
+//! manifest and writes the signature to the sibling file `index.sig` — a
+//! detached signature alongside the document, the same shape `MANIFEST.sig`
+//! already has, rather than an embedded field (embedding would need a
+//! canonical way to reconstruct "every byte except this field" on the
+//! verify side; a sibling file has no such ambiguity). `install` fetches
+//! both files and verifies the signature over the raw `index.json` bytes
+//! *before parsing them* — the same "verify raw bytes before trusting
+//! anything they claim" discipline already applied to the manifest below —
+//! so a tampered index is rejected before any generation is even chosen,
+//! let alone downloaded. Because the whole index is now authenticated by
+//! the pinned key, the old per-entry `key_id` self-check (comparing the
+//! index's own claimed key id against the pinned key before verifying
+//! anything) is gone: a signature that verifies against the pinned key
+//! *is* proof the pinned key produced it, so a wrong key now fails at
+//! `error.SignatureInvalid` directly.
+//!
+//! Monotonic sequence (rollback) guard. Even a validly-signed index can be
+//! *stale* rather than tampered — a mirror operator's backup restore, or a
+//! compromised mirror replaying an old, once-legitimate snapshot it still
+//! holds a valid signature for. `install` therefore also persists, per
+//! mirror, the highest generation sequence (`index.json`'s `seq`, spec
+//! 008's generation number) it has ever successfully installed from that
+//! mirror, in `<db_dir>/mirror-state.json` (never inside a `gen-*/`
+//! directory or the mirror's own files — this state must survive the
+//! mirror itself going stale or hostile later, so it lives only in the
+//! local, trusted database directory the mirror never writes to). Mirrors
+//! are keyed by the pinned public key's `keyId` (16 hex chars) when one is
+//! pinned, or by `insecure:<mirror source>` under `--insecure-mirror` (no
+//! key to pin, so the source string is the best identity available) — a
+//! per-key identity, not a per-URL one, because the property being
+//! enforced is "this key must never be made to vouch for going backwards",
+//! independent of which URL currently happens to serve it. A later install
+//! whose chosen generation's sequence is lower than the persisted
+//! high-water mark is refused (`error.MirrorRollbackRejected`, nothing
+//! published) unless `InstallOptions.allow_rollback` (`--allow-mirror-
+//! rollback`) is set; the high-water mark itself is monotonic even across
+//! an allowed rollback (it stays at the max ever seen, never lowered), so
+//! forcing one rollback doesn't quietly relax the guard against the next.
 //!
 //! What the signature covers. The manifest's SHARD rows pin each shard's
 //! `body_blake3`, which covers bytes `[4096, file_len)` — but not the
@@ -57,6 +105,9 @@ const publish = @import("publish.zig");
 const names_mod = @import("names.zig");
 
 pub const index_name = "index.json";
+/// Detached Ed25519 signature over `index.json`'s exact bytes (spec 008
+/// F003 follow-up). Sibling file, same shape as `MANIFEST.sig`.
+pub const index_sig_name = "index.sig";
 pub const manifest_name = "MANIFEST.z2m";
 pub const sig_name = "MANIFEST.sig";
 pub const shards_dir_name = "shards";
@@ -64,6 +115,10 @@ pub const shards_dir_name = "shards";
 pub const source_name = "SOURCE";
 /// Where resumable `.part` downloads live, relative to the database dir.
 pub const part_cache_path = "cache/mirror";
+/// Per-mirror rollback high-water mark (spec 008 F003 follow-up), local to
+/// `db_dir` — never inside a `gen-*/` directory and never served by the
+/// mirror itself, so it survives that mirror going stale or hostile later.
+pub const mirror_state_name = "mirror-state.json";
 
 pub const signature_len = Ed25519.Signature.encoded_length;
 pub const public_key_len = Ed25519.PublicKey.encoded_length;
@@ -84,6 +139,12 @@ const stream_buffer_len = 256 * 1024;
 const max_attempts = 3;
 const index_limit = 16 * 1024 * 1024;
 const manifest_limit = 512 * 1024 * 1024;
+/// `index.sig` is a single detached signature: exactly `signature_len`
+/// bytes, no per-shard digests appended (unlike `MANIFEST.sig`).
+const index_sig_limit = signature_len;
+/// `mirror-state.json` holds one small entry per mirror ever installed
+/// from; generous but bounded so a corrupt/huge file can't be read forever.
+const mirror_state_limit = 4 * 1024 * 1024;
 
 // ---------------------------------------------------------------------
 // index.json
@@ -239,6 +300,128 @@ fn nowUnixSecs(io: Io) u64 {
     return @intCast(@divTrunc(ns, std.time.ns_per_s));
 }
 
+/// Writes `index.json` (exact bytes: the JSON plus a trailing newline) and
+/// its detached signature `index.sig` over those exact bytes (spec 008
+/// F003). The only writer of either file — `pack` and any test standing in
+/// for a mirror operator both go through this, so the two files can never
+/// drift apart.
+fn writeSignedIndex(arena: std.mem.Allocator, io: Io, out_dir: Io.Dir, key_pair: Ed25519.KeyPair, index: Index) !void {
+    const json = try std.json.Stringify.valueAlloc(arena, index, .{ .whitespace = .indent_2 });
+    const bytes = try std.fmt.allocPrint(arena, "{s}\n", .{json});
+    {
+        var atomic = try out_dir.createFileAtomic(io, index_name, .{ .replace = true });
+        defer atomic.deinit(io);
+        try atomic.file.writePositionalAll(io, bytes, 0);
+        try atomic.file.sync(io);
+        try atomic.replace(io);
+    }
+    {
+        var signer = try key_pair.signer(null, io);
+        signer.update(bytes);
+        const sig = signer.finalize();
+        var atomic = try out_dir.createFileAtomic(io, index_sig_name, .{ .replace = true });
+        defer atomic.deinit(io);
+        try atomic.file.writePositionalAll(io, &sig.toBytes(), 0);
+        try atomic.file.sync(io);
+        try atomic.replace(io);
+    }
+}
+
+// ---------------------------------------------------------------------
+// Per-mirror rollback state (`<db_dir>/mirror-state.json`, spec 008 F003)
+// ---------------------------------------------------------------------
+
+const MirrorStateEntry = struct {
+    /// `"key:" ++ keyId hex` when a public key is pinned, else
+    /// `"insecure:" ++ mirror source` (see `mirrorStateKey`).
+    key: []const u8,
+    /// Highest generation sequence ever successfully installed under `key`
+    /// — the monotonic high-water mark; never lowered, even by an allowed
+    /// rollback install (only ever `@max`-ed forward).
+    highest_seq: u64,
+    /// The mirror source string last used with this key (informational).
+    mirror: []const u8,
+    updated_unix: u64,
+};
+
+const MirrorState = struct {
+    entries: []const MirrorStateEntry = &.{},
+};
+
+/// The identity `install` persists rollback state under: a pinned public
+/// key is the actual trust anchor (a mirror can move URLs; the key must
+/// still never be made to vouch for going backwards), so it's keyed by
+/// `keyId`, not by URL. `--insecure-mirror` has no key to pin, so the
+/// mirror source string is the best identity left.
+fn mirrorStateKey(arena: std.mem.Allocator, public_key: ?Ed25519.PublicKey, mirror_source: []const u8) ![]const u8 {
+    if (public_key) |pk| {
+        const id = keyId(pk);
+        return std.fmt.allocPrint(arena, "key:{s}", .{&id});
+    }
+    return std.fmt.allocPrint(arena, "insecure:{s}", .{mirror_source});
+}
+
+/// Best-effort: a missing or corrupt local state file is treated as "no
+/// history yet" rather than a hard failure — `db_dir` is trusted local
+/// storage the mirror never writes to, so tolerating an empty/damaged copy
+/// here is about robustness, not the mirror's own trust boundary.
+fn loadMirrorState(arena: std.mem.Allocator, io: Io, db_dir: Io.Dir) []const MirrorStateEntry {
+    const bytes = db_dir.readFileAlloc(io, mirror_state_name, arena, .limited(mirror_state_limit)) catch |err| switch (err) {
+        error.FileNotFound => return &.{},
+        else => {
+            std.log.warn("db mirror: {s} unreadable ({t}); treating rollback state as empty", .{ mirror_state_name, err });
+            return &.{};
+        },
+    };
+    const parsed = std.json.parseFromSliceLeaky(MirrorState, arena, bytes, .{ .ignore_unknown_fields = true }) catch |err| {
+        std.log.warn("db mirror: {s} is corrupt ({t}); treating rollback state as empty", .{ mirror_state_name, err });
+        return &.{};
+    };
+    return parsed.entries;
+}
+
+/// Refuses (`error.MirrorRollbackRejected`) a generation older than the
+/// persisted high-water mark for `state_key`, unless `allow_rollback`.
+/// Called before any generation content is fetched, so a rollback attempt
+/// costs nothing beyond the (already-verified) index.
+fn checkMirrorRollback(arena: std.mem.Allocator, io: Io, db_dir: Io.Dir, state_key: []const u8, seq: u64, allow_rollback: bool) !void {
+    for (loadMirrorState(arena, io, db_dir)) |e| {
+        if (!std.mem.eql(u8, e.key, state_key)) continue;
+        if (seq < e.highest_seq and !allow_rollback) {
+            std.log.warn("db mirror: generation {d} is older than the last generation ({d}) ever installed from this mirror; refusing (pass --allow-mirror-rollback to force)", .{ seq, e.highest_seq });
+            return error.MirrorRollbackRejected;
+        }
+        return;
+    }
+}
+
+/// Records `seq` as installed under `state_key`, raising the persisted
+/// high-water mark (`@max`, never lowering it) — called only after an
+/// install actually succeeds (including the "already current" no-op).
+fn recordMirrorSeq(arena: std.mem.Allocator, io: Io, db_dir: Io.Dir, state_key: []const u8, mirror_source: []const u8, seq: u64, now_unix: u64) !void {
+    const existing = loadMirrorState(arena, io, db_dir);
+    var list: std.ArrayList(MirrorStateEntry) = .empty;
+    var updated = false;
+    for (existing) |e| {
+        if (std.mem.eql(u8, e.key, state_key)) {
+            try list.append(arena, .{ .key = state_key, .highest_seq = @max(e.highest_seq, seq), .mirror = mirror_source, .updated_unix = now_unix });
+            updated = true;
+        } else {
+            try list.append(arena, e);
+        }
+    }
+    if (!updated) try list.append(arena, .{ .key = state_key, .highest_seq = seq, .mirror = mirror_source, .updated_unix = now_unix });
+
+    const state: MirrorState = .{ .entries = list.items };
+    const json = try std.json.Stringify.valueAlloc(arena, state, .{ .whitespace = .indent_2 });
+    var atomic = try db_dir.createFileAtomic(io, mirror_state_name, .{ .replace = true });
+    defer atomic.deinit(io);
+    try atomic.file.writePositionalAll(io, json, 0);
+    try atomic.file.writePositionalAll(io, "\n", json.len);
+    try atomic.file.sync(io);
+    try atomic.replace(io);
+}
+
 // ---------------------------------------------------------------------
 // pack
 // ---------------------------------------------------------------------
@@ -373,15 +556,7 @@ pub fn pack(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, out_dir: Io.Dir, key
     }.lessThan);
     const key_id = keyId(key_pair.public_key);
     const index: Index = .{ .generations = gens.items, .key_id = &key_id };
-    const json = try std.json.Stringify.valueAlloc(arena, index, .{ .whitespace = .indent_2 });
-    {
-        var atomic = try out_dir.createFileAtomic(io, index_name, .{ .replace = true });
-        defer atomic.deinit(io);
-        try atomic.file.writePositionalAll(io, json, 0);
-        try atomic.file.writePositionalAll(io, "\n", json.len);
-        try atomic.file.sync(io);
-        try atomic.replace(io);
-    }
+    try writeSignedIndex(arena, io, out_dir, key_pair, index);
 
     return .{
         .generation = current.generation,
@@ -641,6 +816,10 @@ pub const InstallOptions = struct {
     /// `--insecure-mirror`: install without a public key (no signature
     /// check). Ignored when a key is given.
     insecure: bool = false,
+    /// `--allow-mirror-rollback` (spec 008 F003): install a generation
+    /// older than the persisted per-mirror high-water mark instead of
+    /// refusing with `error.MirrorRollbackRejected`.
+    allow_rollback: bool = false,
 };
 
 pub const InstallStatus = enum { installed, already_current };
@@ -669,14 +848,18 @@ pub const InstallError = error{
     IndexCorrupt,
     /// Every listed generation has an incompatible format major.
     NoCompatibleGeneration,
-    /// `index.key_id` names a key other than the pinned one.
-    KeyIdMismatch,
     /// No public key and `insecure` not set.
     NoPublicKey,
     /// The manifest's length/BLAKE3 disagree with the index entry, or it
     /// does not parse, or its generation is not the listed one.
     ManifestMismatch,
+    /// The index or the manifest doesn't verify against the pinned key
+    /// (or a fetched signature file is missing/the wrong length).
     SignatureInvalid,
+    /// The chosen generation's sequence is lower than the highest ever
+    /// installed from this mirror (`mirror-state.json`) and
+    /// `InstallOptions.allow_rollback` wasn't set.
+    MirrorRollbackRejected,
     /// A shard's length, whole-file digest or body BLAKE3 disagrees with
     /// the signed manifest.
     ShardMismatch,
@@ -743,11 +926,30 @@ pub fn install(gpa: std.mem.Allocator, io: Io, mirror: []const u8, db_dir: Io.Di
     var source = try Source.open(io, mirror);
     defer source.close(io);
 
-    // 1. index.json → newest compatible generation.
+    // 1. index.json + index.sig, verified over the raw bytes *before*
+    // anything is parsed (spec 008 F003: the same discipline §3 below
+    // already applies to the manifest — nothing from the mirror is
+    // interpreted until Ed25519 has vouched for the exact bytes claiming
+    // it). A missing/oversized/wrong-length signature file, or one that
+    // doesn't verify, is rejected without ever calling the JSON parser.
     const index_bytes = source.fetchAlloc(arena, io, index_name, index_limit) catch |err| switch (err) {
         error.MirrorFileMissing => return error.MirrorUnreachable,
         else => |e| return e,
     };
+    const index_sig_bytes = source.fetchAlloc(arena, io, index_sig_name, index_sig_limit) catch |err| switch (err) {
+        error.MirrorFileMissing, error.MirrorFileTooLarge => return error.SignatureInvalid,
+        else => |e| return e,
+    };
+    if (index_sig_bytes.len != signature_len) return error.SignatureInvalid;
+    if (public_key) |pk| {
+        const index_sig = Ed25519.Signature.fromBytes(index_sig_bytes[0..signature_len].*);
+        var verifier = index_sig.verifier(pk) catch return error.SignatureInvalid;
+        verifier.update(index_bytes);
+        verifier.verify() catch return error.SignatureInvalid;
+    } else {
+        std.log.warn("db mirror: --insecure-mirror: installing from {s} without verifying the index signature", .{mirror});
+    }
+
     const index = std.json.parseFromSliceLeaky(Index, arena, index_bytes, .{ .ignore_unknown_fields = true }) catch return error.IndexCorrupt;
     var chosen: ?IndexGeneration = null;
     var skipped_newer: ?u64 = null;
@@ -764,17 +966,21 @@ pub fn install(gpa: std.mem.Allocator, io: Io, mirror: []const u8, db_dir: Io.Di
     const entry = chosen orelse return error.NoCompatibleGeneration;
     if (entry.manifest_blake3.len != 64) return error.IndexCorrupt;
 
-    var expected_key_id: [16]u8 = undefined;
-    if (public_key) |pk| {
-        expected_key_id = keyId(pk);
-        if (index.key_id.len > 0 and !std.mem.eql(u8, index.key_id, &expected_key_id)) return error.KeyIdMismatch;
-    } else {
-        @memset(&expected_key_id, '-');
-    }
+    // Purely informational now (the `SOURCE` sidecar, `db status`): the
+    // index itself is already authenticated above by the pinned key, so a
+    // wrong key was already rejected as `error.SignatureInvalid` — there is
+    // no longer a separate "right key, wrong claimed id" state to detect.
+    const key_id_buf: [16]u8 = if (public_key) |pk| keyId(pk) else [_]u8{'-'} ** 16;
 
-    // 2. Writer lock, local state.
+    // 2. Writer lock, local rollback state (spec 008 F003). The persisted
+    // per-mirror high-water mark is checked here, before anything about
+    // the chosen generation's *contents* is fetched: a rollback attempt
+    // costs nothing beyond the index this z2 already verified.
     const lock = try publish.acquireUpdateLock(io, db_dir);
     defer publish.releaseUpdateLock(io, lock);
+
+    const mirror_state_key = try mirrorStateKey(arena, public_key, mirror);
+    try checkMirrorRollback(arena, io, db_dir, mirror_state_key, entry.seq, opts.allow_rollback);
 
     const prev_current = current_mod.read(io, db_dir) catch |err| switch (err) {
         error.NoDatabase => null,
@@ -792,6 +998,7 @@ pub fn install(gpa: std.mem.Allocator, io: Io, mirror: []const u8, db_dir: Io.Di
             } else |_| {}
             if (try readSource(arena, io, d)) |src| {
                 if (std.mem.eql(u8, src.manifest_blake3, entry.manifest_blake3)) {
+                    try recordMirrorSeq(arena, io, db_dir, mirror_state_key, mirror, entry.seq, nowUnixSecs(io));
                     return .{
                         .status = .already_current,
                         .generation = cur.generation,
@@ -983,7 +1190,7 @@ pub fn install(gpa: std.mem.Allocator, io: Io, mirror: []const u8, db_dir: Io.Di
         .mirror = mirror,
         .mirror_generation = entry.seq,
         .manifest_blake3 = entry.manifest_blake3,
-        .key_id = &expected_key_id,
+        .key_id = &key_id_buf,
         .installed_unix = nowUnixSecs(io),
     });
     // The mirror ships shards, not the publisher's `<slug>/entries.zent`
@@ -1014,6 +1221,7 @@ pub fn install(gpa: std.mem.Allocator, io: Io, mirror: []const u8, db_dir: Io.Di
     try publish.publish(io, db_dir, claimed, local_manifest);
     claimed.dir.close(io);
     try publish.gc(gpa, io, db_dir, .{ .grace_ns = opts.gc_grace_ns });
+    try recordMirrorSeq(arena, io, db_dir, mirror_state_key, mirror, entry.seq, nowUnixSecs(io));
 
     return .{
         .status = .installed,

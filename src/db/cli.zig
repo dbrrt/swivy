@@ -40,7 +40,8 @@ pub const usage =
     \\                       [--wait[=<seconds>]] [--timings]
     \\       z2 db update   --mirror <url|dir> [--mirror-key <hex> | --insecure-mirror]
     \\                       [--db-dir <dir>] [--parallel <n>] [--gc-grace <seconds>]
-    \\                       [--wait[=<seconds>]]      (Z2_MIRROR_KEY is --mirror-key's fallback)
+    \\                       [--wait[=<seconds>]] [--allow-mirror-rollback]
+    \\                                                  (Z2_MIRROR_KEY is --mirror-key's fallback)
     \\       z2 db status   [--db-dir <dir>] [--db-max-age <seconds>] [--ecosystems]
     \\       z2 db verify   [--db-dir <dir>]
     \\       z2 db gc       [--db-dir <dir>] [--gc-grace <seconds>]
@@ -179,6 +180,7 @@ fn runUpdate(
     var mirror_source: ?[]const u8 = null;
     var mirror_key_hex: ?[]const u8 = null;
     var insecure_mirror = false;
+    var allow_mirror_rollback = false;
 
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
@@ -191,6 +193,8 @@ fn runUpdate(
             mirror_key_hex = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--insecure-mirror")) {
             insecure_mirror = true;
+        } else if (std.mem.eql(u8, arg, "--allow-mirror-rollback")) {
+            allow_mirror_rollback = true;
         } else if (std.mem.eql(u8, arg, "--ecosystems")) {
             ecosystems = try splitCsv(arena, try nextArg(args, &i));
         } else if (std.mem.eql(u8, arg, "--base-url")) {
@@ -223,6 +227,7 @@ fn runUpdate(
         return runMirrorUpdate(io, environ_map, stdout, db_dir, source, mirror_key_hex, insecure_mirror, .{
             .parallel = parallel,
             .gc_grace_ns = gc_grace_ns,
+            .allow_rollback = allow_mirror_rollback,
         }, wait, wait_deadline);
     }
 
@@ -345,8 +350,12 @@ fn runMirrorUpdate(
                 std.debug.print("mirror {s} lists no generation this z2 can read (database format major {d}); upgrade z2 or use `z2 db update` without --mirror\n", .{ source, format.format_major });
                 return 1;
             },
-            error.KeyIdMismatch, error.SignatureInvalid, error.ManifestMismatch, error.ShardMismatch, error.IncompatibleEncoding => {
+            error.SignatureInvalid, error.ManifestMismatch, error.ShardMismatch, error.IncompatibleEncoding => {
                 std.debug.print("mirror {s} rejected: {t}; nothing was published\n", .{ source, err });
+                return 1;
+            },
+            error.MirrorRollbackRejected => {
+                std.debug.print("mirror {s} offers a generation older than the last one ever installed from it; refusing (pass --allow-mirror-rollback to force)\n", .{source});
                 return 1;
             },
             else => |e| return e,
