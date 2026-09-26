@@ -13,6 +13,10 @@ run *args:
 scan image *args:
     zig build run -- scan {{image}} {{args}}
 
+# Show the local vulnerability database's generation, build/refresh time, age and per-ecosystem metadata
+db-status *args:
+    zig build run -- db status {{args}}
+
 # Run all tests
 test:
     zig build test
