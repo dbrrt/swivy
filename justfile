@@ -89,3 +89,16 @@ docs-build:
 # Build and serve the documentation site locally at http://localhost:3000 with live reload
 docs-serve:
     mdbook serve docs/site
+
+# Build the documentation site and open it in the default browser (cargo doc --open style)
+doc: docs-build
+    #!/usr/bin/env sh
+    set -eu
+    path="$(pwd)/docs/site/book/index.html"
+    if command -v xdg-open >/dev/null 2>&1; then
+        xdg-open "$path"
+    elif command -v open >/dev/null 2>&1; then
+        open "$path"
+    else
+        echo "doc: built docs/site/book/index.html — open it manually, no browser opener found" >&2
+    fi
