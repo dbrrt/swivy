@@ -78,6 +78,22 @@ when the current generation includes trivy-db-sourced data, a `trivy_db:`
 block with that artifact's own `version`/`updated_at`/`next_update`
 freshness fields from its `metadata.json`.
 
+## `z2 cache`
+
+```text
+usage: z2 cache gc [--cache-dir <dir>] [--max-size-mb <n>]
+```
+
+Reclaims the layer-metadata cache (`--no-cache`'s absence, `$XDG_CACHE_HOME
+/z2/layers` by default) down to `--max-size-mb` (default 1024), oldest
+entries first, plus any stale `*.tmp-*` file a crashed cache write left
+behind. The cache itself never expires an entry on its own — a changed
+layer gets a new digest automatically, but nothing removes an *old* one —
+so a CI pipeline that persists this directory across runs (to get the
+5-100x warm-cache speedup over a cold registry pull; see `bench/README.md`'s
+live-set results) should run `z2 cache gc` after each scan, or on a
+schedule, to keep it bounded.
+
 ## `z2 --version`
 
 Prints `z2 <version> (<git short sha>)` and exits 0.

@@ -394,6 +394,100 @@ const ByteReader = struct {
     }
 };
 
+/// One evictable entry found under `layers_dir` during `gc`.
+const Entry = struct {
+    /// `<algo>` component (owned by the arena passed to `gc`).
+    algo: []const u8,
+    /// `<hex>` component (owned by the arena passed to `gc`).
+    name: []const u8,
+    size: u64,
+    mtime: Io.Timestamp,
+};
+
+pub const GcResult = struct {
+    removed_files: usize = 0,
+    removed_bytes: u64 = 0,
+    remaining_files: usize = 0,
+    remaining_bytes: u64 = 0,
+};
+
+/// Reclaims disk space under `layers_dir` down to `max_bytes`, oldest
+/// (by mtime) entries first, so the cache can be handed a `--max-size` in CI
+/// without growing without bound across persisted runs (the cache itself has
+/// no expiry: a changed layer gets a new digest automatically, but nothing
+/// ever removed an old one). Two independent things are cleaned up:
+///
+///   - a stale `*.tmp-<pid>-<tid>` file (a `write` that crashed or was killed
+///     mid-rename, see the module doc comment's Atomicity section) is always
+///     removed, regardless of `max_bytes` — it is never a valid cache entry
+///     and `write` would never reuse its name.
+///   - once every valid entry's total size is known, entries are evicted
+///     oldest-mtime-first until the total is at or under `max_bytes`.
+///
+/// A missing `layers_dir` (cache never used) is not an error: this returns
+/// a zero `GcResult`, the same as a cache already under budget.
+pub fn gc(arena: std.mem.Allocator, io: Io, layers_dir: []const u8, max_bytes: u64) !GcResult {
+    var result: GcResult = .{};
+    var root = Io.Dir.cwd().openDir(io, layers_dir, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return result,
+        else => |e| return e,
+    };
+    defer root.close(io);
+
+    var entries: std.ArrayList(Entry) = .empty;
+    var it = root.iterate();
+    while (try it.next(io)) |algo_entry| {
+        if (algo_entry.kind != .directory) continue;
+        const algo = try arena.dupe(u8, algo_entry.name);
+        var sub = try root.openDir(io, algo_entry.name, .{ .iterate = true });
+        defer sub.close(io);
+
+        var sub_it = sub.iterate();
+        while (try sub_it.next(io)) |file_entry| {
+            if (file_entry.kind != .file) continue;
+            if (std.mem.indexOf(u8, file_entry.name, ".tmp-") != null) {
+                const st = sub.statFile(io, file_entry.name, .{}) catch continue;
+                sub.deleteFile(io, file_entry.name) catch continue;
+                result.removed_files += 1;
+                result.removed_bytes += st.size;
+                continue;
+            }
+            const st = sub.statFile(io, file_entry.name, .{}) catch continue;
+            try entries.append(arena, .{
+                .algo = algo,
+                .name = try arena.dupe(u8, file_entry.name),
+                .size = st.size,
+                .mtime = st.mtime,
+            });
+        }
+    }
+
+    std.mem.sort(Entry, entries.items, {}, struct {
+        fn lessThan(_: void, a: Entry, b: Entry) bool {
+            return a.mtime.nanoseconds < b.mtime.nanoseconds;
+        }
+    }.lessThan);
+
+    var total: u64 = 0;
+    for (entries.items) |e| total += e.size;
+
+    var evict_upto: usize = 0;
+    while (total > max_bytes and evict_upto < entries.items.len) : (evict_upto += 1) {
+        total -= entries.items[evict_upto].size;
+    }
+
+    for (entries.items[0..evict_upto]) |e| {
+        var sub = root.openDir(io, e.algo, .{}) catch continue;
+        defer sub.close(io);
+        sub.deleteFile(io, e.name) catch continue;
+        result.removed_files += 1;
+        result.removed_bytes += e.size;
+    }
+    result.remaining_files = entries.items.len - evict_upto;
+    result.remaining_bytes = total;
+    return result;
+}
+
 // --- tests ---------------------------------------------------------------
 
 const testing = std.testing;
@@ -634,6 +728,87 @@ test "resolveLayersDir falls back to HOME/.cache when XDG_CACHE_HOME is unset" {
     defer env.deinit();
     try env.put("HOME", "/home/someone");
     try testing.expectEqualStrings("/home/someone/.cache/z2/layers", try resolveLayersDir(arena, &env));
+}
+
+test "gc on a missing layers_dir is a no-op" {
+    const gpa = testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+
+    const result = try gc(arena_state.allocator(), io, "/does/not/exist/z2-layers-gc-test", 1);
+    try testing.expectEqual(GcResult{}, result);
+}
+
+test "gc removes stale tmp files unconditionally and evicts oldest entries over budget" {
+    const gpa = testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const layers_dir = try tmpLayersDir(gpa, io, &tmp);
+    defer gpa.free(layers_dir);
+
+    var slot: metadatasink.LayerSlot = .{};
+    slot.os_release_data = "ID=alpine\n";
+    var scratch_state: std.heap.ArenaAllocator = .init(gpa);
+    defer scratch_state.deinit();
+
+    const digests = [_][]const u8{
+        "sha256:" ++ "01" ** 32,
+        "sha256:" ++ "02" ** 32,
+        "sha256:" ++ "03" ** 32,
+    };
+    for (digests) |d| try write(io, layers_dir, d, &slot, scratch_state.allocator());
+
+    // A stray temp file, as a crashed `write` would leave behind: removed
+    // regardless of the budget.
+    const stale_tmp = try entryPath(arena, layers_dir, digests[0]);
+    const stale_tmp_path = try std.fmt.allocPrint(arena, "{s}.tmp-999-1", .{stale_tmp});
+    {
+        const file = try Io.Dir.cwd().createFile(io, stale_tmp_path, .{ .truncate = true });
+        defer file.close(io);
+        try file.writePositionalAll(io, "partial", 0);
+    }
+
+    // Give the entries distinct mtimes, oldest first, so eviction order is
+    // deterministic.
+    var t: i96 = 1_000_000_000;
+    for (digests) |d| {
+        const path = try entryPath(arena, layers_dir, d);
+        const file = try Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write });
+        defer file.close(io);
+        try file.setTimestamps(io, .{
+            .access_timestamp = .{ .new = .{ .nanoseconds = t } },
+            .modify_timestamp = .{ .new = .{ .nanoseconds = t } },
+        });
+        t += 1_000_000_000;
+    }
+
+    var size_state: std.heap.ArenaAllocator = .init(gpa);
+    defer size_state.deinit();
+    const one_entry_size = (try Io.Dir.cwd().statFile(io, try entryPath(size_state.allocator(), layers_dir, digests[0]), .{})).size;
+
+    // Budget for exactly two of the three entries: the oldest (digests[0])
+    // must go, the two newer ones must survive.
+    const result = try gc(arena, io, layers_dir, one_entry_size * 2);
+
+    try testing.expect(result.removed_files >= 2); // the stale tmp + the oldest entry
+    try testing.expectEqual(@as(usize, 2), result.remaining_files);
+
+    try testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, stale_tmp_path, .{}));
+    try testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, try entryPath(arena, layers_dir, digests[0]), .{}));
+    try Io.Dir.cwd().access(io, try entryPath(arena, layers_dir, digests[1]), .{});
+    try Io.Dir.cwd().access(io, try entryPath(arena, layers_dir, digests[2]), .{});
 }
 
 test "resolveLayersDir surfaces NoHomeDir when neither is set" {

@@ -155,6 +155,54 @@ and `golang:1.22`, resolved on 2026-09-25; re-pin with
 `docker manifest inspect <ref>` (or the Docker Hub tags API when the pull
 rate limit bites) and keep them in step with `bench/parity/images.json`.
 
+### Persisted cache across CI runs (`--persist-cache`)
+
+The live set's `z2-registry-warm` variant primes its own cache with an
+untimed run before every invocation, so on its own it only shows a within-
+process cache hit, never whether a cache a *separate, earlier* process
+left behind is actually reused — which is the real question for a CI
+pipeline that persists `z2`'s layer-metadata cache (`$XDG_CACHE_HOME/z2/
+layers`) and zocker's blob/token/manifest store (`$ZOCKER_ROOT`) in its own
+cache mechanism between pipeline runs.
+
+`--persist-cache <dir>` points each image's `z2-registry-cold`/
+`z2-registry-warm` cache at `<dir>/<image>` instead of a scratch directory
+deleted at the end of the run, and (only when this flag is given) skips
+`z2-registry-warm`'s own self-priming step, so the numbers reflect exactly
+what was actually left on disk, not what this invocation manufactured:
+
+```sh
+just bench-live --mirror mirror.gcr.io --persist-cache /var/cache/z2-bench
+just bench-live --mirror mirror.gcr.io --persist-cache /var/cache/z2-bench  # a second, later run
+```
+
+Run 1 (2026-09-27) started from an empty `/tmp/z2-persist-cache`; run 2
+pointed at the same, now-populated directory, simulating two separate CI
+pipeline runs sharing a persisted cache:
+
+| image | warm, run 1 (median) | warm, run 2 (median) | bytes downloaded, run 2 |
+|-------|----------------------:|----------------------:|------------------------:|
+| alpine-3.20 | 233 ms | 260 ms | 0 |
+| debian-12-slim | 265 ms | 231 ms | 0 |
+| python-3.12-slim | 245 ms | 233 ms | 0 |
+| node-20-slim | 551 ms | 235 ms | 0 |
+| golang-1.22 | 275 ms | 264 ms | 0 |
+
+Every image in run 2 downloads **zero bytes** — the cache a wholly
+separate process invocation left behind is reused exactly the way an
+in-run "warm" measurement always was, proving the mechanism actually
+works across process boundaries (not just within one benchmark run,
+where that could plausibly be an artifact of shared OS page cache or a
+still-warm DNS/TLS session). `z2-registry-cold` (always `--no-cache` by
+design) is unaffected in both runs, as expected — it exists specifically
+to measure the no-cache-at-all case regardless of what's on disk.
+
+Since the layer-metadata cache has no expiry of its own (a changed layer
+gets a new digest automatically, but nothing ever removes an *old* one —
+see `layercache.zig`'s module doc comment), a pipeline that persists this
+directory across runs should also run `z2 cache gc --max-size-mb <n>`
+(see `docs/site/src/reference/cli.md`) periodically to keep it bounded.
+
 ### Live results (spec 008 T011, 2026-09-25)
 
 `just bench-live --mirror mirror.gcr.io` on this host (22 CPUs, residential
@@ -234,6 +282,10 @@ warns when a real tag still pins the image. And `just` forwards a literal
 --z2 <path>          z2 binary to measure (default: zig-out/bin/z2)
 --offline            z2 --offline, trivy --offline-scan (default)
 --online             let both tools reach their vulnerability sources
+--persist-cache <dir> live set: keep each image's z2-registry-cold/warm
+                     cache under <dir>/<image> across separate invocations
+                     instead of a scratch dir wiped at the end of the run
+                     (see "Persisted cache across CI runs" above)
 --timings            pass --timings to z2 and record its stage timings
 --json <path>        results file (default: bench/results/latest.json)
 --check <budget>     compare z2 medians to budget ceilings; exit 1 on violation

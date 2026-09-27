@@ -79,6 +79,13 @@ const usage =
     \\                       <host>/library/x, same digest) on both the z2
     \\                       and the docker/trivy side, e.g. mirror.gcr.io
     \\                       when Docker Hub's anonymous pull limit is spent
+    \\  --persist-cache <dir> live set: keep each image's z2-registry-cold/
+    \\                       warm cache under <dir>/<image> instead of a
+    \\                       scratch dir deleted at the end of the run, so a
+    \\                       second invocation with the same <dir> measures
+    \\                       against what the first one left behind (the
+    \\                       CI-persisted-cache scenario, not the in-run
+    \\                       "warm" proxy)
     \\  --help               this text
     \\
 ;
@@ -372,6 +379,18 @@ const Options = struct {
     db_dir: ?[]const u8 = null,
     /// Registry host substituted into every live ref (spec 008 T011).
     mirror: ?[]const u8 = null,
+    /// When set, the live set's `z2-registry-cold`/`z2-registry-warm`
+    /// per-image cache directory (`XDG_CACHE_HOME`/`XDG_DATA_HOME`/
+    /// `ZOCKER_ROOT`, see `benchRegistryImage`) lives under this directory
+    /// instead of a `bench/cache/live-cache/<image>` scratch dir that gets
+    /// deleted at the end of the run — and is *not* deleted, so a second
+    /// invocation with the same `--persist-cache <dir>` sees whatever the
+    /// first left behind. This is what turns the in-run "warm" number (a
+    /// cache primed and consumed inside one process) into the number that
+    /// actually matches a CI pipeline persisting this directory in its own
+    /// cache between separate pipeline runs (see `bench/README.md`'s
+    /// "Persisted cache across CI runs" section).
+    persist_cache: ?[]const u8 = null,
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -531,6 +550,8 @@ fn parseArgs(args: []const [:0]const u8) !Options {
             opts.db_dir = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--mirror")) {
             opts.mirror = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--persist-cache")) {
+            opts.persist_cache = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
             return error.Help;
         } else {
@@ -587,10 +608,28 @@ fn benchRegistryImage(
 ) !ImageReport {
     const pinned = try image.pinnedRef(arena, opts.mirror);
     const cwd = try std.process.currentPathAlloc(io, arena);
-    const cache_root_rel = try std.fs.path.join(arena, &.{ "bench", "cache", "live-cache", image.name });
-    const cache_root_abs = try std.fs.path.join(arena, &.{ cwd, cache_root_rel });
-    defer Io.Dir.cwd().deleteTree(io, cache_root_rel) catch |err| {
-        std.log.warn("cannot remove {s}: {t}", .{ cache_root_rel, err });
+    // `--persist-cache <dir>` keeps this image's registry-variant cache
+    // under a directory the caller owns across separate `bench` invocations
+    // (see `Options.persist_cache`'s doc comment); without it, the cache
+    // lives in a scratch directory this function deletes on the way out,
+    // as before.
+    const cache_root_rel = try std.fs.path.join(arena, &.{
+        opts.persist_cache orelse try std.fs.path.join(arena, &.{ "bench", "cache", "live-cache" }),
+        image.name,
+    });
+    // `std.fs.path.join` does not special-case an absolute later component
+    // (unlike `std.fs.path.resolve`) — it just joins segments with `/`, so
+    // `--persist-cache /abs/dir` would otherwise silently land under
+    // `<cwd>/abs/dir` instead of `/abs/dir`. Only the relative default
+    // (`bench/cache/live-cache/<image>`) needs `cwd` prefixed.
+    const cache_root_abs = if (std.fs.path.isAbsolute(cache_root_rel))
+        cache_root_rel
+    else
+        try std.fs.path.join(arena, &.{ cwd, cache_root_rel });
+    defer if (opts.persist_cache == null) {
+        Io.Dir.cwd().deleteTree(io, cache_root_rel) catch |err| {
+            std.log.warn("cannot remove {s}: {t}", .{ cache_root_rel, err });
+        };
     };
 
     var tool_reports: std.ArrayList(ToolReport) = .empty;
@@ -921,9 +960,13 @@ fn benchTool(
     var samples: std.ArrayList(Sample) = .empty;
     var failure: Failure = .{ .arena = arena, .tool = tool, .image = image };
 
-    if (tool == .z2_registry_warm) {
+    if (tool == .z2_registry_warm and opts.persist_cache == null) {
         // Prime the cache with one untimed run: the cold variant ran with
         // --no-cache and wrote nothing, so the first cached run is a miss.
+        // Skipped under `--persist-cache`: there the point is to measure
+        // whatever a prior, separate invocation actually left behind (a
+        // real CI-restored cache, empty or not), not to force this run's
+        // own warm state regardless of it.
         const dir = live.?.cache_dir.?;
         try Io.Dir.cwd().createDirPath(io, dir);
         std.log.info("{s} {s}: priming {s} (untimed)", .{ tool.name(), image.name, dir });

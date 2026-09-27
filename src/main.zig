@@ -17,6 +17,10 @@
 //!                                         manage the local vulnerability
 //!                                         database (spec 004) — see
 //!                                         `db/cli.zig`'s own `usage` string
+//!   z2 cache gc [--cache-dir <dir>] [--max-size-mb <n>]
+//!                                         reclaim the layer-metadata cache
+//!                                         down to a size budget, oldest
+//!                                         entries first (see `layercache.gc`)
 //!
 //! Exactly one of `<image-ref>`, `--tar <path>`, `--oci-layout <dir>`,
 //! `--fs <dir>`, `--repo <path|url>`, `--sbom <file>` may be given.
@@ -187,6 +191,14 @@ pub fn main(init: std.process.Init) !void {
     // argument loop below even looks at `args[1]`.
     if (args.len >= 2 and std.mem.eql(u8, args[1], "db")) {
         const code = try z2.db_cli.run(arena, io, args, init.environ_map, stdout);
+        try stdout.flush();
+        std.process.exit(code);
+    }
+
+    // `z2 cache gc` is a separate, tiny command tree, the same reason `db`
+    // is dispatched before `scan`'s own argument loop below.
+    if (args.len >= 2 and std.mem.eql(u8, args[1], "cache")) {
+        const code = try runCacheCli(arena, io, args, init.environ_map, stdout);
         try stdout.flush();
         std.process.exit(code);
     }
@@ -1419,6 +1431,61 @@ fn printStage(name: []const u8, ns: u64, tasks: ?usize, bytes: ?u64) void {
     if (bytes) |n| std.debug.print("{d:>12}\n", .{n}) else std.debug.print("{s:>12}\n", .{"-"});
 }
 
+const cache_usage =
+    \\usage: z2 cache gc [--cache-dir <dir>] [--max-size-mb <n>]
+    \\
+;
+
+/// `z2 cache <subcommand> [args...]` — today just `gc`, kept as its own
+/// tiny command tree (like `db`) rather than a `scan` flag, since it needs
+/// no scan target. Returns the process exit code; `error.Usage` after
+/// printing a message is `main`'s cue to exit 64, same as `db`.
+fn runCacheCli(
+    arena: std.mem.Allocator,
+    io: Io,
+    args: []const [:0]const u8,
+    environ_map: *const std.process.Environ.Map,
+    stdout: *Io.Writer,
+) !u8 {
+    if (args.len < 3) return fail(cache_usage, .{});
+    const sub = args[2];
+    if (!std.mem.eql(u8, sub, "gc")) return fail("unknown cache subcommand: {s}\n{s}", .{ sub, cache_usage });
+
+    var cache_dir_flag: ?[]const u8 = null;
+    // 1 GiB: generous relative to the "low megabytes per image" the layer
+    // cache's own doc comment describes, but still a real ceiling for a
+    // long-lived CI cache directory rather than "never gets checked".
+    var max_size_mb: u64 = 1024;
+
+    var i: usize = 3;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "--cache-dir")) {
+            cache_dir_flag = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--max-size-mb")) {
+            max_size_mb = std.fmt.parseInt(u64, try nextArg(args, &i), 10) catch
+                return fail("invalid --max-size-mb: {s}\n", .{args[i]});
+        } else {
+            return fail("unknown option: {s}\n{s}", .{ arg, cache_usage });
+        }
+    }
+
+    const cache_dir = cache_dir_flag orelse z2.layercache.resolveLayersDir(arena, environ_map) catch
+        return fail("--cache-dir not given and no cache directory could be resolved (set XDG_CACHE_HOME or HOME)\n", .{});
+
+    const result = try z2.layercache.gc(arena, io, cache_dir, max_size_mb * 1024 * 1024);
+    try stdout.print(
+        "removed {d} file(s) ({d:.1} MiB), {d} file(s) remain ({d:.1} MiB)\n",
+        .{
+            result.removed_files,
+            @as(f64, @floatFromInt(result.removed_bytes)) / (1024 * 1024),
+            result.remaining_files,
+            @as(f64, @floatFromInt(result.remaining_bytes)) / (1024 * 1024),
+        },
+    );
+    return 0;
+}
+
 fn nextArg(args: []const [:0]const u8, i: *usize) ![]const u8 {
     i.* += 1;
     if (i.* >= args.len) return fail("missing value for {s}\n", .{args[i.* - 1]});
@@ -1440,6 +1507,59 @@ fn sanitize(arena: std.mem.Allocator, ref: []const u8) ![]u8 {
 
 test {
     _ = z2;
+}
+
+test "runCacheCli gc: evicts down to --max-size-mb and reports the result on stdout" {
+    const a = testing.allocator;
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(a);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cache_dir = try tmp.dir.realPathFileAlloc(io, ".", arena);
+
+    var slot: z2.metadatasink.LayerSlot = .{};
+    slot.os_release_data = "ID=alpine\n";
+    var scratch_state: std.heap.ArenaAllocator = .init(a);
+    defer scratch_state.deinit();
+    try z2.layercache.write(io, cache_dir, "sha256:" ++ "01" ** 32, &slot, scratch_state.allocator());
+    try z2.layercache.write(io, cache_dir, "sha256:" ++ "02" ** 32, &slot, scratch_state.allocator());
+
+    var env: std.process.Environ.Map = .init(a);
+    defer env.deinit();
+
+    var out_buf: [512]u8 = undefined;
+    var out: Io.Writer = .fixed(&out_buf);
+    const args = [_][:0]const u8{
+        "z2", "cache", "gc", "--cache-dir", cache_dir, "--max-size-mb", "0",
+    };
+    const code = try runCacheCli(arena, io, &args, &env, &out);
+    try testing.expectEqual(@as(u8, 0), code);
+    try testing.expect(std.mem.indexOf(u8, out.buffered(), "removed 2 file(s)") != null);
+    try testing.expect(std.mem.indexOf(u8, out.buffered(), "0 file(s) remain") != null);
+}
+
+test "runCacheCli: unknown subcommand is error.Usage" {
+    const a = testing.allocator;
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena_state: std.heap.ArenaAllocator = .init(a);
+    defer arena_state.deinit();
+
+    var env: std.process.Environ.Map = .init(a);
+    defer env.deinit();
+
+    var out_buf: [64]u8 = undefined;
+    var out: Io.Writer = .fixed(&out_buf);
+    const args = [_][:0]const u8{ "z2", "cache", "bogus" };
+    try testing.expectError(error.Usage, runCacheCli(arena_state.allocator(), io, &args, &env, &out));
 }
 
 // --- registry pull tests (spec 003 T012) --------------------------------
