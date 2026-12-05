@@ -4,19 +4,19 @@
 
 **Input**: "It should use the same data as trivy uses" — clarified in
 conversation as: consume Trivy's own published `trivy-db` OCI artifact
-(`ghcr.io/aquasecurity/trivy-db:2`) and ingest it, at build time, into z2's
+(`ghcr.io/aquasecurity/trivy-db:2`) and ingest it, at build time, into swivy's
 own Strata database format, so the existing massively-concurrent, zero-lock
 match path is untouched — trivy-db is a new build-time data *source*, not a
 second query-time format.
 
 ## Context
 
-OSV.dev (z2's current sole `db update` source) has thin or no coverage for
+OSV.dev (swivy's current sole `db update` source) has thin or no coverage for
 several ecosystems Trivy covers well: Red Hat, SUSE, Photon OS, Azure Linux,
 CBL-Mariner, wolfi, and third-party rebuild distributions (rapidfort,
 root.io, seal). Wave 7's parity run already found and documented one gap
 from this (the UBI9 194-unfixed-Red-Hat-CVE case, an OSV data-source limit,
-not a z2 bug). `trivy-db` is Trivy's own published, pre-built vulnerability
+not a swivy bug). `trivy-db` is Trivy's own published, pre-built vulnerability
 database and is the most direct way to close this gap with the exact data
 Trivy itself scans against.
 
@@ -64,24 +64,24 @@ trivy-db actually uses (confirmed empirically against a real downloaded
 
 ### Session 2026-09-26
 - Q: How should trivy-db fit alongside the existing OSV.dev-based `db
-  update` path? → A: Additional source, selectable per update — `z2 db
+  update` path? → A: Additional source, selectable per update — `swivy db
   update` gains a `--source osv|trivy-db|both` flag (default remains `osv`),
   both sources feed the same Strata ingestion pipeline and shard format.
 
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Ingest trivy-db into a local database (Priority: P1)
-A user runs `z2 db update --source trivy-db` (or `--source both`). z2
+A user runs `swivy db update --source trivy-db` (or `--source both`). swivy
 fetches the `trivy-db:2` OCI artifact from `ghcr.io/aquasecurity/trivy-db`
 (anonymous pull, same low-level registry-API path already used for image
 layers), extracts `db.tar.gz`, opens `trivy.db` read-only with the new
 BoltDB reader, and ingests every bucket into `AdvisoryRow` records through
 the existing `partition.zig`-style pipeline, producing shards identical in
-format to an OSV.dev-built database. `z2 scan` against that database uses
+format to an OSV.dev-built database. `swivy scan` against that database uses
 the exact same zero-lock match path, unmodified.
 
 **Independent test**: build a database with `--source trivy-db` only,
-`z2 db verify` passes, `z2 db status` shows nonzero advisory counts for at
+`swivy db verify` passes, `swivy db status` shows nonzero advisory counts for at
 least one OS ecosystem trivy-db uniquely covers (e.g. wolfi).
 
 **Known limitation, found during real-artifact verification (2026-09-26,
@@ -118,12 +118,12 @@ therefore **still open** after this wave.
 `--source both` ingests OSV.dev and trivy-db into the same generation.
 Where both sources cover the same ecosystem, records from both are present
 (dedup by advisory ID is out of scope for this wave — Trivy itself does not
-dedup across its own sources either); `z2 db status` reports counts per
+dedup across its own sources either); `swivy db status` reports counts per
 source alongside per-ecosystem counts.
 
 ### User Story 3 - Attribution and freshness (Priority: P3)
-`z2 db status` surfaces trivy-db's own `metadata.json` (`Version`,
-`UpdatedAt`, `NextUpdate`) alongside z2's own generation timestamp, and
+`swivy db status` surfaces trivy-db's own `metadata.json` (`Version`,
+`UpdatedAt`, `NextUpdate`) alongside swivy's own generation timestamp, and
 `data-source` bucket attribution is preserved in shard metadata so a
 finding can be traced back to its originating distro feed.
 
@@ -169,18 +169,18 @@ finding can be traced back to its originating distro feed.
 ## Requirements *(mandatory)*
 
 ### Functional Requirements
-- **FR-001**: `z2 db update` MUST accept `--source osv|trivy-db|both`
+- **FR-001**: `swivy db update` MUST accept `--source osv|trivy-db|both`
   (default `osv`, preserving today's behavior exactly).
-- **FR-002**: z2 MUST fetch `ghcr.io/aquasecurity/trivy-db:2` via the OCI
+- **FR-002**: swivy MUST fetch `ghcr.io/aquasecurity/trivy-db:2` via the OCI
   registry API (anonymous token + manifest + blob, mirroring the existing
   registry-pull code path), extract `db.tar.gz`, and locate `trivy.db` and
   `metadata.json` without shelling out to `docker` or any external tool.
-- **FR-003**: z2 MUST implement a read-only BoltDB reader sufficient to
+- **FR-003**: swivy MUST implement a read-only BoltDB reader sufficient to
   enumerate top-level buckets, nested buckets, and key/value pairs of
   `trivy.db` as it is actually laid out (page size, meta pages, freelist,
   branch/leaf B+tree pages, inline vs. non-inline buckets) — scoped to
   read-only traversal, not general BoltDB read/write.
-- **FR-004**: z2 MUST map every bucket shape described above (shared
+- **FR-004**: swivy MUST map every bucket shape described above (shared
   `vulnerability` metadata, `data-source` attribution, per-distro nested
   package buckets, per-language-ecosystem nested package buckets) into
   `AdvisoryRow` records through the existing partition/shard pipeline,
@@ -189,7 +189,7 @@ finding can be traced back to its originating distro feed.
 - **FR-005**: Shards built from trivy-db data MUST be byte-for-byte the
   same format (`format.zig`) as shards built from OSV.dev; the scanner's
   match path MUST NOT need to know which source built a shard.
-- **FR-006**: `z2 db status` MUST show trivy-db's own `metadata.json`
+- **FR-006**: `swivy db status` MUST show trivy-db's own `metadata.json`
   freshness fields when the local database was built (in whole or part)
   from trivy-db.
 - **FR-007**: Ingestion MUST run under the same `Io.Group`
@@ -212,12 +212,12 @@ finding can be traced back to its originating distro feed.
   entry point.
 
 ## Success Criteria *(mandatory)*
-- **SC-001**: `z2 db update --source trivy-db` against the real, current
-  `trivy-db:2` artifact completes and `z2 db verify` passes. **Met** —
+- **SC-001**: `swivy db update --source trivy-db` against the real, current
+  `trivy-db:2` artifact completes and `swivy db verify` passes. **Met** —
   verified 2026-09-26 against the real artifact (901,228 advisories
   ingested across every supported bucket, `db verify` clean).
 - **SC-002**: The wave-7 UBI9 unfixed-Red-Hat-CVE parity gap (194 findings
-  Trivy reported that z2 did not) is closed when scanning with a
+  Trivy reported that swivy did not) is closed when scanning with a
   `--source both` (or `trivy-db`-inclusive) database — re-verified with
   `just parity-check`. **Not met** — see this wave's Edge Cases: the real
   `"Red Hat"` bucket's record shape is out of scope for this wave (found

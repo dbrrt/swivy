@@ -10,8 +10,8 @@
 //! them into per-ecosystem `all.zip` archives (`db/zipcd.zig`'s
 //! store-only writer — the same shape `db/update.zig`'s own tests build),
 //! and serves them from a loopback `std.http.Server` so a real, unmodified
-//! `z2 db update` (driven as a child process, exactly like
-//! `tools/verify_online.zig` drives `z2 scan`) parses, indexes and writes a
+//! `swivy db update` (driven as a child process, exactly like
+//! `tools/verify_online.zig` drives `swivy scan`) parses, indexes and writes a
 //! real generation from them. No live network is ever touched — the
 //! "online" ingredients here are entirely loopback sockets this process
 //! itself listens on, so this tool is fully offline and deterministic
@@ -49,7 +49,7 @@
 //! without root — see `runMatchBench`'s doc comment for the honest caveat).
 //!
 //! Usage:
-//!   zig build synth-corpus-bench -- [--z2 <path>] [--advisories <n>]
+//!   zig build synth-corpus-bench -- [--swivy <path>] [--advisories <n>]
 //!       [--seed <n>] [--inventory <n>] [--hi-cores <n>] [--db-dir-a <dir>]
 //!       [--db-dir-b <dir>]
 //!
@@ -57,19 +57,19 @@
 //! observed to pass; 1 at least one was observed to fail (the summary table
 //! says which — this is a report, not a hard CI gate, so a failure here is
 //! informational, not a build break); 2 an infrastructure failure (missing
-//! `z2` binary, a child `db update` failing outright, `taskset` missing).
+//! `swivy` binary, a child `db update` failing outright, `taskset` missing).
 
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
-const z2 = @import("z2");
+const swivy = @import("swivy");
 
 const usage =
-    \\usage: synth-corpus-bench [--z2 <path>] [--advisories <n>] [--seed <n>]
+    \\usage: synth-corpus-bench [--swivy <path>] [--advisories <n>] [--seed <n>]
     \\                           [--inventory <n>] [--hi-cores <n>]
     \\                           [--db-dir-a <dir>] [--db-dir-b <dir>]
     \\
-    \\  --z2 <path>       z2 binary to drive (default: zig-out/bin/z2)
+    \\  --swivy <path>    swivy binary to drive (default: zig-out/bin/swivy)
     \\  --advisories <n>  total synthetic advisories to generate (default: 100000)
     \\  --seed <n>        PRNG seed, fixed by default so re-runs are comparable
     \\  --inventory <n>   packages in the SC-003 synthetic inventory (default: 10000)
@@ -80,7 +80,7 @@ const usage =
     \\
 ;
 
-const default_z2 = "zig-out/bin/z2";
+const default_swivy = "zig-out/bin/swivy";
 const default_advisories: u64 = 100_000;
 const default_seed: u64 = 0x5A32_1009_C0DE_1234;
 const default_inventory: usize = 10_000;
@@ -88,7 +88,7 @@ const default_db_dir_a = ".zig-cache/tmp/synth-corpus-bench-db-1core";
 const default_db_dir_b = ".zig-cache/tmp/synth-corpus-bench-db-hicore";
 
 const Options = struct {
-    z2: []const u8 = default_z2,
+    swivy: []const u8 = default_swivy,
     advisories: u64 = default_advisories,
     seed: u64 = default_seed,
     inventory: usize = default_inventory,
@@ -99,7 +99,7 @@ const Options = struct {
 
 // ---------------------------------------------------------------------
 // Ecosystem specs: base names must match `db_cli.default_ecosystems`
-// exactly (the same list a plain `z2 db update` with no `--ecosystems`
+// exactly (the same list a plain `swivy db update` with no `--ecosystems`
 // override fetches). Weights are deliberately near-equal rather than
 // mimicking OSV.dev's real skew (design.md §10.2: Red Hat/Debian/Ubuntu/
 // SUSE dominate the real corpus): `db/update.zig`'s S1+S2 fan-out is one
@@ -135,7 +135,7 @@ const eco_specs = [_]EcoSpec{
     .{ .base = "crates.io", .weight = 1.0 / 9.0, .variants = &.{"crates.io"}, .kind = .semver },
 };
 
-fn ecosystemEnum(base: []const u8) z2.types.Ecosystem {
+fn ecosystemEnum(base: []const u8) swivy.types.Ecosystem {
     if (std.mem.eql(u8, base, "Alpine")) return .alpine;
     if (std.mem.eql(u8, base, "Debian")) return .debian;
     if (std.mem.eql(u8, base, "Red Hat")) return .rpm;
@@ -211,7 +211,7 @@ fn genAdvisoryJson(
 /// inventory can deliberately mix hits and misses (design.md §10.4: "hit
 /// ratio controllable").
 const InventorySample = struct {
-    ecosystem: z2.types.Ecosystem,
+    ecosystem: swivy.types.Ecosystem,
     name: []const u8,
     vulnerable_version: []const u8,
     fixed_version: []const u8,
@@ -263,7 +263,7 @@ fn generateCorpus(gpa: std.mem.Allocator, total_advisories: u64, seed: u64) !Cor
         assigned += count;
 
         const pool_size: u64 = @max(50, count / 4);
-        var entries: std.ArrayList(z2.db_zipcd.ZipEntrySource) = .empty;
+        var entries: std.ArrayList(swivy.db_zipcd.ZipEntrySource) = .empty;
         try entries.ensureTotalCapacity(gpa, count);
 
         var j: u64 = 0;
@@ -322,7 +322,7 @@ fn generateCorpus(gpa: std.mem.Allocator, total_advisories: u64, seed: u64) !Cor
             }
         }
 
-        const zip_bytes = try z2.db_zipcd.buildZip(gpa, entries.items);
+        const zip_bytes = try swivy.db_zipcd.buildZip(gpa, entries.items);
         const digest = std.hash.XxHash3.hash(0x5A32_C0DE, zip_bytes[0..@min(zip_bytes.len, 4096)]);
         const etag = try std.fmt.allocPrint(gpa, "\"synth-{x:0>16}-{d}\"", .{ digest, zip_bytes.len });
         try zips.append(gpa, .{
@@ -526,7 +526,7 @@ fn runDbUpdate(
     arena: std.mem.Allocator,
     gpa: std.mem.Allocator,
     io: Io,
-    z2_bin: []const u8,
+    swivy_bin: []const u8,
     db_dir: []const u8,
     base_url: []const u8,
     cores: u32,
@@ -538,8 +538,8 @@ fn runDbUpdate(
     const parallel_str = try std.fmt.bufPrint(&parallel_buf, "{d}", .{cores});
 
     const argv = [_][]const u8{
-        "taskset",   "-c",   cpu_range,    z2_bin,   "db",         "update",
-        "--db-dir",  db_dir, "--base-url", base_url, "--parallel", parallel_str,
+        "taskset",   "-c",   cpu_range,    swivy_bin, "db",         "update",
+        "--db-dir",  db_dir, "--base-url", base_url,  "--parallel", parallel_str,
         "--timings",
     };
     const out = try runMeasured(gpa, io, &argv);
@@ -611,7 +611,7 @@ fn runMatchBench(
     var prng = std.Random.DefaultPrng.init(seed ^ 0xC0FFEE);
     const rng = prng.random();
 
-    const packages = try gpa.alloc(z2.types.Package, inventory_size);
+    const packages = try gpa.alloc(swivy.types.Package, inventory_size);
     defer gpa.free(packages);
     for (packages, 0..) |*p, i| {
         const sample = pool[rng.intRangeLessThan(usize, 0, pool.len)];
@@ -627,11 +627,11 @@ fn runMatchBench(
     // subsequent calls are the actually-warm figure), close.
     var warm_ns: u64 = 0;
     {
-        var db = try z2.db_reader.open(gpa, io, db_dir, .{});
+        var db = try swivy.db_reader.open(gpa, io, db_dir, .{});
         defer db.close();
 
         var arena_instance: std.heap.ArenaAllocator = .init(gpa);
-        _ = try z2.db_match.match(arena_instance.allocator(), gpa, io, &db, packages, null, .{});
+        _ = try swivy.db_match.match(arena_instance.allocator(), gpa, io, &db, packages, null, .{});
         arena_instance.deinit();
 
         const iterations = 10;
@@ -641,7 +641,7 @@ fn runMatchBench(
             var a2: std.heap.ArenaAllocator = .init(gpa);
             defer a2.deinit();
             const t0 = Io.Clock.awake.now(io);
-            const result = try z2.db_match.match(a2.allocator(), gpa, io, &db, packages, null, .{});
+            const result = try swivy.db_match.match(a2.allocator(), gpa, io, &db, packages, null, .{});
             const t1 = Io.Clock.awake.now(io);
             total += @intCast(@max(t0.durationTo(t1).nanoseconds, 0));
             findings = result.findings.len;
@@ -653,20 +653,20 @@ fn runMatchBench(
         // and match once more before anything else re-warms it.
         var db_root = try Io.Dir.cwd().openDir(io, db_dir, .{ .iterate = true });
         defer db_root.close(io);
-        var gen_buf: [z2.db_current.gen_dir_name_len]u8 = undefined;
-        var gen_dir = try db_root.openDir(io, z2.db_current.formatGenDir(&gen_buf, db.generation), .{ .iterate = true });
+        var gen_buf: [swivy.db_current.gen_dir_name_len]u8 = undefined;
+        var gen_dir = try db_root.openDir(io, swivy.db_current.formatGenDir(&gen_buf, db.generation), .{ .iterate = true });
         defer gen_dir.close(io);
         dropCache(io, gen_dir);
     }
 
     var cold_ns: u64 = 0;
     {
-        var db = try z2.db_reader.open(gpa, io, db_dir, .{});
+        var db = try swivy.db_reader.open(gpa, io, db_dir, .{});
         defer db.close();
         var a2: std.heap.ArenaAllocator = .init(gpa);
         defer a2.deinit();
         const t0 = Io.Clock.awake.now(io);
-        const result = try z2.db_match.match(a2.allocator(), gpa, io, &db, packages, null, .{});
+        const result = try swivy.db_match.match(a2.allocator(), gpa, io, &db, packages, null, .{});
         const t1 = Io.Clock.awake.now(io);
         cold_ns = @intCast(@max(t0.durationTo(t1).nanoseconds, 0));
         return .{ .warm_ns = warm_ns, .cold_ns = cold_ns, .findings = result.findings.len };
@@ -691,8 +691,8 @@ pub fn main(init: std.process.Init) !void {
         else => return err,
     };
 
-    Io.Dir.cwd().access(io, opts.z2, .{}) catch {
-        std.debug.print("z2 binary not found: {s} (run `zig build` first, or pass --z2)\n", .{opts.z2});
+    Io.Dir.cwd().access(io, opts.swivy, .{}) catch {
+        std.debug.print("swivy binary not found: {s} (run `zig build` first, or pass --swivy)\n", .{opts.swivy});
         std.process.exit(2);
     };
     const nproc = std.Thread.getCpuCount() catch 1;
@@ -717,15 +717,15 @@ pub fn main(init: std.process.Init) !void {
     Io.Dir.cwd().deleteTree(io, opts.db_dir_b) catch {};
 
     std.debug.print("\n--- run 1: fresh, 1 core, db-dir={s} ---\n", .{opts.db_dir_a});
-    const run1 = try runDbUpdate(arena, gpa, io, opts.z2, opts.db_dir_a, srv.base_url, 1, "1-core fresh");
+    const run1 = try runDbUpdate(arena, gpa, io, opts.swivy, opts.db_dir_a, srv.base_url, 1, "1-core fresh");
     std.debug.print("  wall={d}ms max_rss={?d}kB timings={?any}\n", .{ run1.wall_ns / std.time.ns_per_ms, run1.max_rss_kb, run1.timings });
 
     std.debug.print("\n--- run 2: fresh, {d} cores, db-dir={s} ---\n", .{ hi_cores, opts.db_dir_b });
-    const run2 = try runDbUpdate(arena, gpa, io, opts.z2, opts.db_dir_b, srv.base_url, hi_cores, "N-core fresh");
+    const run2 = try runDbUpdate(arena, gpa, io, opts.swivy, opts.db_dir_b, srv.base_url, hi_cores, "N-core fresh");
     std.debug.print("  wall={d}ms max_rss={?d}kB timings={?any}\n", .{ run2.wall_ns / std.time.ns_per_ms, run2.max_rss_kb, run2.timings });
 
     std.debug.print("\n--- run 3: unchanged, {d} cores, db-dir={s} (same dir as run 2) ---\n", .{ hi_cores, opts.db_dir_b });
-    const run3 = try runDbUpdate(arena, gpa, io, opts.z2, opts.db_dir_b, srv.base_url, hi_cores, "N-core unchanged");
+    const run3 = try runDbUpdate(arena, gpa, io, opts.swivy, opts.db_dir_b, srv.base_url, hi_cores, "N-core unchanged");
     std.debug.print("  wall={d}ms max_rss={?d}kB timings={?any}\n", .{ run3.wall_ns / std.time.ns_per_ms, run3.max_rss_kb, run3.timings });
 
     try srv.finish(io);
@@ -811,8 +811,8 @@ fn parseArgs(args: []const [:0]const u8) !Options {
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
-        if (std.mem.eql(u8, arg, "--z2")) {
-            opts.z2 = try nextArg(args, &i);
+        if (std.mem.eql(u8, arg, "--swivy")) {
+            opts.swivy = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--advisories")) {
             opts.advisories = std.fmt.parseInt(u64, try nextArg(args, &i), 10) catch return fail("invalid --advisories\n", .{});
         } else if (std.mem.eql(u8, arg, "--seed")) {

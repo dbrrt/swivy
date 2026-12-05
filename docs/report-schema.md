@@ -1,6 +1,6 @@
 # JSON report schema
 
-z2's `--format json` output is a versioned contract (Constitution V,
+swivy's `--format json` output is a versioned contract (Constitution V,
 spec 006 FR-002). This document describes every `schema_version` and the
 compatibility rule that governs how the shape may change over time.
 
@@ -19,7 +19,7 @@ removed or repurposed:
 A change that would remove or repurpose a field is a **breaking** change:
 it MUST bump `schema_version` to a new major integer and MUST be called
 out in `CLAUDE.md`. Consumers should treat unknown keys as forward-compat
-noise to ignore (z2's own tests parse reports with
+noise to ignore (swivy's own tests parse reports with
 `.ignore_unknown_fields = true` for exactly this reason) and MUST NOT
 assume a field absent from the JSON is `null`/zero unless this document
 says so — some are omitted entirely (e.g. `timings`) rather than emitted
@@ -85,7 +85,7 @@ is unchanged; version 2 only *adds* keys.
 
 | Key       | Type                  | Notes |
 |-----------|-----------------------|-------|
-| `ignored` | array of `IgnoredFinding` | **Present only when at least one `.z2ignore`/`--ignorefile` rule actually suppressed something** (`ignored.length > 0`); omitted entirely otherwise — same "absent, not an empty array" convention as `timings`. |
+| `ignored` | array of `IgnoredFinding` | **Present only when at least one `.swivyignore`/`--ignorefile` rule actually suppressed something** (`ignored.length > 0`); omitted entirely otherwise — same "absent, not an empty array" convention as `timings`. |
 
 `IgnoredFinding`:
 
@@ -93,7 +93,7 @@ is unchanged; version 2 only *adds* keys.
 |-----------|-------------------|-------|
 | `id`      | string            | The suppressed vulnerability's id (post primary-id selection). |
 | `package` | `{name, version}` | The finding's package; only these two fields, not the full `Package` object. |
-| `reason`  | string            | The matching `.z2ignore` line's own `reason=` text, or `""` when the line gave none. **Never** the literal string `"ignorefile"`, `"severity"` or `"unfixed"` — see the note below. |
+| `reason`  | string            | The matching `.swivyignore` line's own `reason=` text, or `""` when the line gave none. **Never** the literal string `"ignorefile"`, `"severity"` or `"unfixed"` — see the note below. |
 
 One entry per suppressed *vulnerability* (a finding whose several vulns
 are all separately ignorefile-matched yields one `IgnoredFinding` per
@@ -167,7 +167,7 @@ Spec 006's Acceptance Scenario US1-1 ("distro-specific severity from the
 ecosystem is preferred when present") is now implemented identically on
 both paths: the **online** path (`src/osv.zig`'s `buildVulnerability`)
 and the **local-db** path (`src/db/partition.zig`'s `pickCvss`, run once
-at `z2 db update` ingest time) both prefer a co-present
+at `swivy db update` ingest time) both prefer a co-present
 `database_specific.severity` over a CVSS-derived class, falling back to
 the best available CVSS v3/v4 class only when `database_specific.severity`
 is absent or doesn't parse to a known bucket. (Previously `pickCvss` — a
@@ -180,8 +180,8 @@ whichever `severity_class`/`severity_source` a shard already committed to
 at build time and cannot recover the discarded alternative (the shard
 format stores only the winning class, not both signals), so this fix does
 not retroactively correct any database built before it. Any local
-database built with a pre-fix `z2` binary must be rebuilt with
-`z2 db update` to pick up the corrected classification; there is no
+database built with a pre-fix `swivy` binary must be rebuilt with
+`swivy db update` to pick up the corrected classification; there is no
 read-time way to fix already-built shards.
 
 ### Resolved: `fixed_version` is now populated on the online path (spec 006 T018)
@@ -252,7 +252,7 @@ the same data through `--format cyclonedx`.
 
 | Key                | Type              | Notes |
 |--------------------|-------------------|-------|
-| `bytes_downloaded` | integer or `null` | Compressed layer bytes a registry pull consumed (zocker's per-layer `LayerResult.bytes`, summed after the pull). A layer answered from z2's layer cache is skipped before any blob request (spec 008 T010) and counts 0, so a fully cached image reads 0. `null` for a `--tar`/`--oci-layout`/`--from docker` scan, which downloads nothing. Only present with `--timings`, like every other `Timings` field. The live benchmark (`just bench-live`) records it as "bytes downloaded". |
+| `bytes_downloaded` | integer or `null` | Compressed layer bytes a registry pull consumed (zocker's per-layer `LayerResult.bytes`, summed after the pull). A layer answered from swivy's layer cache is skipped before any blob request (spec 008 T010) and counts 0, so a fully cached image reads 0. `null` for a `--tar`/`--oci-layout`/`--from docker` scan, which downloads nothing. Only present with `--timings`, like every other `Timings` field. The live benchmark (`just bench-live`) records it as "bytes downloaded". |
 
 ## schema_version 2 additions (spec 009, filesystem/repo/SBOM scan targets)
 
@@ -280,5 +280,5 @@ Still version 2: additive.
 are separate, independently-versioned output formats (their own schemas
 own their own compatibility, not `schema_version`) — see spec 006 User
 Story 3 and `src/report/sarif.zig`/`src/report/cyclonedx.zig` (T009-T010).
-They are out of scope for this document, which covers only z2's native
+They are out of scope for this document, which covers only swivy's native
 `--format json` report.

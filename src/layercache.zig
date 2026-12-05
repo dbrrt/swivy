@@ -9,7 +9,7 @@
 //!
 //! `<layers_dir>/<algo>/<hex>` for a `<algo>:<hex>` digest (mirrors the
 //! registry's own blob-store layout), where `layers_dir` is
-//! `$XDG_CACHE_HOME/z2/layers` when set, else `~/.cache/z2/layers`
+//! `$XDG_CACHE_HOME/swivy/layers` when set, else `~/.cache/swivy/layers`
 //! (`resolveLayersDir`).
 //!
 //! ## Format
@@ -100,8 +100,8 @@ const magic = "z2lc";
 /// before spec 005 introduced `--scanners`/`--skip-dirs`/`--skip-files` —
 /// options that change what a `MetadataSink` walking the *same* layer
 /// bytes classifies) would let a hit written under one options combination
-/// answer a lookup made under a different one: e.g. a plain `z2 scan`
-/// caches every language package it finds, then a later `z2 scan
+/// answer a lookup made under a different one: e.g. a plain `swivy scan`
+/// caches every language package it finds, then a later `swivy scan
 /// --scanners os` on the same image hits that same cache entry and returns
 /// the full package set anyway, `--scanners os` never actually taking
 /// effect; the reverse (a `--scanners os` scan run first) poisons the
@@ -148,16 +148,16 @@ pub fn cacheKey(
     return std.fmt.allocPrint(arena, "{s}-opts{x}", .{ digest, hash });
 }
 
-/// `$XDG_CACHE_HOME/z2/layers`, or `~/.cache/z2/layers` when
+/// `$XDG_CACHE_HOME/swivy/layers`, or `~/.cache/swivy/layers` when
 /// `XDG_CACHE_HOME` is unset or empty. Returns `error.NoHomeDir` only in
 /// the fallback case when `HOME` is also unset — callers (`main.zig`) treat
 /// that as "caching disabled", not a fatal error.
 pub fn resolveLayersDir(arena: std.mem.Allocator, environ_map: *const std.process.Environ.Map) ![]const u8 {
     if (environ_map.get("XDG_CACHE_HOME")) |xdg| {
-        if (xdg.len > 0) return std.fs.path.join(arena, &.{ xdg, "z2", "layers" });
+        if (xdg.len > 0) return std.fs.path.join(arena, &.{ xdg, "swivy", "layers" });
     }
     const home = environ_map.get("HOME") orelse return error.NoHomeDir;
-    return std.fs.path.join(arena, &.{ home, ".cache", "z2", "layers" });
+    return std.fs.path.join(arena, &.{ home, ".cache", "swivy", "layers" });
 }
 
 /// `<layers_dir>/<algo>/<hex>` for a `<algo>:<hex>` digest string.
@@ -631,7 +631,7 @@ test "load treats a bumped format version as a miss, not an error (spec 003 US3 
     try write(io, layers_dir, digest, &slot, scratch_state.allocator());
 
     // Flip the on-disk version field to something `format_version` will
-    // never equal, in place — simulating a file written by a future z2.
+    // never equal, in place — simulating a file written by a future swivy.
     const path = try entryPath(arena, layers_dir, digest);
     {
         const file = try Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write });
@@ -715,7 +715,7 @@ test "resolveLayersDir prefers XDG_CACHE_HOME over HOME" {
     defer env.deinit();
     try env.put("XDG_CACHE_HOME", "/xdg-cache");
     try env.put("HOME", "/home/someone");
-    try testing.expectEqualStrings("/xdg-cache/z2/layers", try resolveLayersDir(arena, &env));
+    try testing.expectEqualStrings("/xdg-cache/swivy/layers", try resolveLayersDir(arena, &env));
 }
 
 test "resolveLayersDir falls back to HOME/.cache when XDG_CACHE_HOME is unset" {
@@ -727,7 +727,7 @@ test "resolveLayersDir falls back to HOME/.cache when XDG_CACHE_HOME is unset" {
     var env: std.process.Environ.Map = .init(gpa);
     defer env.deinit();
     try env.put("HOME", "/home/someone");
-    try testing.expectEqualStrings("/home/someone/.cache/z2/layers", try resolveLayersDir(arena, &env));
+    try testing.expectEqualStrings("/home/someone/.cache/swivy/layers", try resolveLayersDir(arena, &env));
 }
 
 test "gc on a missing layers_dir is a no-op" {
@@ -739,7 +739,7 @@ test "gc on a missing layers_dir is a no-op" {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
 
-    const result = try gc(arena_state.allocator(), io, "/does/not/exist/z2-layers-gc-test", 1);
+    const result = try gc(arena_state.allocator(), io, "/does/not/exist/swivy-layers-gc-test", 1);
     try testing.expectEqual(GcResult{}, result);
 }
 

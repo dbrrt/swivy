@@ -11,9 +11,9 @@
 //! ```
 //! index.json                       generations[] + key_id (see `Index`)
 //! index.sig                        64-byte Ed25519 signature over index.json's exact bytes
-//! gen-<seq>/MANIFEST.z2m           the packed generation's manifest, verbatim
+//! gen-<seq>/MANIFEST.swivym           the packed generation's manifest, verbatim
 //! gen-<seq>/MANIFEST.sig           64-byte Ed25519 signature ++ 32 B × shard_count
-//! shards/<body_blake3 hex>.z2s     one immutable shard file per distinct body hash
+//! shards/<body_blake3 hex>.swivys     one immutable shard file per distinct body hash
 //! ```
 //!
 //! Index signing (wave 8 follow-up F003). `index.json` picks which
@@ -86,13 +86,13 @@
 //! `BASE_ECO.zent_len`, zeroed because the mirror carries no `entries.zent`
 //! tables) and publishes that. The shards are byte-identical to the publisher's, so a later
 //! `db update` against OSV.dev carries them forward like any local build.
-//! The provenance lives in a `SOURCE` sidecar next to `MANIFEST.z2m`
+//! The provenance lives in a `SOURCE` sidecar next to `MANIFEST.swivym`
 //! (`db status` prints it): the manifest header has no free string field
 //! and `format.zig` is out of this wave's scope.
 //!
 //! Every download task owns its slot and its `.part` file exclusively; the
 //! parent verifies and links after `await` (Constitution II). Partial
-//! downloads live in `cache/mirror/<hash>.z2s.part` so a rerun resumes them
+//! downloads live in `cache/mirror/<hash>.swivys.part` so a rerun resumes them
 //! with `Range` (design.md §8.2's pattern, as `fetch.zig` does for zips).
 
 const std = @import("std");
@@ -108,7 +108,7 @@ pub const index_name = "index.json";
 /// Detached Ed25519 signature over `index.json`'s exact bytes (spec 008
 /// F003 follow-up). Sibling file, same shape as `MANIFEST.sig`.
 pub const index_sig_name = "index.sig";
-pub const manifest_name = "MANIFEST.z2m";
+pub const manifest_name = "MANIFEST.swivym";
 pub const sig_name = "MANIFEST.sig";
 pub const shards_dir_name = "shards";
 /// Provenance sidecar written into an installed generation directory.
@@ -127,13 +127,13 @@ pub const seed_len = Ed25519.KeyPair.seed_length;
 /// Built-in mirror public key (spec 008 FR-003's "a built-in default that
 /// the maintainer can rotate"), as 64 lowercase hex characters. `null`
 /// until the project publishes an official mirror: `db update --mirror`
-/// then needs `--mirror-key`, `Z2_MIRROR_KEY` or `--insecure-mirror`.
+/// then needs `--mirror-key`, `SWIVY_MIRROR_KEY` or `--insecure-mirror`.
 pub const default_public_key_hex: ?[]const u8 = null;
 
 /// First line of a `db keygen` secret-key file; the second line is the
 /// 32-byte Ed25519 seed as hex (std's own advice: store the seed and
 /// regenerate the key pair deterministically).
-pub const secret_key_file_tag = "z2-mirror-ed25519-seed-v1";
+pub const secret_key_file_tag = "swivy-mirror-ed25519-seed-v1";
 
 const stream_buffer_len = 256 * 1024;
 const max_attempts = 3;
@@ -155,7 +155,7 @@ pub const IndexGeneration = struct {
     built_unix: u64,
     format_major: u8,
     format_minor: u16,
-    /// 64 lowercase hex chars: BLAKE3-256 of the whole `MANIFEST.z2m`.
+    /// 64 lowercase hex chars: BLAKE3-256 of the whole `MANIFEST.swivym`.
     manifest_blake3: []const u8,
     manifest_len: u64,
     shard_count: u32,
@@ -228,17 +228,17 @@ fn ecoSlug(buf: []u8, name: []const u8) []const u8 {
     return buf[0..name.len];
 }
 
-const shard_file_name_len = 12;
+const shard_file_name_len = 16;
 
 fn shardFileName(buf: *[shard_file_name_len]u8, idx: u16) []const u8 {
-    return std.fmt.bufPrint(buf, "s{d:0>3}.z2s", .{idx}) catch unreachable;
+    return std.fmt.bufPrint(buf, "s{d:0>3}.swivys", .{idx}) catch unreachable;
 }
 
-const mirror_shard_name_len = 64 + ".z2s".len;
+const mirror_shard_name_len = 64 + ".swivys".len;
 
 fn mirrorShardName(buf: *[mirror_shard_name_len]u8, body_blake3: [32]u8) []const u8 {
     const hex = std.fmt.bytesToHex(body_blake3, .lower);
-    return std.fmt.bufPrint(buf, "{s}.z2s", .{&hex}) catch unreachable;
+    return std.fmt.bufPrint(buf, "{s}.swivys", .{&hex}) catch unreachable;
 }
 
 fn readManifestBytes(gpa: std.mem.Allocator, io: Io, gen_dir: Io.Dir) ![]align(@alignOf(format.ManifestHeader)) u8 {
@@ -437,8 +437,8 @@ pub const PackResult = struct {
 };
 
 /// Packs `db_dir`'s current generation into `out_dir` (spec 008 US2):
-/// `gen-<seq>/MANIFEST.z2m` (verbatim), `gen-<seq>/MANIFEST.sig`, every
-/// shard as `shards/<body_blake3>.z2s` (hard-linked, copy fallback;
+/// `gen-<seq>/MANIFEST.swivym` (verbatim), `gen-<seq>/MANIFEST.sig`, every
+/// shard as `shards/<body_blake3>.swivys` (hard-linked, copy fallback;
 /// skipped when already present with the right length) and an updated
 /// `index.json` (existing entries kept, this generation's replaced or
 /// added, sorted by `seq`). Refuses (`error.CorruptShard`) to ship a local
@@ -961,7 +961,7 @@ pub fn install(gpa: std.mem.Allocator, io: Io, mirror: []const u8, db_dir: Io.Di
         }
     }
     if (skipped_newer) |seq| {
-        std.log.warn("db mirror: generation {d} needs a newer z2 (database format major > {d}); skipping it — upgrade z2 to install it", .{ seq, format.format_major });
+        std.log.warn("db mirror: generation {d} needs a newer swivy (database format major > {d}); skipping it — upgrade swivy to install it", .{ seq, format.format_major });
     }
     const entry = chosen orelse return error.NoCompatibleGeneration;
     if (entry.manifest_blake3.len != 64) return error.IndexCorrupt;
@@ -975,7 +975,7 @@ pub fn install(gpa: std.mem.Allocator, io: Io, mirror: []const u8, db_dir: Io.Di
     // 2. Writer lock, local rollback state (spec 008 F003). The persisted
     // per-mirror high-water mark is checked here, before anything about
     // the chosen generation's *contents* is fetched: a rollback attempt
-    // costs nothing beyond the index this z2 already verified.
+    // costs nothing beyond the index this swivy already verified.
     const lock = try publish.acquireUpdateLock(io, db_dir);
     defer publish.releaseUpdateLock(io, lock);
 
@@ -1061,7 +1061,7 @@ pub fn install(gpa: std.mem.Allocator, io: Io, mirror: []const u8, db_dir: Io.Di
         m.header.name_norm_version != format.current_name_norm_version or
         m.header.encoders_version != format.current_encoders_version)
     {
-        std.log.warn("db mirror: generation {d} was built with encoding identity (hash_algo={d}, name_norm_version={d}, encoders_version={d}); this z2 uses ({d}, {d}, {d})", .{
+        std.log.warn("db mirror: generation {d} was built with encoding identity (hash_algo={d}, name_norm_version={d}, encoders_version={d}); this swivy uses ({d}, {d}, {d})", .{
             entry.seq,                   m.header.hash_algo,               m.header.name_norm_version,      m.header.encoders_version,
             format.hash_algo_xxhash3_64, format.current_name_norm_version, format.current_encoders_version,
         });
@@ -1207,7 +1207,7 @@ pub fn install(gpa: std.mem.Allocator, io: Io, mirror: []const u8, db_dir: Io.Di
         .hash_algo = m.header.hash_algo,
         .name_norm_version = m.header.name_norm_version,
         .encoders_version = m.header.encoders_version,
-        .z2_version = m.header.z2_version,
+        .swivy_version = m.header.swivy_version,
         .sub_bucket_bits = m.header.sub_bucket_bits,
         .total_advisories = m.header.total_advisories,
         .total_packages = m.header.total_packages,
@@ -1405,7 +1405,7 @@ test "pack then install from a directory mirror: layout, byte-identical shards, 
     try testing.expectEqual(format.format_major, index.generations[0].format_major);
     try testing.expectEqual(@as(u32, 2), index.generations[0].shard_count);
     try testing.expectEqualStrings(&keyId(key_pair.public_key), index.key_id);
-    try mirror_tmp.dir.access(io, "gen-0000000000000001/MANIFEST.z2m", .{});
+    try mirror_tmp.dir.access(io, "gen-0000000000000001/MANIFEST.swivym", .{});
     const sig_stat = try mirror_tmp.dir.statFile(io, "gen-0000000000000001/MANIFEST.sig", .{});
     try testing.expectEqual(@as(u64, signature_len + 2 * 32), sig_stat.size);
     {
@@ -1414,7 +1414,7 @@ test "pack then install from a directory mirror: layout, byte-identical shards, 
         var it = shards.iterate();
         var n: usize = 0;
         while (try it.next(io)) |e| {
-            try testing.expect(std.mem.endsWith(u8, e.name, ".z2s"));
+            try testing.expect(std.mem.endsWith(u8, e.name, ".swivys"));
             try testing.expectEqual(@as(usize, 64 + 4), e.name.len);
             n += 1;
         }
@@ -1513,7 +1513,7 @@ test "install: shards already held locally are hard-linked, only changed ones ar
             defer g1.close(io);
             var d2 = try claimed.dir.createDirPathOpen(io, "Debian", .{});
             defer d2.close(io);
-            try g1.hardLink("s000.z2s", d2, "s000.z2s", io, .{});
+            try g1.hardLink("s000.swivys", d2, "s000.swivys", io, .{});
         }
         const built = try testutil.buildShard(gpa, .{
             .base_eco_id = 1,
@@ -1534,7 +1534,7 @@ test "install: shards already held locally are hard-linked, only changed ones ar
         {
             var p2 = try claimed.dir.createDirPathOpen(io, "PyPI", .{});
             defer p2.close(io);
-            try p2.writeFile(io, .{ .sub_path = "s000.z2s", .data = built.bytes });
+            try p2.writeFile(io, .{ .sub_path = "s000.swivys", .data = built.bytes });
         }
         const debian_row = m1.shards[m1.base_ecos[0].shard_first];
         const manifest2 = try publish.buildManifestBytes(gpa, .{

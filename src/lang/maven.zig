@@ -150,7 +150,7 @@ fn basename(p: []const u8) []const u8 {
 /// end-of-central-directory record signature in `data` and reads the fixed
 /// fields that follow it. `null` (not an error) when the signature isn't
 /// present at all, or the record would run past `data.len` — either way,
-/// "not a zip file z2 can make sense of", handled the same as any other
+/// "not a zip file swivy can make sense of", handled the same as any other
 /// malformed input this file tolerates.
 fn findEndRecord(data: []const u8) ?zip.EndRecord {
     const pos = std.mem.lastIndexOf(u8, data, &zip.end_record_sig) orelse return null;

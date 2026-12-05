@@ -1,6 +1,6 @@
-# bench — z2 benchmark harness
+# bench — swivy benchmark harness
 
-Reproducible wall-time, CPU-time and peak-RSS measurements of z2 (and Trivy,
+Reproducible wall-time, CPU-time and peak-RSS measurements of swivy (and Trivy,
 when installed) over a manifest of `docker save` tarballs, plus a budget check
 that CI runs on every pull request. Spec: `specs/002-benchmark-harness/`.
 
@@ -14,8 +14,8 @@ just bench-check                    # what CI runs: ci set, 3 iterations, budget
 zig build bench -- --help           # all options
 ```
 
-`just bench` builds z2 and the harness in ReleaseFast and runs
-`zig-out/bin/bench`. Without `-Doptimize=ReleaseFast` you measure a Debug z2,
+`just bench` builds swivy and the harness in ReleaseFast and runs
+`zig-out/bin/bench`. Without `-Doptimize=ReleaseFast` you measure a Debug swivy,
 which is meaningless for budgets.
 
 ## What is measured
@@ -25,7 +25,7 @@ For each image in the chosen set and each tool, the harness spawns the tool
 
 | tool  | command                                                                                |
 |-------|----------------------------------------------------------------------------------------|
-| z2    | `<z2> scan --tar <path> --format json --offline [--timings]`                           |
+| swivy    | `<swivy> scan --tar <path> --format json --offline [--timings]`                           |
 | trivy | `trivy image --input <path> --skip-db-update --format json --offline-scan`             |
 
 Per iteration it records:
@@ -34,17 +34,17 @@ Per iteration it records:
 - `user_ns`, `sys_ns`, `max_rss_kb`: from the child's `rusage`
   (`std.process.Child` with `request_resource_usage_statistics`); `null`
   where the platform does not provide them.
-- `findings`: length of the `findings` array in z2's JSON, or the sum of
+- `findings`: length of the `findings` array in swivy's JSON, or the sum of
   `Results[].Vulnerabilities` in Trivy's JSON.
-- `timings`: z2's per-stage `timings` object when `--timings` is passed and
+- `timings`: swivy's per-stage `timings` object when `--timings` is passed and
   the binary emits it (`manifest_ns`, `layers_ns`, `inventory_ns`, `match_ns`,
   `layer_tasks`, `osv_tasks`, `bytes_extracted`).
 
-Per metric it reports **median** (the gated statistic), min and max. z2 exits 1
-when findings exist; the harness treats exit codes 0 and 1 as a successful z2
+Per metric it reports **median** (the gated statistic), min and max. swivy exits 1
+when findings exist; the harness treats exit codes 0 and 1 as a successful swivy
 run. Trivy must exit 0. If `trivy` is not on `PATH`, its rows read `n/a`.
 
-`--offline` is the default: z2 skips OSV.dev and Trivy skips every download,
+`--offline` is the default: swivy skips OSV.dev and Trivy skips every download,
 so timings exclude the network. `--online` lets both tools reach their sources
 (Trivy still gets `--skip-db-update`; run `trivy image --download-db-only`
 beforehand so the DB fetch is never inside a timed run).
@@ -56,29 +56,29 @@ registry image. `just bench-live` (`--set live --iterations 3 --db-dir
 bench/parity/db`; extra harness args go straight after the recipe name,
 `just` forwards a `--` literally) measures each one with five tool
 variants instead of the tarball pair, and every variant starts from "the
-image is not on this host", so the registry pull that z2 does inside its
+image is not on this host", so the registry pull that swivy does inside its
 scan is charged to the docker/Trivy side as well. Every variant scans
 `<repo>@<digest>` (the tag is dropped: a digest pins the image by itself,
 and `docker save`/`trivy image` find a digest-pulled image by
-`repo@digest`); every z2 row gets `--format json --timings` plus the same
+`repo@digest`); every swivy row gets `--format json --timings` plus the same
 vulnerability source (`--db-only --db-dir <dir>` with `--db-dir`, else
-`--offline`), so with the parity database z2 matches the way Trivy
-matches against its DB, and exits 0 or 1 like any z2 scan:
+`--offline`), so with the parity database swivy matches the way Trivy
+matches against its DB, and exits 0 or 1 like any swivy scan:
 
 | tool                    | untimed, before each iteration                  | timed (one measurement)                                                              |
 |-------------------------|-------------------------------------------------|--------------------------------------------------------------------------------------|
-| `z2-registry-cold`      | wipe the cache directory                        | `<z2> scan <repo>@<digest> --no-cache ...`                                           |
-| `z2-registry-warm`      | (one untimed priming run before the iterations) | `<z2> scan <repo>@<digest> ...` (cache enabled)                                      |
-| `docker-pull+z2-docker` | `docker rmi <repo>@<digest>`                    | `docker pull <repo>@<digest>` + `<z2> scan <repo>@<digest> --from docker --no-cache ...` |
+| `swivy-registry-cold`      | wipe the cache directory                        | `<swivy> scan <repo>@<digest> --no-cache ...`                                           |
+| `swivy-registry-warm`      | (one untimed priming run before the iterations) | `<swivy> scan <repo>@<digest> ...` (cache enabled)                                      |
+| `docker-pull+swivy-docker` | `docker rmi <repo>@<digest>`                    | `docker pull <repo>@<digest>` + `<swivy> scan <repo>@<digest> --from docker --no-cache ...` |
 | `docker-pull+trivy`     | `docker rmi`, `trivy clean --scan-cache`        | `docker pull <repo>@<digest>` + `trivy image <repo>@<digest> --skip-db-update --format json --offline-scan` |
 | `trivy-warm-pull`       | `trivy clean --scan-cache`                      | `trivy image ...` on the image the last pull left in the daemon                      |
 
 "Cold" means every cache a scan can touch: the registry variants run with
 `XDG_CACHE_HOME`, `XDG_DATA_HOME` and `ZOCKER_ROOT` all pointed at
 `bench/cache/live-cache/<image>/<variant>` (git-ignored, removed after the
-image), which covers z2's layer-metadata cache (`$XDG_CACHE_HOME/z2/layers`)
+image), which covers swivy's layer-metadata cache (`$XDG_CACHE_HOME/swivy/layers`)
 and zocker's blob/token/manifest store (`$ZOCKER_ROOT`, else
-`$XDG_DATA_HOME/zocker`; z2 resolves it from the same variables through
+`$XDG_DATA_HOME/zocker`; swivy resolves it from the same variables through
 `zocker.image_store.init`, so an anonymous Docker Hub token cached by one
 run lands in that directory and nowhere else). The cold variant
 additionally passes `--no-cache` so nothing is written either; the warm
@@ -100,20 +100,20 @@ a second `trivy image` of the same image a cache replay (wave 7 measured
 56 ms cached vs 141 ms cold on alpine, 607 ms vs 4919 ms on golang);
 Trivy's vulnerability DB is left alone (`--skip-db-update`).
 
-Besides wall/CPU/RSS, each z2 sample keeps the `timings` object, and
+Besides wall/CPU/RSS, each swivy sample keeps the `timings` object, and
 `timings.bytes_downloaded` (compressed layer bytes the registry pull
 consumed, summed from zocker's per-layer counters; `null` for the docker
-and tarball variants, which download nothing) is recorded from z2's
+and tarball variants, which download nothing) is recorded from swivy's
 `--timings` output (spec 007 T007, `docs/report-schema.md`). The table
 prints it as `downloaded N bytes` next to `extracted`.
 
 After the table the harness prints the **live summary** and stores it as
 `live` in the results JSON: per image the medians of the five variants,
-the pull alone, `bytes_downloaded`, and the ratios `other side / z2` (so
-`>= 1` means z2 is faster) with their verdicts: `docker-pull+z2-docker /
-z2-registry-cold` against wave 3 SC-001 (`>= 3x`), `docker-pull+trivy /
-z2-registry-cold` against wave 7 SC-003 (`>= 5x`), the same two ratios
-over `z2-registry-warm`, and `trivy-warm-pull / z2-registry-cold` (the
+the pull alone, `bytes_downloaded`, and the ratios `other side / swivy` (so
+`>= 1` means swivy is faster) with their verdicts: `docker-pull+swivy-docker /
+swivy-registry-cold` against wave 3 SC-001 (`>= 3x`), `docker-pull+trivy /
+swivy-registry-cold` against wave 7 SC-003 (`>= 5x`), the same two ratios
+over `swivy-registry-warm`, and `trivy-warm-pull / swivy-registry-cold` (the
 "image already on disk" comparison wave 7 printed, now with Trivy's
 analysis cache cleared). The summary line gives the pass count and the
 median ratio over the images that have one.
@@ -129,7 +129,7 @@ nor fail.
 
 `--mirror <host>` rewrites the registry host of every live ref
 (`docker.io/library/alpine@sha256:…` becomes
-`mirror.gcr.io/library/alpine@sha256:…`) for the z2 and the docker/Trivy
+`mirror.gcr.io/library/alpine@sha256:…`) for the swivy and the docker/Trivy
 side alike. A pull-through cache serves the same content-addressed
 manifest and layers under the same digest, so the comparison stays
 like-for-like while Docker Hub's anonymous pull limit (100 pulls per hour
@@ -137,10 +137,10 @@ per IP, `ratelimit-remaining` on any manifest response) is exhausted;
 what changes is the link to the mirror, so the absolute numbers are not
 comparable with a Hub run. `just bench-live --mirror mirror.gcr.io`.
 
-To see where a registry scan spends its time, run z2 with `ZOCKER_TRACE=1`:
+To see where a registry scan spends its time, run swivy with `ZOCKER_TRACE=1`:
 zocker's pull marks (DNS/connects, token, manifest, per-layer stream
 begin/done) are printed on stderr with microsecond timestamps, exactly as
-`zocker pull` prints them. z2 installs zocker's connection policy
+`zocker pull` prints them. swivy installs zocker's connection policy
 (`zocker.netpolicy`) on the HTTP client it hands to `pullStream`: without
 it Zig's `HostName.connect` races one `connect()` per resolved address (16
 on Docker Hub) and the cancelled losers spin the thread pool — the first
@@ -157,26 +157,26 @@ rate limit bites) and keep them in step with `bench/parity/images.json`.
 
 ### Persisted cache across CI runs (`--persist-cache`)
 
-The live set's `z2-registry-warm` variant primes its own cache with an
+The live set's `swivy-registry-warm` variant primes its own cache with an
 untimed run before every invocation, so on its own it only shows a within-
 process cache hit, never whether a cache a *separate, earlier* process
 left behind is actually reused — which is the real question for a CI
-pipeline that persists `z2`'s layer-metadata cache (`$XDG_CACHE_HOME/z2/
+pipeline that persists `swivy`'s layer-metadata cache (`$XDG_CACHE_HOME/swivy/
 layers`) and zocker's blob/token/manifest store (`$ZOCKER_ROOT`) in its own
 cache mechanism between pipeline runs.
 
-`--persist-cache <dir>` points each image's `z2-registry-cold`/
-`z2-registry-warm` cache at `<dir>/<image>` instead of a scratch directory
+`--persist-cache <dir>` points each image's `swivy-registry-cold`/
+`swivy-registry-warm` cache at `<dir>/<image>` instead of a scratch directory
 deleted at the end of the run, and (only when this flag is given) skips
-`z2-registry-warm`'s own self-priming step, so the numbers reflect exactly
+`swivy-registry-warm`'s own self-priming step, so the numbers reflect exactly
 what was actually left on disk, not what this invocation manufactured:
 
 ```sh
-just bench-live --mirror mirror.gcr.io --persist-cache /var/cache/z2-bench
-just bench-live --mirror mirror.gcr.io --persist-cache /var/cache/z2-bench  # a second, later run
+just bench-live --mirror mirror.gcr.io --persist-cache /var/cache/swivy-bench
+just bench-live --mirror mirror.gcr.io --persist-cache /var/cache/swivy-bench  # a second, later run
 ```
 
-Run 1 (2026-09-27) started from an empty `/tmp/z2-persist-cache`; run 2
+Run 1 (2026-09-27) started from an empty `/tmp/swivy-persist-cache`; run 2
 pointed at the same, now-populated directory, simulating two separate CI
 pipeline runs sharing a persisted cache:
 
@@ -193,29 +193,29 @@ separate process invocation left behind is reused exactly the way an
 in-run "warm" measurement always was, proving the mechanism actually
 works across process boundaries (not just within one benchmark run,
 where that could plausibly be an artifact of shared OS page cache or a
-still-warm DNS/TLS session). `z2-registry-cold` (always `--no-cache` by
+still-warm DNS/TLS session). `swivy-registry-cold` (always `--no-cache` by
 design) is unaffected in both runs, as expected — it exists specifically
 to measure the no-cache-at-all case regardless of what's on disk.
 
 Since the layer-metadata cache has no expiry of its own (a changed layer
 gets a new digest automatically, but nothing ever removes an *old* one —
 see `layercache.zig`'s module doc comment), a pipeline that persists this
-directory across runs should also run `z2 cache gc --max-size-mb <n>`
+directory across runs should also run `swivy cache gc --max-size-mb <n>`
 (see `docs/site/src/reference/cli.md`) periodically to keep it bounded.
 
 ### Live results (spec 008 T011, 2026-09-25)
 
 `just bench-live --mirror mirror.gcr.io` on this host (22 CPUs, residential
-uplink, 3 iterations, medians, z2 matching against `bench/parity/db`;
+uplink, 3 iterations, medians, swivy matching against `bench/parity/db`;
 `bench/baseline.json` keeps the full report under `live`, with the wave 7
 run under `live.wave7`). Every variant starts without the image on the
-host, so both sides pay for the same bytes: z2 inside its scan, the other
+host, so both sides pay for the same bytes: swivy inside its scan, the other
 side as `docker pull`. Docker Hub's anonymous limit (100 pulls per hour)
 was exhausted by the day's parity and bench runs, so both sides pulled
 through `mirror.gcr.io` (same digests); the absolute numbers are therefore
 not comparable with the wave 7 Hub run, only the ratios are.
 
-| image | z2-registry-cold | z2-registry-warm | docker-pull+z2-docker (pull / scan) | docker-pull+trivy (pull / scan) | trivy-warm-pull | downloaded | docker/cold (SC-001 >= 3x) | trivy/cold (SC-003 >= 5x) | docker/warm | trivy/warm |
+| image | swivy-registry-cold | swivy-registry-warm | docker-pull+swivy-docker (pull / scan) | docker-pull+trivy (pull / scan) | trivy-warm-pull | downloaded | docker/cold (SC-001 >= 3x) | trivy/cold (SC-003 >= 5x) | docker/warm | trivy/warm |
 |-------|-----------------:|-----------------:|------------------------------------:|--------------------------------:|----------------:|-----------:|------------:|-----------:|-----------:|-----------:|
 | alpine-3.20 | 977 ms | 397 ms | 1737 ms (1665 / 72) | 1727 ms (1598 / 137) | 155 ms | 3.6 MB | 1.78x FAIL | 1.77x FAIL | 4.37x | 4.35x |
 | debian-12-slim | 2966 ms | 325 ms | 4125 ms (3693 / 432) | 4180 ms (3566 / 614) | 600 ms | 28.2 MB | 1.39x FAIL | 1.41x FAIL | 12.71x | 12.88x |
@@ -225,37 +225,37 @@ not comparable with the wave 7 Hub run, only the ratios are.
 
 **Verdict: wave 3 SC-001 and wave 7 SC-003 both fail on every image**
 (SC-001 0/5, median docker/cold 1.32x against 3x; SC-003 0/5, median
-trivy/cold 1.41x against 5x). Like-for-like, z2's registry path is
+trivy/cold 1.41x against 5x). Like-for-like, swivy's registry path is
 faster than pull-then-scan on four images and slower on python, never by
 the required factor. What the numbers say:
 
-- Both sides are bound by the same download. z2's cold scan takes about
+- Both sides are bound by the same download. swivy's cold scan takes about
   as long as `docker pull` alone (alpine 977 vs 1665 ms, debian 2966 vs
   3693, python 3739 vs 2516, node 4976 vs 5372, golang 15383 vs 16543:
   roughly 20 MB/s for golang on either side), and `timings.layers_ns` is
-  95-99% of z2's wall time. z2's advantage is that its extraction and
+  95-99% of swivy's wall time. swivy's advantage is that its extraction and
   inventory overlap the download, so the whole scan-after-pull (72 ms to
-  3.8 s for z2, 137 ms to 4.5 s for Trivy) disappears; a 3x or 5x gap
-  would need z2 to move the same bytes 3-5x faster than the daemon over
+  3.8 s for swivy, 137 ms to 4.5 s for Trivy) disappears; a 3x or 5x gap
+  would need swivy to move the same bytes 3-5x faster than the daemon over
   the same link, which no scanner can do. The two criteria were written
   before wave 7 showed the pull dominating, and measure the link, not
   the scanner.
 - Run to run the pull is noisy (python's docker pull spread 2.3-2.9 s,
-  z2's 3.6-3.9 s; debian's z2 cold max was 5.6 s), so single-image
+  swivy's 3.6-3.9 s; debian's swivy cold max was 5.6 s), so single-image
   ratios move by tens of percent between runs; the medians above come
   from the second full run (the first, discarded, had warm docker pulls:
   see below).
-- Warm, z2 is 4-68x faster than either pull-then-scan: with a primed
-  cache `z2-registry-warm` downloads 0 bytes (`downloaded 0 bytes`: the
+- Warm, swivy is 4-68x faster than either pull-then-scan: with a primed
+  cache `swivy-registry-warm` downloads 0 bytes (`downloaded 0 bytes`: the
   layer cache now skips the fetch, the per-layer skip tracked as wave 8
   T010) and spends ~300 ms on the manifest round trips and the
   cache read, independent of image size.
 - Scan-only, image on disk, both caches cold: `trivy-warm-pull` (analysis
-  cache cleared) against z2's `--from docker` half is 155 vs 72 ms on
+  cache cleared) against swivy's `--from docker` half is 155 vs 72 ms on
   alpine, 600 vs 432 debian, 854 vs 715 python, 1275 vs 1015 node,
-  4537 vs 3763 golang: z2 1.2-2.2x faster, with 3-6x less CPU
+  4537 vs 3763 golang: swivy 1.2-2.2x faster, with 3-6x less CPU
   (user+sys 69 ms-1.0 s vs 216 ms-6.0 s; on the docker path the
-  decompression happens inside dockerd's `docker save` for z2, so its
+  decompression happens inside dockerd's `docker save` for swivy, so its
   share shows up as `sys_ms`). Wave 7's "trivy 56 ms" rows were
   replays of Trivy's analysis cache.
 - `findings` are not one-to-one (debian 40 vs 226, golang 132 vs 8675):
@@ -279,17 +279,17 @@ warns when a real tag still pins the image. And `just` forwards a literal
 --set <name>         set from the manifest to run (default: ci); registry
                      images (live) run only when named explicitly
 --iterations <n>     runs per image and tool (default: 5)
---z2 <path>          z2 binary to measure (default: zig-out/bin/z2)
---offline            z2 --offline, trivy --offline-scan (default)
+--swivy <path>          swivy binary to measure (default: zig-out/bin/swivy)
+--offline            swivy --offline, trivy --offline-scan (default)
 --online             let both tools reach their vulnerability sources
---persist-cache <dir> live set: keep each image's z2-registry-cold/warm
+--persist-cache <dir> live set: keep each image's swivy-registry-cold/warm
                      cache under <dir>/<image> across separate invocations
                      instead of a scratch dir wiped at the end of the run
                      (see "Persisted cache across CI runs" above)
---timings            pass --timings to z2 and record its stage timings
+--timings            pass --timings to swivy and record its stage timings
 --json <path>        results file (default: bench/results/latest.json)
---check <budget>     compare z2 medians to budget ceilings; exit 1 on violation
---db-dir <dir>       measure z2 with `--db-only --db-dir <dir>` instead of --offline
+--check <budget>     compare swivy medians to budget ceilings; exit 1 on violation
+--db-dir <dir>       measure swivy with `--db-only --db-dir <dir>` instead of --offline
 --mirror <host>      live set: pull every registry image from this host (same digest)
 ```
 
@@ -303,10 +303,10 @@ A table on stdout, and a JSON results file (default
   "schema": 3,
   "set": "ci", "iterations": 5, "offline": true, "db_dir": null, "mirror": null,
   "host": { "os": "linux", "arch": "x86_64", "cpu_count": 22, "git_sha": "3c70caa" },
-  "tools": [ { "name": "z2", "path": "zig-out/bin/z2", "available": true, "version": "unknown" },
+  "tools": [ { "name": "swivy", "path": "zig-out/bin/swivy", "available": true, "version": "unknown" },
              { "name": "trivy", "path": "trivy", "available": true, "version": "Version: 0.67.0" } ],
   "images": [ { "name": "alpine", "path": "testdata/alpine/image.tar", "tools": [
-    { "tool": "z2", "available": true,
+    { "tool": "swivy", "available": true,
       "samples": [ { "wall_ns": 1300000, "user_ns": 300000, "sys_ns": 900000,
                      "max_rss_kb": 1292, "findings": 0, "exit_code": 0, "timings": null } ],
       "stats": { "wall_ms": { "median": 1.3, "min": 1.3, "max": 1.4 },
@@ -357,7 +357,7 @@ Any other set name works the same way; pick it with `--set`.
   "images": { "alpine": { "wall_ms": 500, "max_rss_kb": 200000 }, ... } }
 ```
 
-`--check <budget>` compares the **z2 median** of each listed metric to
+`--check <budget>` compares the **swivy median** of each listed metric to
 `ceiling * (1 + tolerance)`; `tolerances.<metric>` overrides the global
 tolerance for one metric. Every violation is printed with the ceiling, the
 tolerated limit, the observed median and the delta over the ceiling, and the
@@ -382,12 +382,12 @@ the `bench-results` artifact.
 
 ## Profiling
 
-`zig build -Dprofile` (or `just build-profile`) builds z2 in ReleaseFast with
-symbols and frame pointers kept, so `perf record -g zig-out/bin/z2 scan ...`
-resolves z2 frames:
+`zig build -Dprofile` (or `just build-profile`) builds swivy in ReleaseFast with
+symbols and frame pointers kept, so `perf record -g zig-out/bin/swivy scan ...`
+resolves swivy frames:
 
 ```sh
 just build-profile
-perf record -g --call-graph fp zig-out/bin/z2 scan --tar bench/cache/python-3.12.tar --offline
+perf record -g --call-graph fp zig-out/bin/swivy scan --tar bench/cache/python-3.12.tar --offline
 perf report
 ```

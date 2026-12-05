@@ -82,7 +82,7 @@ const RangeEvent = struct {
 };
 
 /// One `affected[].ranges[]` entry: `type` is `"ECOSYSTEM"`, `"SEMVER"` or
-/// `"GIT"` (GIT ranges carry no version ordering z2 can compare against and
+/// `"GIT"` (GIT ranges carry no version ordering swivy can compare against and
 /// are skipped, same as `db/partition.zig`'s `dropped_git_ranges`).
 const AffectedRange = struct {
     type: []const u8 = "",

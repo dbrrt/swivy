@@ -1,18 +1,18 @@
 # The local vulnerability database
 
 Every scan without a local database pays one HTTP round trip to OSV.dev
-per 100 packages. z2's local database — internally called **Strata** —
+per 100 packages. swivy's local database — internally called **Strata** —
 removes the network from the hot path entirely: it's an immutable,
 memory-mapped, ecosystem-major index built from OSV.dev's own data, read
 with zero locks, zero atomics, and zero allocation on the match path,
-whether that's hundreds of concurrent tasks inside one z2 process or any
-number of z2 processes on one host — including while another process is
+whether that's hundreds of concurrent tasks inside one swivy process or any
+number of swivy processes on one host — including while another process is
 publishing a new update.
 
 ## Building it
 
 ```sh
-z2 db update
+swivy db update
 ```
 
 downloads OSV.dev's ecosystem dumps, parses them in parallel (one task per
@@ -23,12 +23,12 @@ previous generation fully intact; the next `db update` either resumes or
 cleanly discards the interrupted attempt.
 
 ```sh
-z2 db status    # generation, age, per-ecosystem freshness
-z2 db verify    # recompute every checksum
-z2 db gc        # reclaim old generations
+swivy db status    # generation, age, per-ecosystem freshness
+swivy db verify    # recompute every checksum
+swivy db gc        # reclaim old generations
 ```
 
-Once built, every scan (`z2 scan ...`, no `--offline` needed) uses it
+Once built, every scan (`swivy scan ...`, no `--offline` needed) uses it
 automatically when it's fresh (`--db-max-age`, default 7 days); a stale or
 missing database falls back to querying OSV.dev online with a hint to run
 `db update`. `--db-only` refuses to fall back at all.
@@ -36,9 +36,9 @@ missing database falls back to querying OSV.dev online with a hint to run
 ## A second data source: trivy-db
 
 ```sh
-z2 db update --source osv          # default, unchanged
-z2 db update --source trivy-db     # Trivy's own published database instead
-z2 db update --source both         # both, into the same generation
+swivy db update --source osv          # default, unchanged
+swivy db update --source trivy-db     # Trivy's own published database instead
+swivy db update --source both         # both, into the same generation
 ```
 
 OSV.dev has thin or no coverage for several ecosystems Trivy covers well
@@ -66,7 +66,7 @@ and matches correctly.
 `db status` shows per-source advisory totals and, when the generation
 includes trivy-db data, that artifact's own freshness fields
 (`version`/`updated_at`/`next_update`, from its `metadata.json`) alongside
-z2's own generation timestamp — so a finding's provenance and the
+swivy's own generation timestamp — so a finding's provenance and the
 upstream feed's own age are both visible.
 
 ## Why it's shaped this way
@@ -93,8 +93,8 @@ upstream feed's own age are both visible.
 ## Installing a prebuilt database
 
 ```sh
-z2 db pack --out ./mirror --sign secret.key
-z2 db update --mirror ./mirror                    # or an https:// URL
+swivy db pack --out ./mirror --sign secret.key
+swivy db update --mirror ./mirror                    # or an https:// URL
 ```
 
 `db pack` writes a content-addressed, signed snapshot of the current

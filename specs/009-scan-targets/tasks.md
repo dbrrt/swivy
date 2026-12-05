@@ -16,7 +16,7 @@
 ## Phase 4: US3 `--sbom` (P2)
 - [x] T008 [US3] `src/sbom.zig`: CycloneDX JSON reader (`components[]` → name/version/ecosystem via purl type mapping, matching wave 6's own CycloneDX writer's bom-ref scheme in reverse) and SPDX 2.3 JSON reader (`packages[]`, `externalRefs[]` of type `PACKAGE-MANAGER` for purls); components/packages with no purl or an unsupported purl type are counted as unsupported, not dropped silently.
 - [x] T009 [US3] `src/main.zig`: `--sbom <file>` parses directly to `[]types.Package` (no MetadataSink/walk), feeds the same match/report tail.
-- [x] T010 [P] [US3] Tests: round-trip through z2's own CycloneDX output (scan alpine, write CycloneDX, read it back via `--sbom`, findings equal the original scan's, per spec SC-003); an SPDX fixture with purls matches; unsupported purl types are counted.
+- [x] T010 [P] [US3] Tests: round-trip through swivy's own CycloneDX output (scan alpine, write CycloneDX, read it back via `--sbom`, findings equal the original scan's, per spec SC-003); an SPDX fixture with purls matches; unsupported purl types are counted.
 
 ## Phase 5: Polish
 - [x] T011 `tools/fs_bench.zig` (opt-in, `zig build fs-bench`, never part of `test`/`ci`): generate a synthetic 500k-file tree, walk it with `--parallel 8`, report wall time and peak RSS against SC-002 (<2s, <200MB); report honestly if unmet, same standard as prior waves.
@@ -36,7 +36,7 @@ Verified independently: `--fs` on the extracted alpine fixture is
 byte-identical to `--tar` on the image (SC-001); `--skip-dirs` proven with
 `strace -f` to never touch the excluded subtree, not just filter results
 afterward; a SBOM round-trip with a real, non-empty finding (fixed_version
-included) through z2's own CycloneDX writer and back is lossless (SC-003);
+included) through swivy's own CycloneDX writer and back is lossless (SC-003);
 unsupported SBOM entries (no purl, unrecognised type) are counted, never
 silently dropped; `--repo`'s commit recording matches `git rev-parse HEAD`
 exactly and a `file://` clone's scratch directory is cleaned up afterward.

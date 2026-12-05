@@ -1,11 +1,11 @@
 # Introduction
 
-z2 is a container image vulnerability scanner, built in Zig, with one
+swivy is a container image vulnerability scanner, built in Zig, with one
 overriding design goal: be dramatically faster than [Trivy][trivy] at equal
 or better accuracy, by streaming and parallelizing every stage of a scan
 instead of buffering and matching serially.
 
-On the fixture set this project measures itself against, z2 comes in at
+On the fixture set this project measures itself against, swivy comes in at
 roughly **1.2–2.5 ms** median wall time per image, against Trivy's
 **50–70 ms** — about 30–45x, offline, on the same hardware, same images. Real
 image parity against Trivy is tracked continuously (see
@@ -16,11 +16,11 @@ differences** in package inventory or vulnerability findings against Trivy.
 
 [trivy]: https://github.com/aquasecurity/trivy
 
-## What z2 scans
+## What swivy scans
 
-A single `z2 scan` command accepts six different kinds of target:
+A single `swivy scan` command accepts six different kinds of target:
 
-- a **registry reference** (`z2 scan alpine:3.20`), pulled directly — no
+- a **registry reference** (`swivy scan alpine:3.20`), pulled directly — no
   Docker daemon required;
 - a **`docker save` tarball** (`--tar`), for the daemon-based workflow;
 - an **OCI image layout directory** (`--oci-layout`);
@@ -33,7 +33,7 @@ Every one of these funnels into the same inventory → match → report
 pipeline, so a scan means the same thing regardless of where the bytes
 came from.
 
-## What z2 finds
+## What swivy finds
 
 - **OS packages**: Alpine (apk), Debian/Ubuntu (dpkg, including the
   distroless `status.d` layout), and rpm-family distros (SQLite, ndb, and
@@ -48,7 +48,7 @@ came from.
   built from OSV.dev's own data, or live against the OSV.dev API when no
   local database is present.
 
-## What z2 reports
+## What swivy reports
 
 Findings come with severity (CVSS score and class, distro-specific severity
 preferred when it disagrees with a generic CVSS class), a fixed version
@@ -59,7 +59,7 @@ ignore-file give you a real pass/fail contract for CI.
 
 ## Where to go next
 
-- New to z2? Start with [Building z2](./getting-started/building.md) and
+- New to swivy? Start with [Building swivy](./getting-started/building.md) and
   [Your first scan](./getting-started/first-scan.md).
 - Want to know what it can find? See [Functionality](./functionality/os-packages.md).
 - Curious how it's built, or contributing code? See

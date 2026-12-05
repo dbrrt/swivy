@@ -145,12 +145,12 @@ riskiest body of code; do not shortcut the reference-vector gate)
 
 ## Phase 5: CLI and scanner integration (US1, US4)
 
-- [x] T026 `src/db/cli.zig` + `src/main.zig`: `z2 db update|status|verify|
+- [x] T026 `src/db/cli.zig` + `src/main.zig`: `swivy db update|status|verify|
       gc|rollback` subcommands (design.md §14's FR-009/FR-016 exit codes:
       0 fresh/unchanged, 1 carried-forward-after-failure, 75 lock busy);
-      `z2 db status` prints generation, per-ecosystem freshness/status/
+      `swivy db status` prints generation, per-ecosystem freshness/status/
       data-quality counters (dropped_git_ranges, raw_fallback_rows);
-      `z2 db verify` recomputes every hash/CRC.
+      `swivy db verify` recomputes every hash/CRC.
 - [x] T027 `src/types.zig`, `src/pkgdb.zig`: add `source_name`/
       `source_version` to `Package`; dpkg `Source:` (+ version when
       present) and apk `o:` origin extraction (FR-012). Tests: a dpkg
@@ -160,7 +160,7 @@ riskiest body of code; do not shortcut the reference-vector gate)
       database is present and fresh (`--db-max-age`, default 7 days,
       FR-010); `--db-only` fails clearly with no database; `--online`
       forces the wave-1/3 OSV.dev path; otherwise prefer local, fall back
-      online with a `z2 db update` hint on miss. `--timings` reports which
+      online with a `swivy db update` hint on miss. `--timings` reports which
       base ecosystems fell back online and unresolved-ecosystem/version
       counts (FR-010).
 - [x] T029 [P] Tests: US1 acceptance scenarios 1–3 end-to-end against the
@@ -176,7 +176,7 @@ riskiest body of code; do not shortcut the reference-vector gate)
       comparing local findings to live `querybatch` results (SC-004) —
       also refreshes the parity fixture. Implemented as
       `tools/verify_online.zig` (a dedicated binary, like `bench/`, driving
-      the `z2` CLI only), wired to its own `zig build verify-online` step
+      the `swivy` CLI only), wired to its own `zig build verify-online` step
       in `build.zig`. Run for real against live OSV.dev in this session:
       `db update`/`db verify` succeed and the local-vs-online finding-id
       diff is byte-correct (manually cross-checked against Alpine —
@@ -232,12 +232,12 @@ riskiest body of code; do not shortcut the reference-vector gate)
       OSV.dev — same isolation as `verify-online`/`db-mp-stress`, never part
       of `test`/`ci`). It generates ~100k synthetic OSV-shaped advisories
       across the same 9 base ecosystems `db/cli.zig`'s `default_ecosystems`
-      fetches, packages them into `all.zip`s, and drives three real `z2 db
+      fetches, packages them into `all.zip`s, and drives three real `swivy db
       update` child processes (1-core and N-core via `taskset` CPU-affinity,
       not `--parallel` — that flag only controls S3/S4 shard-count
       *planning*, design.md §8.4, not actual thread-pool width) plus an
       in-process `db/match.zig` benchmark (SC-003) against the resulting
-      database. Also added `bench/main.zig --db-dir <dir>` (measures z2 with
+      database. Also added `bench/main.zig --db-dir <dir>` (measures swivy with
       `--db-only --db-dir <dir>` instead of `--offline`, since `--offline`
       skips Stage 3 — local db included — entirely) and used it to build a
       real local database from `testdata/osv-corpus/` (`bench/fixturedb/`,
@@ -318,11 +318,11 @@ riskiest body of code; do not shortcut the reference-vector gate)
         - **SC-005**: PASS at both sizes. Harness-reported peak at 8
           cores: 100k **140 MB** (was 279 MB), 400k **458 MB** (was
           982 MB) — but the 400k number is the harness's own floor, not
-          z2's: `rusage.maxrss` of a forked child includes the parent's
+          swivy's: `rusage.maxrss` of a forked child includes the parent's
           copy-on-write-shared pages at `fork`, so no child can report
           less than the harness's RSS (122 MB at 100k, 458 MB at 400k,
-          the in-memory corpus). z2's true peak, measured with
-          `/usr/bin/time -v` through a `--z2` wrapper script: 8 cores
+          the in-memory corpus). swivy's true peak, measured with
+          `/usr/bin/time -v` through a `--swivy` wrapper script: 8 cores
           **97 MB at 400k**, 140 MB at 100k; 1 core 83 MB / 28 MB. Per
           stage at 400k (instrumented run): after S1 ~40 MB (compact
           central-directory copies, 72 B/entry), S2 peak +10 MB, S4 peak

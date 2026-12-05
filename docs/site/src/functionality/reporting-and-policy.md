@@ -23,10 +23,10 @@ one-line summary.
 ## Turning findings into a decision
 
 ```sh
-z2 scan myapp:latest \
+swivy scan myapp:latest \
   --severity high,critical \
   --ignore-unfixed \
-  --ignorefile .z2ignore \
+  --ignorefile .swivyignore \
   --exit-code 3
 ```
 
@@ -35,11 +35,11 @@ z2 scan myapp:latest \
 - **`--ignore-unfixed`** — drops findings with no fixed version at all
   (per-finding: a finding survives unless every one of its vulnerabilities
   is unfixed).
-- **`--ignorefile <path>`** (default: `.z2ignore` in the current directory,
+- **`--ignorefile <path>`** (default: `.swivyignore` in the current directory,
   if present) — suppresses specific vulnerability IDs:
 
   ```text
-  # .z2ignore — suppressed indefinitely, until a date, or with a reason
+  # .swivyignore — suppressed indefinitely, until a date, or with a reason
   CVE-2023-1234
   CVE-2023-5678 expiry=2026-01-01
   CVE-2023-9999 reason=accepted risk, see JIRA-123

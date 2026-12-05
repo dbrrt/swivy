@@ -1,4 +1,4 @@
-//! `z2 db update`'s stage orchestration (design.md §8: S0 plan, S1 fetch,
+//! `swivy db update`'s stage orchestration (design.md §8: S0 plan, S1 fetch,
 //! S2 partition, S3 shard plan, S4 shard build, then `publish.zig` for
 //! S5/S6). Every concurrent fan-out here is one `Io.Group`, one exclusive
 //! slot and one private arena per task (Constitution II); the parent
@@ -93,7 +93,7 @@ pub const Source = enum { osv, trivy_db, both };
 /// `"npm::..."`, ...): `shard_writer.buildEcoTable` already resolves each
 /// *exact* ecosystem string's own `Scheme` via
 /// `nativeSchemeForBase(baseEcoOf(name))` independently of this base's
-/// name, so scheme correctness is unaffected; `z2 db status --ecosystems`
+/// name, so scheme correctness is unaffected; `swivy db status --ecosystems`
 /// still lists every real bucket name with its own advisory count (spec
 /// 013 quickstart.md's real-artifact check greps for `"Red Hat"`/`"wolfi"`
 /// there, not for this base's name). The one known gap this simplification
@@ -269,10 +269,10 @@ fn ecoSlug(buf: []u8, name: []const u8) []const u8 {
     return buf[0..name.len];
 }
 
-pub const shard_file_name_len = 12; // "sNNN.z2s\0" fits comfortably
+pub const shard_file_name_len = 16; // "sNNN.swivys"
 
 fn shardFileName(buf: *[shard_file_name_len]u8, idx: u16) []const u8 {
-    return std.fmt.bufPrint(buf, "s{d:0>3}.z2s", .{idx}) catch unreachable;
+    return std.fmt.bufPrint(buf, "s{d:0>3}.swivys", .{idx}) catch unreachable;
 }
 
 /// One base ecosystem's state carried over from the previous generation
@@ -284,7 +284,7 @@ const PrevEco = struct {
     ecos: []const format.EcoRow,
     shards: []const format.ShardRow,
     /// `BASE_ECO.zent_len`: bytes of `<slug>/entries.zent`, 0 when the
-    /// previous generation (or an older z2) wrote none.
+    /// previous generation (or an older swivy) wrote none.
     zent_len: u32 = 0,
     /// Whether the previous shard plan can be reused as-is by an
     /// incremental update (`planReusable`), decided by the parent at S0.
@@ -1274,7 +1274,7 @@ fn appendCarriedForward(
     // already have succeeded and linked its file here (S4 spawns one task
     // per shard, all of one ecosystem's tasks writing into this same
     // directory) before the fault this function is now recovering from.
-    // Hard-linking the old generation's `s000.z2s` etc. over that would
+    // Hard-linking the old generation's `s000.swivys` etc. over that would
     // otherwise collide (`error.PathAlreadyExists`) on exactly the
     // sub-bucket ranges that happened to succeed. A directory that was
     // never created this run (the plain fetch-failure/304 callers) has
@@ -1374,7 +1374,7 @@ pub fn runUpdate(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: Options) 
         // 8-byte aligned so `manifest_mod.parse`'s bounds/alignment-checked
         // accessors don't reject a plain-heap-allocated buffer (see
         // `publish.zig`'s `readManifestBytes` for the full explanation).
-        prev_manifest_bytes = try gen_dir.readFileAllocOptions(io, "MANIFEST.z2m", wgpa, .unlimited, .of(format.ManifestHeader), null);
+        prev_manifest_bytes = try gen_dir.readFileAllocOptions(io, "MANIFEST.swivym", wgpa, .unlimited, .of(format.ManifestHeader), null);
         prev_manifest = try manifest_mod.parse(prev_manifest_bytes.?);
     }
 
@@ -2250,12 +2250,12 @@ fn shardFileOf(io: Io, db_dir: Io.Dir, generation: u64, eco_name: []const u8, sh
 // `publish.FaultPoint`, a test runs a real `db update` (via `runUpdate`,
 // against the same loopback-server fixture corpus every other test in
 // this file uses) to the injected fault, then checks the three
-// invariants item 7 asks for — a reader/`z2 db verify` on the
+// invariants item 7 asks for — a reader/`swivy db verify` on the
 // surviving generation, a following `db update` recovering cleanly, and
 // `gc` leaving no torn or orphaned state — using these three helpers.
 // ---------------------------------------------------------------------
 
-/// Runs the real `z2 db verify` CLI subcommand (`cli.zig`) against
+/// Runs the real `swivy db verify` CLI subcommand (`cli.zig`) against
 /// `tmp`'s directory, exactly as a human operator would after a crash,
 /// and asserts it reports the database as fully clean (exit 0, "0
 /// corrupt"). `tmp` must be a `testing.tmpDir` whose `.dir` was opened as
@@ -2270,7 +2270,7 @@ fn verifyDbDirClean(arena: std.mem.Allocator, io: Io, tmp: *testing.TmpDir) !voi
     var map: std.process.Environ.Map = .init(testing.allocator);
     defer map.deinit();
 
-    const args = [_][:0]const u8{ "z2", "db", "verify", "--db-dir", db_dir_path };
+    const args = [_][:0]const u8{ "swivy", "db", "verify", "--db-dir", db_dir_path };
     const code = try cli.run(arena, io, &args, &map, &out);
     try testing.expectEqual(@as(u8, 0), code);
     try testing.expect(std.mem.indexOf(u8, out.buffered(), "0 corrupt") != null);
@@ -2671,9 +2671,9 @@ test "runUpdate: crash injection before the manifest link leaves the previous ge
     const result1 = try runUpdate(gpa, io, db_dir, .{ .base_url = srv.base_url, .ecosystems = &.{"Debian"} });
     defer gpa.free(result1.outcomes);
 
-    // `.before_manifest_link` fires after MANIFEST.z2m's bytes are
+    // `.before_manifest_link` fires after MANIFEST.swivym's bytes are
     // written and synced to its private temp name but before that temp
-    // file is ever linked in as "MANIFEST.z2m" — nothing about this
+    // file is ever linked in as "MANIFEST.swivym" — nothing about this
     // attempt is observable to a reader yet.
     publish.fault_point = .before_manifest_link;
     const faulted = runUpdate(gpa, io, db_dir, .{ .base_url = srv.base_url, .ecosystems = &.{"Debian"} });
@@ -2681,12 +2681,12 @@ test "runUpdate: crash injection before the manifest link leaves the previous ge
     try testing.expectError(error.InjectedFault, faulted);
 
     // (a) A reader still sees the OLD generation, completely untouched,
-    // and `z2 db verify` reports it clean.
+    // and `swivy db verify` reports it clean.
     const current = try current_mod.read(io, db_dir);
     try testing.expectEqual(result1.generation, current.generation);
     try verifyDbDirClean(arena, io, &tmp);
 
-    // The abandoned attempt's own directory has no `MANIFEST.z2m` at all
+    // The abandoned attempt's own directory has no `MANIFEST.swivym` at all
     // (the fault fired before `link()`), so it can never be mistaken for
     // a complete generation by a future reader or by `gc`.
     const abandoned_generation = result1.generation + 1;
@@ -2694,7 +2694,7 @@ test "runUpdate: crash injection before the manifest link leaves the previous ge
         var name_buf: [current_mod.gen_dir_name_len]u8 = undefined;
         var abandoned_dir = try db_dir.openDir(io, current_mod.formatGenDir(&name_buf, abandoned_generation), .{});
         defer abandoned_dir.close(io);
-        try testing.expectError(error.FileNotFound, abandoned_dir.access(io, "MANIFEST.z2m", .{}));
+        try testing.expectError(error.FileNotFound, abandoned_dir.access(io, "MANIFEST.swivym", .{}));
     }
 
     // (b) A fresh `db update` discards the abandoned attempt (claims the
@@ -2765,7 +2765,7 @@ test "runUpdate: crash injection after the CURRENT replace still leaves a fully 
     try testing.expectError(error.InjectedFault, faulted);
 
     // (a) A reader now sees the *new* generation as CURRENT (the publish
-    // itself genuinely landed) and `z2 db verify` reports it clean.
+    // itself genuinely landed) and `swivy db verify` reports it clean.
     const current = try current_mod.read(io, db_dir);
     try testing.expectEqual(result1.generation + 1, current.generation);
     try verifyDbDirClean(arena, io, &tmp);
@@ -2942,7 +2942,7 @@ fn manifestOfGeneration(arena: std.mem.Allocator, io: Io, db_dir: Io.Dir, genera
     var gbuf: [current_mod.gen_dir_name_len]u8 = undefined;
     var gen_dir = try db_dir.openDir(io, current_mod.formatGenDir(&gbuf, generation), .{});
     defer gen_dir.close(io);
-    const bytes = try gen_dir.readFileAllocOptions(io, "MANIFEST.z2m", arena, .unlimited, .of(format.ManifestHeader), null);
+    const bytes = try gen_dir.readFileAllocOptions(io, "MANIFEST.swivym", arena, .unlimited, .of(format.ManifestHeader), null);
     return manifest_mod.parse(bytes);
 }
 
@@ -3243,7 +3243,7 @@ test "runUpdate: the incremental path falls back to a full parse without a previ
     try srv1.finish(io);
     try testing.expect(!result1.any_failed);
 
-    // An older z2 (or a lost file): the manifest references a table that
+    // An older swivy (or a lost file): the manifest references a table that
     // is not there. The update warns and parses every entry.
     {
         var gbuf: [current_mod.gen_dir_name_len]u8 = undefined;

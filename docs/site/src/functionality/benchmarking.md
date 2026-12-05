@@ -1,19 +1,19 @@
 # Benchmarking and parity
 
-z2's core claim — dramatically faster than Trivy at equal or better
+swivy's core claim — dramatically faster than Trivy at equal or better
 accuracy — is measured continuously, not asserted once and forgotten.
 
 ## Speed: `just bench` / `just bench-check`
 
 ```sh
-just bench            # times z2 and Trivy on the committed fixture set
+just bench            # times swivy and Trivy on the committed fixture set
 just bench-check       # same, but fails the build on a regression
 ```
 
 Every scan stage can be broken down with `--timings`:
 
 ```sh
-z2 scan alpine:3.20 --offline --timings
+swivy scan alpine:3.20 --offline --timings
 ```
 
 ```text
@@ -41,7 +41,7 @@ just parity-check       # same, but fails on any *unexplained* difference
 
 This pulls real images (Alpine, Debian, Ubuntu, UBI9, distroless, Python,
 Node, Go, a JRE image, Ruby, Rust) from a real registry, scans each with
-Trivy and z2, and diffs both the package inventory and the vulnerability
+Trivy and swivy, and diffs both the package inventory and the vulnerability
 finding set. Every difference is classified — missing/extra package,
 version mismatch, missing/extra finding, ID spelling — and checked against
 `bench/parity/explained.json`, a list of specifically-reasoned, accepted
@@ -68,7 +68,7 @@ just bench-live          # needs docker, trivy, network, and a parity db
 
 Times the registry-pull path itself, cold and warm cache, against pulling
 via Docker and against Trivy — a like-for-like comparison that charges
-`docker pull`'s own time to the Docker/Trivy side, since z2's registry path
+`docker pull`'s own time to the Docker/Trivy side, since swivy's registry path
 does that work itself. This is diagnostic, not a pass/fail gate: it's
 measured the registry path is fundamentally bound by real network transfer
 speed on a cold cache, cross-checked against a raw download of the same

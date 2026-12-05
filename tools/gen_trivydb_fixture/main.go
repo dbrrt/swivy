@@ -1,6 +1,6 @@
 // Command gen_trivydb_fixture writes a small, hand-built BoltDB file that
 // exercises every bucket shape spec 013 ("trivy-db ingestion") documents
-// under "trivy-db schema", for use as z2's committed test fixture
+// under "trivy-db schema", for use as swivy's committed test fixture
 // (tests/fixtures/trivydb/mini.trivy.db). It is not part of the Zig build
 // and is not shipped; it exists only to (re)generate that fixture file.
 //

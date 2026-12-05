@@ -1,10 +1,10 @@
-//! `z2 db update|status|verify|gc|rollback|keygen|pack` — the CLI surface
+//! `swivy db update|status|verify|gc|rollback|keygen|pack` — the CLI surface
 //! over `update.zig` (build/refresh), `mirror.zig` (spec 008: prebuilt
 //! generations from a signed mirror, `update --mirror`, `pack`, `keygen`),
 //! `publish.zig` (gc/rollback/locking) and `manifest.zig`/`current.zig`
-//! (status/verify) — spec 004 T026, FR-009, FR-016. `main.zig` dispatches `z2 db <subcommand> [args...]` straight to
+//! (status/verify) — spec 004 T026, FR-009, FR-016. `main.zig` dispatches `swivy db <subcommand> [args...]` straight to
 //! `run` below; every subcommand resolves its own `--db-dir` (default
-//! `resolveDbDir`'s `$XDG_CACHE_HOME/z2/db`, spec.md's Assumptions) rather
+//! `resolveDbDir`'s `$XDG_CACHE_HOME/swivy/db`, spec.md's Assumptions) rather
 //! than `main.zig` parsing one shared flag, so this file stays a
 //! self-contained, independently testable CLI module — the same shape
 //! `main.zig`'s own `scan` argument parsing already has.
@@ -36,34 +36,34 @@ const names_mod = @import("names.zig");
 const trivydb_sidecar = @import("trivydb/sidecar.zig");
 
 pub const usage =
-    \\usage: z2 db update   [--db-dir <dir>] [--ecosystems <a,b,c>] [--base-url <url>]
-    \\                       [--source osv|trivy-db|both]
-    \\                       [--parallel <n>] [--shard-bytes <n>] [--gc-grace <seconds>]
-    \\                       [--wait[=<seconds>]] [--timings]
-    \\       z2 db update   --mirror <url|dir> [--mirror-key <hex> | --insecure-mirror]
-    \\                       [--db-dir <dir>] [--parallel <n>] [--gc-grace <seconds>]
-    \\                       [--wait[=<seconds>]] [--allow-mirror-rollback]
-    \\                                                  (Z2_MIRROR_KEY is --mirror-key's fallback)
-    \\       z2 db status   [--db-dir <dir>] [--db-max-age <seconds>] [--ecosystems]
-    \\       z2 db verify   [--db-dir <dir>]
-    \\       z2 db gc       [--db-dir <dir>] [--gc-grace <seconds>]
-    \\       z2 db rollback [--db-dir <dir>]
-    \\       z2 db keygen   --out <secret-key-file>
-    \\       z2 db pack     --out <mirror-dir> --sign <secret-key-file> [--db-dir <dir>]
+    \\usage: swivy db update   [--db-dir <dir>] [--ecosystems <a,b,c>] [--base-url <url>]
+    \\                          [--source osv|trivy-db|both]
+    \\                          [--parallel <n>] [--shard-bytes <n>] [--gc-grace <seconds>]
+    \\                          [--wait[=<seconds>]] [--timings]
+    \\       swivy db update   --mirror <url|dir> [--mirror-key <hex> | --insecure-mirror]
+    \\                          [--db-dir <dir>] [--parallel <n>] [--gc-grace <seconds>]
+    \\                          [--wait[=<seconds>]] [--allow-mirror-rollback]
+    \\                                                     (SWIVY_MIRROR_KEY is --mirror-key's fallback)
+    \\       swivy db status   [--db-dir <dir>] [--db-max-age <seconds>] [--ecosystems]
+    \\       swivy db verify   [--db-dir <dir>]
+    \\       swivy db gc       [--db-dir <dir>] [--gc-grace <seconds>]
+    \\       swivy db rollback [--db-dir <dir>]
+    \\       swivy db keygen   --out <secret-key-file>
+    \\       swivy db pack     --out <mirror-dir> --sign <secret-key-file> [--db-dir <dir>]
     \\
 ;
 
 /// The default database location (spec.md's Assumptions):
-/// `$XDG_CACHE_HOME/z2/db`, falling back to `$HOME/.cache/z2/db` — the
+/// `$XDG_CACHE_HOME/swivy/db`, falling back to `$HOME/.cache/swivy/db` — the
 /// exact convention `layercache.resolveLayersDir` already established for
 /// the layer-metadata cache, mirrored here so `--db-dir`'s absence behaves
 /// identically to `--no-cache`'s absence.
 pub fn resolveDbDir(arena: std.mem.Allocator, environ_map: *const std.process.Environ.Map) ![]const u8 {
     if (environ_map.get("XDG_CACHE_HOME")) |xdg| {
-        if (xdg.len > 0) return std.fs.path.join(arena, &.{ xdg, "z2", "db" });
+        if (xdg.len > 0) return std.fs.path.join(arena, &.{ xdg, "swivy", "db" });
     }
     const home = environ_map.get("HOME") orelse return error.NoHomeDir;
-    return std.fs.path.join(arena, &.{ home, ".cache", "z2", "db" });
+    return std.fs.path.join(arena, &.{ home, ".cache", "swivy", "db" });
 }
 
 /// Default freshness threshold (FR-010's `--db-max-age`), shared by `scan`
@@ -73,13 +73,13 @@ pub const default_max_age_ns: u64 = 7 * std.time.ns_per_day;
 /// Base ecosystems `db update` fetches when `--ecosystems` isn't given:
 /// every ecosystem string `types.Ecosystem.osvName()` can produce today
 /// (design.md §13 Q4's "default ecosystem scope" open question, resolved
-/// here as "everything z2 can already inventory" now that wave 5 landed
+/// here as "everything swivy can already inventory" now that wave 5 landed
 /// every language-ecosystem analyzer this list needs).
 pub const default_ecosystems = [_][]const u8{
     "Alpine", "Debian", "Red Hat", "npm", "PyPI", "Maven", "RubyGems", "Go", "crates.io",
 };
 
-/// Runs `z2 db <subcommand> [args...]`. `args` is the whole process
+/// Runs `swivy db <subcommand> [args...]`. `args` is the whole process
 /// argument vector (`args[0]` the program name, `args[1] == "db"`,
 /// `args[2]` the subcommand, `args[3..]` its own flags) — the same
 /// convention `main.zig`'s `scan` argument loop uses. Returns the process
@@ -146,7 +146,7 @@ fn readManifestBytes(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, generation:
     const gen_name = current_mod.formatGenDir(&name_buf, generation);
     var gen_dir = try db_dir.openDir(io, gen_name, .{});
     defer gen_dir.close(io);
-    return gen_dir.readFileAllocOptions(io, "MANIFEST.z2m", gpa, .unlimited, .of(format.ManifestHeader), null);
+    return gen_dir.readFileAllocOptions(io, "MANIFEST.swivym", gpa, .unlimited, .of(format.ManifestHeader), null);
 }
 
 fn ecoSlug(buf: []u8, name: []const u8) []const u8 {
@@ -160,7 +160,7 @@ fn ecoSlug(buf: []u8, name: []const u8) []const u8 {
 }
 
 // ---------------------------------------------------------------------
-// `z2 db update`
+// `swivy db update`
 // ---------------------------------------------------------------------
 
 fn runUpdate(
@@ -310,15 +310,15 @@ fn runUpdate(
 }
 
 // ---------------------------------------------------------------------
-// `z2 db update --mirror` (spec 008 US1/US4)
+// `swivy db update --mirror` (spec 008 US1/US4)
 // ---------------------------------------------------------------------
 
-/// Resolves the mirror public key: `--mirror-key`, then `Z2_MIRROR_KEY`,
+/// Resolves the mirror public key: `--mirror-key`, then `SWIVY_MIRROR_KEY`,
 /// then the built-in default (spec 008 FR-003). `null` when none is
 /// configured; the caller decides whether `--insecure-mirror` allows that.
 fn resolveMirrorKey(flag: ?[]const u8, environ_map: *const std.process.Environ.Map) !?std.crypto.sign.Ed25519.PublicKey {
     const hex = flag orelse blk: {
-        if (environ_map.get("Z2_MIRROR_KEY")) |v| {
+        if (environ_map.get("SWIVY_MIRROR_KEY")) |v| {
             if (v.len > 0) break :blk v;
         }
         break :blk mirror.default_public_key_hex orelse return null;
@@ -340,7 +340,7 @@ fn runMirrorUpdate(
 ) !u8 {
     const public_key = try resolveMirrorKey(key_hex, environ_map);
     if (public_key == null and !insecure) {
-        return fail("--mirror needs a public key: pass --mirror-key <hex>, set Z2_MIRROR_KEY, or (unverified!) --insecure-mirror\n", .{});
+        return fail("--mirror needs a public key: pass --mirror-key <hex>, set SWIVY_MIRROR_KEY, or (unverified!) --insecure-mirror\n", .{});
     }
     var opts = opts_in;
     opts.insecure = insecure;
@@ -362,7 +362,7 @@ fn runMirrorUpdate(
                 return 1;
             },
             error.NoCompatibleGeneration => {
-                std.debug.print("mirror {s} lists no generation this z2 can read (database format major {d}); upgrade z2 or use `z2 db update` without --mirror\n", .{ source, format.format_major });
+                std.debug.print("mirror {s} lists no generation this swivy can read (database format major {d}); upgrade swivy or use `swivy db update` without --mirror\n", .{ source, format.format_major });
                 return 1;
             },
             error.SignatureInvalid, error.ManifestMismatch, error.ShardMismatch, error.IncompatibleEncoding => {
@@ -379,7 +379,7 @@ fn runMirrorUpdate(
     };
 
     if (result.skipped_newer_major) |seq| {
-        try stdout.print("note: mirror generation {d} needs a newer z2 (format major > {d}) and was skipped\n", .{ seq, format.format_major });
+        try stdout.print("note: mirror generation {d} needs a newer swivy (format major > {d}) and was skipped\n", .{ seq, format.format_major });
     }
     switch (result.status) {
         .already_current => try stdout.print("generation {d} is already the mirror's newest (mirror generation {d}); nothing to do\n", .{ result.generation, result.mirror_generation }),
@@ -396,7 +396,7 @@ fn runMirrorUpdate(
 }
 
 // ---------------------------------------------------------------------
-// `z2 db keygen` / `z2 db pack` (spec 008 US2)
+// `swivy db keygen` / `swivy db pack` (spec 008 US2)
 // ---------------------------------------------------------------------
 
 fn runKeygen(
@@ -441,7 +441,7 @@ fn loadSecretKey(arena: std.mem.Allocator, io: Io, path: []const u8) !std.crypto
         error.FileNotFound => return fail("db pack: secret key file {s} not found\n", .{path}),
         else => |e| return e,
     };
-    return mirror.decodeSecretKeyFile(bytes) catch return fail("db pack: {s} is not a `z2 db keygen` key file\n", .{path});
+    return mirror.decodeSecretKeyFile(bytes) catch return fail("db pack: {s} is not a `swivy db keygen` key file\n", .{path});
 }
 
 fn runPack(
@@ -482,7 +482,7 @@ fn runPack(
     const result = mirror.pack(std.heap.smp_allocator, io, db_dir, out_dir, key_pair) catch |err| switch (err) {
         error.NoDatabase => return noDatabase(stdout, dir_path),
         error.CorruptShard, error.CorruptDb => {
-            std.debug.print("db pack: the current generation at {s} fails verification; run `z2 db verify`\n", .{dir_path});
+            std.debug.print("db pack: the current generation at {s} fails verification; run `swivy db verify`\n", .{dir_path});
             return 1;
         },
         else => |e| return e,
@@ -496,7 +496,7 @@ fn runPack(
 }
 
 // ---------------------------------------------------------------------
-// `z2 db status`
+// `swivy db status`
 // ---------------------------------------------------------------------
 
 fn runStatus(
@@ -535,7 +535,7 @@ fn runStatus(
     const current = current_mod.read(io, db_dir) catch |err| switch (err) {
         error.NoDatabase => return noDatabase(stdout, dir_path),
         error.CorruptDb => {
-            try stdout.print("CURRENT is corrupt at {s} - try `z2 db rollback`, or rebuild with `z2 db update`\n", .{dir_path});
+            try stdout.print("CURRENT is corrupt at {s} - try `swivy db rollback`, or rebuild with `swivy db update`\n", .{dir_path});
             try stdout.flush();
             return 1;
         },
@@ -544,7 +544,7 @@ fn runStatus(
 
     const bytes = try readManifestBytes(arena, io, db_dir, current.generation);
     const m = manifest_mod.parse(bytes) catch {
-        try stdout.print("MANIFEST.z2m for generation {d} is corrupt - try `z2 db rollback`\n", .{current.generation});
+        try stdout.print("MANIFEST.swivym for generation {d} is corrupt - try `swivy db rollback`\n", .{current.generation});
         try stdout.flush();
         return 1;
     };
@@ -636,7 +636,7 @@ fn runStatus(
 }
 
 fn noDatabase(stdout: *Io.Writer, dir_path: []const u8) !u8 {
-    try stdout.print("no database at {s} - run `z2 db update`\n", .{dir_path});
+    try stdout.print("no database at {s} - run `swivy db update`\n", .{dir_path});
     try stdout.flush();
     return 1;
 }
@@ -693,7 +693,7 @@ fn formatAge(buf: []u8, ns: u64) []const u8 {
 }
 
 // ---------------------------------------------------------------------
-// `z2 db verify`
+// `swivy db verify`
 // ---------------------------------------------------------------------
 
 fn runVerify(
@@ -737,15 +737,15 @@ fn runVerify(
     var gen_dir = try db_dir.openDir(io, gen_name, .{});
     defer gen_dir.close(io);
 
-    const bytes = gen_dir.readFileAllocOptions(io, "MANIFEST.z2m", arena, .unlimited, .of(format.ManifestHeader), null) catch {
-        try stdout.print("MANIFEST.z2m for generation {d} is unreadable\n", .{current.generation});
+    const bytes = gen_dir.readFileAllocOptions(io, "MANIFEST.swivym", arena, .unlimited, .of(format.ManifestHeader), null) catch {
+        try stdout.print("MANIFEST.swivym for generation {d} is unreadable\n", .{current.generation});
         try stdout.flush();
         return 1;
     };
     // `CURRENT`'s own binding: length and whole-file BLAKE3 (design.md
     // §5.1 step 3), independent of the manifest's own trailer check below.
     if (bytes.len != current.manifest_len or !format.verifyBlake3(bytes, current.manifest_blake3)) {
-        try stdout.print("MANIFEST.z2m for generation {d} does not match CURRENT's recorded length/BLAKE3\n", .{current.generation});
+        try stdout.print("MANIFEST.swivym for generation {d} does not match CURRENT's recorded length/BLAKE3\n", .{current.generation});
         try stdout.flush();
         return 1;
     }
@@ -753,7 +753,7 @@ fn runVerify(
     // trailing whole-body BLAKE3 (its own doc comment) — every call is a
     // real verification, not a cached/lazy one.
     const m = manifest_mod.parse(bytes) catch {
-        try stdout.print("MANIFEST.z2m for generation {d} is corrupt\n", .{current.generation});
+        try stdout.print("MANIFEST.swivym for generation {d} is corrupt\n", .{current.generation});
         try stdout.flush();
         return 1;
     };
@@ -772,7 +772,7 @@ fn runVerify(
         const ok = verifyShard(arena, io, gen_dir, base_name, row) catch false;
         if (!ok) {
             bad += 1;
-            try stdout.print("CORRUPT shard {s}/s{d:0>3}.z2s\n", .{ base_name, row.shard_index });
+            try stdout.print("CORRUPT shard {s}/s{d:0>3}.swivys\n", .{ base_name, row.shard_index });
         }
     }
     try stdout.print("generation {d}: {d} shard(s) checked, {d} corrupt\n", .{ current.generation, checked, bad });
@@ -785,7 +785,7 @@ fn runVerify(
 /// or checks only lazily on touch (`match.zig`'s `verifyPage`): the header
 /// CRC, the body BLAKE3 over the *whole* body, the PAGE_CRC section's own
 /// CRC, and every individual page's CRC-32C against its PAGE_CRC entry —
-/// FR-009's "`z2 db verify` recomputes every body hash and page CRC".
+/// FR-009's "`swivy db verify` recomputes every body hash and page CRC".
 fn verifyShard(arena: std.mem.Allocator, io: Io, gen_dir: Io.Dir, base_name: []const u8, row: format.ShardRow) !bool {
     if (base_name.len > names_mod.max_name_len) return false;
     var slug_buf: [names_mod.max_name_len]u8 = undefined;
@@ -794,7 +794,7 @@ fn verifyShard(arena: std.mem.Allocator, io: Io, gen_dir: Io.Dir, base_name: []c
     defer eco_dir.close(io);
 
     var file_buf: [16]u8 = undefined;
-    const file_name = std.fmt.bufPrint(&file_buf, "s{d:0>3}.z2s", .{row.shard_index}) catch return false;
+    const file_name = std.fmt.bufPrint(&file_buf, "s{d:0>3}.swivys", .{row.shard_index}) catch return false;
     const bytes = eco_dir.readFileAllocOptions(io, file_name, arena, .unlimited, .of(format.ShardHeader), null) catch return false;
 
     if (bytes.len < @sizeOf(format.ShardHeader)) return false;
@@ -840,7 +840,7 @@ fn verifyShard(arena: std.mem.Allocator, io: Io, gen_dir: Io.Dir, base_name: []c
 }
 
 // ---------------------------------------------------------------------
-// `z2 db gc` / `z2 db rollback`
+// `swivy db gc` / `swivy db rollback`
 // ---------------------------------------------------------------------
 
 fn runGc(
@@ -1012,7 +1012,7 @@ test "run: db update against a loopback fixture server builds a fresh generation
     var out_buf: [8192]u8 = undefined;
     var out: Io.Writer = .fixed(&out_buf);
     const args = [_][:0]const u8{
-        "z2",       "db",         "update",
+        "swivy",    "db",         "update",
         "--db-dir", db_path,      "--ecosystems",
         "Debian",   "--base-url", base_url,
     };
@@ -1035,7 +1035,7 @@ test "resolveDbDir: XDG_CACHE_HOME takes precedence over HOME" {
     var map = try testEnviron(&.{ .{ "XDG_CACHE_HOME", "/xdg" }, .{ "HOME", "/home/x" } });
     defer map.deinit();
     const dir = try resolveDbDir(arena, &map);
-    try testing.expectEqualStrings("/xdg/z2/db", dir);
+    try testing.expectEqualStrings("/xdg/swivy/db", dir);
 }
 
 test "resolveDbDir: falls back to HOME/.cache when XDG_CACHE_HOME is unset" {
@@ -1046,7 +1046,7 @@ test "resolveDbDir: falls back to HOME/.cache when XDG_CACHE_HOME is unset" {
     var map = try testEnviron(&.{.{ "HOME", "/home/x" }});
     defer map.deinit();
     const dir = try resolveDbDir(arena, &map);
-    try testing.expectEqualStrings("/home/x/.cache/z2/db", dir);
+    try testing.expectEqualStrings("/home/x/.cache/swivy/db", dir);
 }
 
 test "run: db status against a missing database prints a hint and exits 1" {
@@ -1069,7 +1069,7 @@ test "run: db status against a missing database prints a hint and exits 1" {
     var map: std.process.Environ.Map = .init(testing.allocator);
     defer map.deinit();
 
-    const args = [_][:0]const u8{ "z2", "db", "status", "--db-dir", db_dir_path };
+    const args = [_][:0]const u8{ "swivy", "db", "status", "--db-dir", db_dir_path };
     const code = try run(arena, io, &args, &map, &out);
     try testing.expectEqual(@as(u8, 1), code);
     try testing.expect(std.mem.indexOf(u8, out.buffered(), "no database") != null);
@@ -1115,7 +1115,7 @@ test "run: db update then db status/verify against a real fixture db built via r
         // a real-world `--db-max-age` would always report it stale; a huge
         // override here isolates this test to the printing/parsing this
         // subcommand is actually responsible for.
-        const args = [_][:0]const u8{ "z2", "db", "status", "--db-dir", db_dir_path, "--db-max-age", "10000000000" };
+        const args = [_][:0]const u8{ "swivy", "db", "status", "--db-dir", db_dir_path, "--db-max-age", "10000000000" };
         const code = try run(arena, io, &args, &map, &out);
         try testing.expectEqual(@as(u8, 0), code);
         try testing.expect(std.mem.indexOf(u8, out.buffered(), "generation:  1") != null);
@@ -1128,7 +1128,7 @@ test "run: db update then db status/verify against a real fixture db built via r
     {
         var out_buf: [8192]u8 = undefined;
         var out: Io.Writer = .fixed(&out_buf);
-        const args = [_][:0]const u8{ "z2", "db", "verify", "--db-dir", db_dir_path };
+        const args = [_][:0]const u8{ "swivy", "db", "verify", "--db-dir", db_dir_path };
         const code = try run(arena, io, &args, &map, &out);
         try testing.expectEqual(@as(u8, 0), code);
         try testing.expect(std.mem.indexOf(u8, out.buffered(), "0 corrupt") != null);
@@ -1149,7 +1149,7 @@ test "run: unknown db subcommand is error.Usage" {
     var map: std.process.Environ.Map = .init(testing.allocator);
     defer map.deinit();
 
-    const args = [_][:0]const u8{ "z2", "db", "bogus" };
+    const args = [_][:0]const u8{ "swivy", "db", "bogus" };
     try testing.expectError(error.Usage, run(arena, io, &args, &map, &out));
 }
 
@@ -1180,7 +1180,7 @@ fn runCli(arena: std.mem.Allocator, io: Io, args: []const [:0]const u8, map: *co
     return .{ .code = code, .out = out.buffered() };
 }
 
-test "run: db keygen, db pack, db update --mirror (flag and Z2_MIRROR_KEY), db status source, db verify" {
+test "run: db keygen, db pack, db update --mirror (flag and SWIVY_MIRROR_KEY), db status source, db verify" {
     var threaded: Io.Threaded = .init(testing.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
@@ -1208,64 +1208,64 @@ test "run: db keygen, db pack, db update --mirror (flag and Z2_MIRROR_KEY), db s
     var out_buf: [8192]u8 = undefined;
 
     // keygen: writes the secret, prints the public key, never overwrites.
-    const keygen = try runCli(arena, io, &.{ "z2", "db", "keygen", "--out", key_path }, &map, &out_buf);
+    const keygen = try runCli(arena, io, &.{ "swivy", "db", "keygen", "--out", key_path }, &map, &out_buf);
     try testing.expectEqual(@as(u8, 0), keygen.code);
     const pk_line = std.mem.indexOf(u8, keygen.out, "public key: ") orelse return error.NoPublicKeyPrinted;
     const pk_hex = try arena.dupeZ(u8, std.mem.trimEnd(u8, keygen.out[pk_line + "public key: ".len ..], "\n"));
     try testing.expectEqual(@as(usize, 64), pk_hex.len);
     var scratch_out: Io.Writer = .fixed(&out_buf);
-    try testing.expectError(error.Usage, run(arena, io, &.{ "z2", "db", "keygen", "--out", key_path }, &map, &scratch_out));
+    try testing.expectError(error.Usage, run(arena, io, &.{ "swivy", "db", "keygen", "--out", key_path }, &map, &scratch_out));
 
     // pack from the fixture db.
-    const packed_ = try runCli(arena, io, &.{ "z2", "db", "pack", "--db-dir", src_path, "--out", mirror_path, "--sign", key_path }, &map, &out_buf);
+    const packed_ = try runCli(arena, io, &.{ "swivy", "db", "pack", "--db-dir", src_path, "--out", mirror_path, "--sign", key_path }, &map, &out_buf);
     try testing.expectEqual(@as(u8, 0), packed_.code);
     try testing.expect(std.mem.indexOf(u8, packed_.out, "packed generation 1") != null);
     try testing.expect(std.mem.indexOf(u8, packed_.out, "1 shards (1 written, 0 already present)") != null);
 
     // update --mirror without any key is refused (nothing published).
-    try testing.expectError(error.Usage, run(arena, io, &.{ "z2", "db", "update", "--db-dir", dst_path, "--mirror", mirror_path }, &map, &scratch_out));
+    try testing.expectError(error.Usage, run(arena, io, &.{ "swivy", "db", "update", "--db-dir", dst_path, "--mirror", mirror_path }, &map, &scratch_out));
     try testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, try std.fmt.allocPrint(arena, "{s}/CURRENT", .{dst_path}), .{}));
 
     // A wrong key is rejected with exit 1 and nothing published.
-    const wrong = try runCli(arena, io, &.{ "z2", "db", "update", "--db-dir", dst_path, "--mirror", mirror_path, "--mirror-key", "00" ** 32 }, &map, &out_buf);
+    const wrong = try runCli(arena, io, &.{ "swivy", "db", "update", "--db-dir", dst_path, "--mirror", mirror_path, "--mirror-key", "00" ** 32 }, &map, &out_buf);
     try testing.expectEqual(@as(u8, 1), wrong.code);
     try testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, try std.fmt.allocPrint(arena, "{s}/CURRENT", .{dst_path}), .{}));
 
     // The right key via --mirror-key installs.
-    const installed = try runCli(arena, io, &.{ "z2", "db", "update", "--db-dir", dst_path, "--mirror", mirror_path, "--mirror-key", pk_hex }, &map, &out_buf);
+    const installed = try runCli(arena, io, &.{ "swivy", "db", "update", "--db-dir", dst_path, "--mirror", mirror_path, "--mirror-key", pk_hex }, &map, &out_buf);
     try testing.expectEqual(@as(u8, 0), installed.code);
     try testing.expect(std.mem.indexOf(u8, installed.out, "generation 1 installed from") != null);
     try testing.expect(std.mem.indexOf(u8, installed.out, "1 downloaded") != null);
 
     // status shows the source; verify is clean.
-    const status = try runCli(arena, io, &.{ "z2", "db", "status", "--db-dir", dst_path, "--db-max-age", "10000000000" }, &map, &out_buf);
+    const status = try runCli(arena, io, &.{ "swivy", "db", "status", "--db-dir", dst_path, "--db-max-age", "10000000000" }, &map, &out_buf);
     try testing.expectEqual(@as(u8, 0), status.code);
     try testing.expect(std.mem.indexOf(u8, status.out, "source:      mirror ") != null);
     try testing.expect(std.mem.indexOf(u8, status.out, "(mirror generation 1, key ") != null);
-    const verify = try runCli(arena, io, &.{ "z2", "db", "verify", "--db-dir", dst_path }, &map, &out_buf);
+    const verify = try runCli(arena, io, &.{ "swivy", "db", "verify", "--db-dir", dst_path }, &map, &out_buf);
     try testing.expectEqual(@as(u8, 0), verify.code);
     try testing.expect(std.mem.indexOf(u8, verify.out, "1 shard(s) checked, 0 corrupt") != null);
-    const src_status = try runCli(arena, io, &.{ "z2", "db", "status", "--db-dir", src_path, "--db-max-age", "10000000000" }, &map, &out_buf);
+    const src_status = try runCli(arena, io, &.{ "swivy", "db", "status", "--db-dir", src_path, "--db-max-age", "10000000000" }, &map, &out_buf);
     try testing.expect(std.mem.indexOf(u8, src_status.out, "source:      local build") != null);
 
-    // Z2_MIRROR_KEY as the fallback; a second install is a no-op.
-    try map.put("Z2_MIRROR_KEY", pk_hex);
-    const again = try runCli(arena, io, &.{ "z2", "db", "update", "--db-dir", dst_path, "--mirror", mirror_path }, &map, &out_buf);
+    // SWIVY_MIRROR_KEY as the fallback; a second install is a no-op.
+    try map.put("SWIVY_MIRROR_KEY", pk_hex);
+    const again = try runCli(arena, io, &.{ "swivy", "db", "update", "--db-dir", dst_path, "--mirror", mirror_path }, &map, &out_buf);
     try testing.expectEqual(@as(u8, 0), again.code);
     try testing.expect(std.mem.indexOf(u8, again.out, "already the mirror's newest") != null);
 
     // --insecure-mirror installs into a fresh db without any key.
-    try map.put("Z2_MIRROR_KEY", ""); // an empty value counts as unset
+    try map.put("SWIVY_MIRROR_KEY", ""); // an empty value counts as unset
     var dst2_buf: [std.fs.max_path_bytes]u8 = undefined;
     const dst2_path = try std.fmt.bufPrintZ(&dst2_buf, ".zig-cache/tmp/{s}/db2", .{work_tmp.sub_path});
-    const insecure = try runCli(arena, io, &.{ "z2", "db", "update", "--db-dir", dst2_path, "--mirror", mirror_path, "--insecure-mirror" }, &map, &out_buf);
+    const insecure = try runCli(arena, io, &.{ "swivy", "db", "update", "--db-dir", dst2_path, "--mirror", mirror_path, "--insecure-mirror" }, &map, &out_buf);
     try testing.expectEqual(@as(u8, 0), insecure.code);
     try testing.expect(std.mem.indexOf(u8, insecure.out, "UNVERIFIED") != null);
 
     // An unreachable mirror is exit 1 with a message, nothing published.
     var dst3_buf: [std.fs.max_path_bytes]u8 = undefined;
     const dst3_path = try std.fmt.bufPrintZ(&dst3_buf, ".zig-cache/tmp/{s}/db3", .{work_tmp.sub_path});
-    const unreachable_ = try runCli(arena, io, &.{ "z2", "db", "update", "--db-dir", dst3_path, "--mirror", "http://127.0.0.1:1/", "--mirror-key", pk_hex }, &map, &out_buf);
+    const unreachable_ = try runCli(arena, io, &.{ "swivy", "db", "update", "--db-dir", dst3_path, "--mirror", "http://127.0.0.1:1/", "--mirror-key", pk_hex }, &map, &out_buf);
     try testing.expectEqual(@as(u8, 1), unreachable_.code);
     try testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, try std.fmt.allocPrint(arena, "{s}/CURRENT", .{dst3_path}), .{}));
 }

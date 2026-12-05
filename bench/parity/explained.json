@@ -3,7 +3,7 @@
     "image": "*",
     "package": "*",
     "class": "id_spelling",
-    "reason": "z2 reports the OSV.dev primary id (UBUNTU-CVE-*, DEBIAN-CVE-*, GO-*, PYSEC-*, RUSTSEC-*, ...) and carries the CVE/GHSA as an alias; Trivy reports the CVE (or GHSA when no CVE exists). The advisory is the same one after alias folding."
+    "reason": "swivy reports the OSV.dev primary id (UBUNTU-CVE-*, DEBIAN-CVE-*, GO-*, PYSEC-*, RUSTSEC-*, ...) and carries the CVE/GHSA as an alias; Trivy reports the CVE (or GHSA when no CVE exists). The advisory is the same one after alias folding."
   },
   {
     "image": "*",
@@ -24,28 +24,28 @@
     "package": "*",
     "id": "DSA-*",
     "class": "extra_finding",
-    "reason": "OSV.dev's Debian ecosystem carries every DSA as its own advisory next to the DEBIAN-CVE-* entry for each CVE it fixes; the DSA lists those CVEs under `upstream`, not `aliases`, so it cannot be folded. Trivy reports only the CVE, which z2 also reports (matched through DEBIAN-CVE-*), so the DSA is a duplicate of a finding both tools agree on."
+    "reason": "OSV.dev's Debian ecosystem carries every DSA as its own advisory next to the DEBIAN-CVE-* entry for each CVE it fixes; the DSA lists those CVEs under `upstream`, not `aliases`, so it cannot be folded. Trivy reports only the CVE, which swivy also reports (matched through DEBIAN-CVE-*), so the DSA is a duplicate of a finding both tools agree on."
   },
   {
     "image": "*",
     "package": "*",
     "id": "USN-*",
     "class": "extra_finding",
-    "reason": "OSV.dev's Ubuntu ecosystem carries every Ubuntu Security Notice as its own advisory next to the UBUNTU-CVE-* entry for each CVE it fixes (the USN lists them under `upstream`, not `aliases`). Trivy reports only the CVE, which z2 also reports through UBUNTU-CVE-*, so the USN duplicates a finding both tools agree on."
+    "reason": "OSV.dev's Ubuntu ecosystem carries every Ubuntu Security Notice as its own advisory next to the UBUNTU-CVE-* entry for each CVE it fixes (the USN lists them under `upstream`, not `aliases`). Trivy reports only the CVE, which swivy also reports through UBUNTU-CVE-*, so the USN duplicates a finding both tools agree on."
   },
   {
     "image": "*",
     "package": "*",
     "id": "RHSA-*",
     "class": "extra_finding",
-    "reason": "OSV.dev's Red Hat ecosystem is Red Hat's errata feed: each RHSA is one advisory with a fixed version and lists the CVEs it fixes under `upstream`, not `aliases`, so it cannot be folded onto Trivy's per-CVE spelling. z2 reports the erratum the image is missing (here RHSA-2026:71585, libxml2 2.9.13-14.el9_8.4 < 2.9.13-14.el9_8.5, published 2026-09-25 10:15 UTC); Trivy lists the same CVEs (CVE-2026-74860, -86138, -86140, -86142..-86144) individually with status `affected` from its 06:36 UTC snapshot, which predates the erratum."
+    "reason": "OSV.dev's Red Hat ecosystem is Red Hat's errata feed: each RHSA is one advisory with a fixed version and lists the CVEs it fixes under `upstream`, not `aliases`, so it cannot be folded onto Trivy's per-CVE spelling. swivy reports the erratum the image is missing (here RHSA-2026:71585, libxml2 2.9.13-14.el9_8.4 < 2.9.13-14.el9_8.5, published 2026-09-25 10:15 UTC); Trivy lists the same CVEs (CVE-2026-74860, -86138, -86140, -86142..-86144) individually with status `affected` from its 06:36 UTC snapshot, which predates the erratum."
   },
   {
     "image": "ubi9-minimal",
     "package": "*",
     "id": "CVE-*",
     "class": "missing_finding",
-    "reason": "Trivy's Red Hat source (Red Hat's CSAF VEX/OVAL) tracks unfixed CVEs per package: all 194 of its ubi9-minimal findings carry status affected (178), will_not_fix (9) or under_investigation (7) and none has a FixedVersion. OSV.dev's Red Hat ecosystem contains only RHSA/RHBA/RHEA errata (22889/344/97 entries in the 2026-09-25 dump; every Red Hat:enterprise_linux:9 range has a fixed event, 0 of 42766 are unfixed), so an unfixed CVE is not representable there and z2 cannot report it. Any CVE that gains an erratum appears as an RHSA finding in z2 (see the RHSA-* entry)."
+    "reason": "Trivy's Red Hat source (Red Hat's CSAF VEX/OVAL) tracks unfixed CVEs per package: all 194 of its ubi9-minimal findings carry status affected (178), will_not_fix (9) or under_investigation (7) and none has a FixedVersion. OSV.dev's Red Hat ecosystem contains only RHSA/RHBA/RHEA errata (22889/344/97 entries in the 2026-09-25 dump; every Red Hat:enterprise_linux:9 range has a fixed event, 0 of 42766 are unfixed), so an unfixed CVE is not representable there and swivy cannot report it. Any CVE that gains an erratum appears as an RHSA finding in swivy (see the RHSA-* entry)."
   },
   {
     "image": "*",
@@ -115,49 +115,49 @@
     "package": "*",
     "path": "*/package-lock.json",
     "class": "extra_package",
-    "reason": "z2 inventories package-lock.json files found anywhere in the image (spec 005; production entries only, dev entries are skipped like Trivy does). Trivy's image mode reads only installed artifacts (node_modules/*/package.json) and ignores lockfiles; `trivy fs` on the same directory reports these packages too."
+    "reason": "swivy inventories package-lock.json files found anywhere in the image (spec 005; production entries only, dev entries are skipped like Trivy does). Trivy's image mode reads only installed artifacts (node_modules/*/package.json) and ignores lockfiles; `trivy fs` on the same directory reports these packages too."
   },
   {
     "image": "*",
     "package": "*",
     "path": "*/package-lock.json",
     "class": "extra_finding",
-    "reason": "Finding on a package z2 alone inventoried from a package-lock.json (see the extra_package entry for that path)."
+    "reason": "Finding on a package swivy alone inventoried from a package-lock.json (see the extra_package entry for that path)."
   },
   {
     "image": "*",
     "package": "*",
     "path": "*/Gemfile.lock",
     "class": "extra_package",
-    "reason": "z2 inventories Gemfile.lock files found anywhere in the image (spec 005), here the development bundles vendored inside the rbs and typeprof gem directories. Trivy's image mode reads only installed artifacts (specifications/*.gemspec) and ignores lockfiles; `trivy fs` on the same directory reports these packages too."
+    "reason": "swivy inventories Gemfile.lock files found anywhere in the image (spec 005), here the development bundles vendored inside the rbs and typeprof gem directories. Trivy's image mode reads only installed artifacts (specifications/*.gemspec) and ignores lockfiles; `trivy fs` on the same directory reports these packages too."
   },
   {
     "image": "*",
     "package": "*",
     "path": "*/Gemfile.lock",
     "class": "extra_finding",
-    "reason": "Finding on a package z2 alone inventoried from a Gemfile.lock (see the extra_package entry for that path)."
+    "reason": "Finding on a package swivy alone inventoried from a Gemfile.lock (see the extra_package entry for that path)."
   },
   {
     "image": "*",
     "package": "*",
     "path": "*/Gemfile.lock",
     "class": "version_mismatch",
-    "reason": "z2 lists a second version of a gem that a vendored Gemfile.lock pins (rbs/typeprof development bundles) next to the installed gemspec version Trivy and z2 both report; only the lockfile version differs."
+    "reason": "swivy lists a second version of a gem that a vendored Gemfile.lock pins (rbs/typeprof development bundles) next to the installed gemspec version Trivy and swivy both report; only the lockfile version differs."
   },
   {
     "image": "*",
     "package": "*",
     "path": "*/package.json",
     "class": "missing_package",
-    "reason": "Trivy's node-pkg analyzer reports every package.json that carries a name and a version, including unpublished project manifests (d3-pprof inside Go's vendored pprof, yarn's own manifest under /opt/yarn-*). z2 reads installed packages from node_modules/*/package.json and lockfiles only, to avoid matching private project names against the public npm ecosystem."
+    "reason": "Trivy's node-pkg analyzer reports every package.json that carries a name and a version, including unpublished project manifests (d3-pprof inside Go's vendored pprof, yarn's own manifest under /opt/yarn-*). swivy reads installed packages from node_modules/*/package.json and lockfiles only, to avoid matching private project names against the public npm ecosystem."
   },
   {
     "image": "*",
     "package": "*.jar",
     "path": "*.jar",
     "class": "extra_package",
-    "reason": "A jar with no pom.properties and no version in its file name (the JDK's jrt-fs.jar) is reported by z2 as `<file>.jar` version `unknown` so the report shows it was seen (spec 005 maven analyzer); Trivy drops jars it cannot identify offline (its SHA-1 lookup needs the Java DB)."
+    "reason": "A jar with no pom.properties and no version in its file name (the JDK's jrt-fs.jar) is reported by swivy as `<file>.jar` version `unknown` so the report shows it was seen (spec 005 maven analyzer); Trivy drops jars it cannot identify offline (its SHA-1 lookup needs the Java DB)."
   },
   {
     "image": "ruby",

@@ -11,7 +11,7 @@
 ## Setup
 
 ```sh
-cd /home/david/dev/z2
+cd /home/david/dev/swivy
 zig build test   # baseline: should already pass before this feature's changes
 ```
 
@@ -79,7 +79,7 @@ Observed 2026-09-24 on the implementation machine: 22 tests, 1.2s wall
 
 ```sh
 trivy image --format json alpine:3.20 > /tmp/trivy.json
-zig build run -- scan alpine:3.20 --format json > /tmp/z2.json
+zig build run -- scan alpine:3.20 --format json > /tmp/swivy.json
 # compare package name/version sets and finding ID sets per spec SC-001/SC-002
 ```
 

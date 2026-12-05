@@ -4,10 +4,10 @@
 
 ## Summary
 
-Add a `bench/` Zig tool that times z2 (and Trivy when present) over a manifest
+Add a `bench/` Zig tool that times swivy (and Trivy when present) over a manifest
 of image tarballs, records wall/user/sys/max-RSS per iteration as JSON plus a
 table, and checks medians against `bench/budget.json` with a tolerance. Add
-`--timings` to z2: per-stage monotonic timings and task counts captured inside
+`--timings` to swivy: per-stage monotonic timings and task counts captured inside
 `scanner.scanImageTar` behind an `Options.timings` flag, printed to stderr and
 emitted in the JSON report. Wire `zig build bench`, `just bench`,
 `just bench-check`, a `-Dprofile` build option, and a CI job that runs

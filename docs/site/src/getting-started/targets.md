@@ -1,11 +1,11 @@
 # Choosing a scan target
 
-Exactly one target must be given; z2 refuses to guess.
+Exactly one target must be given; swivy refuses to guess.
 
 | Target | Flag | Use when |
 |---|---|---|
-| Registry image | `z2 scan <ref>` | You just want to scan `name:tag` or `name@sha256:...` — the common case. |
-| Registry image, via Docker | `z2 scan <ref> --from docker` | You need the daemon's own auth/mirror configuration, or the registry path doesn't reach your registry. |
+| Registry image | `swivy scan <ref>` | You just want to scan `name:tag` or `name@sha256:...` — the common case. |
+| Registry image, via Docker | `swivy scan <ref> --from docker` | You need the daemon's own auth/mirror configuration, or the registry path doesn't reach your registry. |
 | `docker save` tarball | `--tar <path>` | You already exported the image, or want a fully offline, no-registry-access scan. |
 | OCI layout directory | `--oci-layout <dir>` | The image is on disk as an OCI layout (e.g. from `skopeo copy` or a build tool's output), not a single tarball. |
 | Directory / extracted rootfs | `--fs <dir>` | You have a filesystem tree rather than an image — a mounted rootfs, an unpacked chroot, or just a project directory. |
@@ -18,14 +18,14 @@ from a multi-arch registry manifest or OCI index.
 ## Registry authentication
 
 ```sh
-z2 scan myregistry.example.com/app:latest \
+swivy scan myregistry.example.com/app:latest \
   --username myuser --password "$MY_TOKEN"
 ```
 
 or, for a pre-obtained bearer token:
 
 ```sh
-Z2_REGISTRY_TOKEN=$TOKEN z2 scan myregistry.example.com/app:latest
+SWIVY_REGISTRY_TOKEN=$TOKEN swivy scan myregistry.example.com/app:latest
 ```
 
 The registry path handles the `WWW-Authenticate` challenge/token flow for
@@ -38,10 +38,10 @@ Every source honours the same three flags for narrowing what gets
 inventoried:
 
 ```sh
-z2 scan --fs ./myapp --scanners os                 # OS packages only, skip every language analyzer
-z2 scan --fs ./myapp --scanners os,npm,pypi        # OS packages plus only these two language analyzers
-z2 scan --fs ./myapp --skip-dirs vendor,node_modules/.cache
-z2 scan --fs ./myapp --skip-files requirements.txt
+swivy scan --fs ./myapp --scanners os                 # OS packages only, skip every language analyzer
+swivy scan --fs ./myapp --scanners os,npm,pypi        # OS packages plus only these two language analyzers
+swivy scan --fs ./myapp --skip-dirs vendor,node_modules/.cache
+swivy scan --fs ./myapp --skip-files requirements.txt
 ```
 
 `--scanners` is an exact allow-list, not an addition to a default set — name

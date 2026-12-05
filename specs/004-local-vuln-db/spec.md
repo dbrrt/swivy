@@ -22,7 +22,7 @@ core can work on its own shard.
 
 ### User Story 1 - Match against a local database (Priority: P1)
 
-A user runs `z2 db update` once, then scans images with no network access and
+A user runs `swivy db update` once, then scans images with no network access and
 gets the same findings OSV.dev would return.
 
 **Why this priority**: Removes the network from the hot path, which after wave
@@ -36,8 +36,8 @@ alpine fixture offline yields the expected finding set.
 1. **Given** an up-to-date local database, **When** an image is scanned,
    **Then** no network requests are made and findings equal the OSV.dev
    `querybatch` results for the same packages.
-2. **Given** no local database, **When** an image is scanned, **Then** z2
-   falls back to OSV.dev online and prints a hint to run `z2 db update`.
+2. **Given** no local database, **When** an image is scanned, **Then** swivy
+   falls back to OSV.dev online and prints a hint to run `swivy db update`.
 3. **Given** `--db-only`, **When** no database exists, **Then** the scan fails
    with a clear error.
 
@@ -45,13 +45,13 @@ alpine fixture offline yields the expected finding set.
 
 ### User Story 2 - Parallel database build and update (Priority: P1)
 
-`z2 db update` uses every core: each ecosystem (and each name-hash shard
+`swivy db update` uses every core: each ecosystem (and each name-hash shard
 within an ecosystem) is downloaded, parsed and indexed independently.
 
 **Why this priority**: The user's explicit requirement; a serial build of the
 full OSV corpus takes minutes, a sharded one seconds.
 
-**Independent Test**: `z2 db update --timings` on an 8-core machine shows 8
+**Independent Test**: `swivy db update --timings` on an 8-core machine shows 8
 shards building concurrently and near-linear speed-up versus `--parallel 1`.
 
 **Acceptance Scenarios**:
@@ -97,7 +97,7 @@ A user can see the database generation, age and per-shard checksums.
 
 **Acceptance Scenarios**:
 
-1. **Given** a database, **When** `z2 db status` runs, **Then** it prints
+1. **Given** a database, **When** `swivy db status` runs, **Then** it prints
    generation id, build time, per-shard advisory counts and checksums.
 2. **Given** a corrupted shard, **When** a scan opens it, **Then** the checksum
    mismatch is reported and the scan falls back to online mode unless
@@ -120,7 +120,7 @@ A user can see the database generation, age and per-shard checksums.
 ### Functional Requirements
 
 - **FR-001**: The database MUST be built from OSV.dev ecosystem dumps (`all.zip`
-  per ecosystem) for every ecosystem z2 supports.
+  per ecosystem) for every ecosystem swivy supports.
 - **FR-002**: The database MUST be sharded using a fixed 64-bit hash of the
   normalised package name whose top 10 bits select one of 1024 sub-buckets; a
   shard is one immutable file owning a contiguous sub-bucket range recorded in
@@ -156,17 +156,17 @@ A user can see the database generation, age and per-shard checksums.
   and a build-time consistency check; a bound the encoder cannot represent is
   stored raw and compared natively; Maven is encoded on a canonical subset
   only (see design.md §6).
-- **FR-008**: `z2 db update` MUST skip shards whose upstream has not changed
+- **FR-008**: `swivy db update` MUST skip shards whose upstream has not changed
   and MUST be safe to interrupt at any point. Incrementality is per base
   ecosystem (`304` or identical zip hash) in the MVP and per advisory
   (central-directory diff) in a later phase; upstream zips are cached so
   rebuilds need no download; an interrupted update is resumed by the next run;
   carry-forward and resume refuse shards whose encoding identity differs from
   the builder's.
-- **FR-009**: `z2 db status` and `z2 db verify` MUST report generation,
-  age, counts and checksums. `z2 db verify` recomputes every body hash and
-  page CRC; `z2 db status` reports per-ecosystem freshness, status and
-  data-quality counters; `z2 db gc` and `z2 db rollback` are added.
+- **FR-009**: `swivy db status` and `swivy db verify` MUST report generation,
+  age, counts and checksums. `swivy db verify` recomputes every body hash and
+  page CRC; `swivy db status` reports per-ecosystem freshness, status and
+  data-quality counters; `swivy db gc` and `swivy db rollback` are added.
 - **FR-010**: The scanner MUST prefer the local database when present and
   fresh, fall back to OSV.dev online otherwise, and honour `--db-only` and
   `--online` to force either mode. "Fresh" is defined as "generation built
@@ -184,7 +184,7 @@ A user can see the database generation, age and per-shard checksums.
 - **FR-013** (new): Ecosystem strings MUST be matched with OSV's semantics: a
   release-qualified query matches only its exact string, a bare base matches
   all releases; strings absent from the corpus are counted and reported; the
-  expansion of z2-produced strings (e.g. `"Red Hat:9"`, `"Ubuntu:22.04"` from
+  expansion of swivy-produced strings (e.g. `"Red Hat:9"`, `"Ubuntu:22.04"` from
   wave 1's `osrelease.zig`) to OSV spellings is a fixture-driven table (see
   design.md §13, Q1).
 - **FR-014** (new): Every scan MUST verify the CRC of every database page it
@@ -195,7 +195,7 @@ A user can see the database generation, age and per-shard checksums.
   superseded less than `--gc-grace` (default 10 min) ago; readers hold no
   locks, pin files or reference counts; the database directory must be on a
   local POSIX filesystem.
-- **FR-016** (new): `z2 db update` MUST exit 0 when every ecosystem is fresh
+- **FR-016** (new): `swivy db update` MUST exit 0 when every ecosystem is fresh
   or unchanged, 1 when any was carried forward after a failure, 75 when
   another update holds the lock (`--wait` blocks instead).
 
@@ -236,9 +236,9 @@ A user can see the database generation, age and per-shard checksums.
 
 - OSV.dev ecosystem dumps remain available on the public GCS bucket; the URL
   is configurable for mirrors.
-- Shard files use a z2-specific binary format with a version header; there is
-  no compatibility promise across z2 minor versions, only automatic rebuild.
-- The default database location is `$XDG_CACHE_HOME/z2/db`.
+- Shard files use a swivy-specific binary format with a version header; there is
+  no compatibility promise across swivy minor versions, only automatic rebuild.
+- The default database location is `$XDG_CACHE_HOME/swivy/db`.
 - The database directory is a local filesystem on Linux or macOS; NFS/SMB/FUSE
   and Windows are unsupported.
 - Upstream zips are cached locally by default so rebuilds and incremental

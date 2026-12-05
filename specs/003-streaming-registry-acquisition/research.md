@@ -30,4 +30,4 @@
 8. **Credentials** — parse `~/.docker/config.json`: `auths[host].auth`
    (base64 `user:pass`), `credHelpers[host]` or `credsStore` → run
    `docker-credential-<name> get` with the server URL on stdin, parse
-   `{Username,Secret}`. Env `Z2_REGISTRY_TOKEN` and CLI flags override.
+   `{Username,Secret}`. Env `SWIVY_REGISTRY_TOKEN` and CLI flags override.

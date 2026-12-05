@@ -26,7 +26,7 @@
 //!     PURL type this codebase can fill in correctly without qualifiers
 //!     this scanner doesn't track today (`apk`'s and `rpm`'s registered
 //!     PURL types both expect a `distro` qualifier, e.g. `distro=3.20`,
-//!     to disambiguate the packaging repo; z2 doesn't thread the detected
+//!     to disambiguate the packaging repo; swivy doesn't thread the detected
 //!     OS release into this writer). Kept as reasonable, stable,
 //!     non-strict identifiers instead of a technically-registered but
 //!     under-qualified PURL that would misrepresent precision the scan
@@ -100,7 +100,7 @@ fn methodFor(vector: []const u8) ?[]const u8 {
 
 const Tool = struct {
     type: []const u8 = "application",
-    name: []const u8 = "z2",
+    name: []const u8 = "swivy",
     version: []const u8,
 };
 

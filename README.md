@@ -1,4 +1,4 @@
-<h1 align="center">z2</h1>
+<h1 align="center">swivy</h1>
 
 <p align="center">
 <b>Container image vulnerability scanner in Zig — streaming parallel stages, and a memory-mapped local database.</b>
@@ -16,15 +16,15 @@
 <a href="#benchmarks">Benchmarks</a>
 </p>
 
-[z2](https://github.com/dbrrt/swivy) takes an image and prints the vulnerabilities in it. It pulls the registry itself, streams each layer, and inventories OS packages and language dependencies concurrently. Matching reads a local memory-mapped database: no locks and no allocation on that path. The same pipeline accepts a `docker save` tarball, an OCI layout, a filesystem tree, a git repository, or a CycloneDX or SPDX SBOM.
+[swivy](https://github.com/dbrrt/swivy) takes an image and prints the vulnerabilities in it. It pulls the registry itself, streams each layer, and inventories OS packages and language dependencies concurrently. Matching reads a local memory-mapped database: no locks and no allocation on that path. The same pipeline accepts a `docker save` tarball, an OCI layout, a filesystem tree, a git repository, or a CycloneDX or SPDX SBOM.
 
 Waves 1–9 and wave 13 are implemented. Parity against Trivy on 11 pinned reference images has zero unexplained differences ([roadmap](specs/ROADMAP.md)). Next: more ecosystems ([spec](specs/010-more-ecosystems/spec.md)), secrets ([spec](specs/011-secrets-scanning/spec.md)), misconfiguration ([spec](specs/012-misconfiguration/spec.md)), and Red Hat rows from trivy-db.
 
-`build.zig.zon` is version `0.0.0`. `z2 --version` prints that version and the git short SHA.
+`build.zig.zon` is version `0.0.0`. `swivy --version` prints that version and the git short SHA.
 
 ## Install
 
-**Zig** 0.16.0 (`zig` on `PATH`). z2 builds against a sibling checkout of [corail](https://github.com/coraild-labs/corail). [just](https://github.com/casey/just) is optional.
+**Zig** 0.16.0 (`zig` on `PATH`). swivy builds against a sibling checkout of [corail](https://github.com/coraild-labs/corail). [just](https://github.com/casey/just) is optional.
 
 ```bash
 git clone https://github.com/dbrrt/swivy
@@ -35,16 +35,16 @@ just build
 
 `build.zig.zon` reads that checkout from `../zocker`.
 
-The binary is `zig-out/bin/z2`. `zig build -Doptimize=ReleaseFast` is the build the benchmarks measure. `just release` writes stripped static binaries for `x86_64-linux-musl`, `aarch64-linux-musl`, and `aarch64-macos` under `dist/`, plus `dist/SHA256SUMS`.
+The binary is `zig-out/bin/swivy`. `zig build -Doptimize=ReleaseFast` is the build the benchmarks measure. `just release` writes stripped static binaries for `x86_64-linux-musl`, `aarch64-linux-musl`, and `aarch64-macos` under `dist/`, plus `dist/SHA256SUMS`.
 
 ## Quick start
 
 ```bash
-z2 db update
-z2 scan alpine:3.20
+swivy db update
+swivy scan alpine:3.20
 ```
 
-`db update` downloads OSV.dev and builds a local database under `$XDG_CACHE_HOME/z2/db` (or `~/.cache/z2/db`). `scan` pulls `alpine:3.20`, inventories it, matches against that database, and prints a table. A clean Alpine scan looks like:
+`db update` downloads OSV.dev and builds a local database under `$XDG_CACHE_HOME/swivy/db` (or `~/.cache/swivy/db`). `scan` pulls `alpine:3.20`, inventories it, matches against that database, and prints a table. A clean Alpine scan looks like:
 
 ```text
 target: image alpine:3.20
@@ -53,7 +53,7 @@ scanned 1 layer(s), 14 package(s)
 no known vulnerabilities found
 ```
 
-From a checkout, `just scan alpine:3.20` runs the same command. An image already saved with Docker is `z2 scan --tar alpine.tar`. `--format json`, `--format sarif`, and `--format cyclonedx` write the other reports.
+From a checkout, `just scan alpine:3.20` runs the same command. An image already saved with Docker is `swivy scan --tar alpine.tar`. `--format json`, `--format sarif`, and `--format cyclonedx` write the other reports.
 
 ## Usage
 
@@ -69,16 +69,16 @@ From a checkout, `just scan alpine:3.20` runs the same command. An image already
 
 | Target | Command |
 | --- | --- |
-| Registry reference | `z2 scan alpine:3.20` |
-| `docker save` tarball | `z2 scan --tar <path>` |
-| OCI image layout | `z2 scan --oci-layout <dir>` |
-| Filesystem or rootfs | `z2 scan --fs <dir>` |
-| Git repository | `z2 scan --repo <path-or-url>` |
-| CycloneDX or SPDX JSON | `z2 scan --sbom <file>` |
+| Registry reference | `swivy scan alpine:3.20` |
+| `docker save` tarball | `swivy scan --tar <path>` |
+| OCI image layout | `swivy scan --oci-layout <dir>` |
+| Filesystem or rootfs | `swivy scan --fs <dir>` |
+| Git repository | `swivy scan --repo <path-or-url>` |
+| CycloneDX or SPDX JSON | `swivy scan --sbom <file>` |
 
 OS packages come from Alpine apk, Debian and Ubuntu dpkg (including distroless `status.d`), and rpm in SQLite, ndb, and BerkeleyDB form. The ecosystem string is release-precise (`Alpine:v3.20`, `Debian:12`, `Ubuntu:22.04:LTS`). Language dependencies cover npm, PyPI, Go modules (including the toolchain stdlib), Maven (including nested jars), RubyGems, and crates.io, read from lockfiles, installed metadata, and binaries. `db update --source trivy-db` ingests [Trivy's published database](https://github.com/aquasecurity/trivy) into the same format. The `"Red Hat"` and `"Red Hat CPE"` buckets are left for a later wave.
 
-Reports are a table, versioned JSON (`schema_version` 2), SARIF 2.1.0, or CycloneDX 1.6 with vulnerabilities embedded. `--severity`, `--ignore-unfixed`, and `.z2ignore` filter findings. The process exits 0 when nothing remains, `--exit-code` (default 1) when findings remain, 2 on a scan error, 64 on a usage error, and 75 when `db update` cannot take its lock.
+Reports are a table, versioned JSON (`schema_version` 2), SARIF 2.1.0, or CycloneDX 1.6 with vulnerabilities embedded. `--severity`, `--ignore-unfixed`, and `.swivyignore` filter findings. The process exits 0 when nothing remains, `--exit-code` (default 1) when findings remain, 2 on a scan error, 64 on a usage error, and 75 when `db update` cannot take its lock.
 
 Every flag is listed in the [CLI reference](docs/site/src/reference/cli.md). The JSON fields are in the [report schema](docs/site/src/reference/report-schema.md).
 
@@ -90,15 +90,15 @@ Every flag is listed in the [CLI reference](docs/site/src/reference/cli.md). The
 | `--platform` | `linux/amd64` | Platform inside a multi-arch index |
 | `--severity` | all classes | Comma-separated classes to keep |
 | `--ignore-unfixed` | off | Drop findings with no fixed version |
-| `--ignorefile` | `.z2ignore` if present | Vulnerability IDs to suppress |
+| `--ignorefile` | `.swivyignore` if present | Vulnerability IDs to suppress |
 | `--exit-code` | `1` | Status when findings survive filtering |
-| `--db-dir` | `$XDG_CACHE_HOME/z2/db` | Local database directory |
+| `--db-dir` | `$XDG_CACHE_HOME/swivy/db` | Local database directory |
 | `--db-max-age` | 7 days | Age after which the local database is stale |
 | `--offline` | off | Inventory only; skip matching |
 | `--db-only` | off | Match locally and skip the OSV.dev fallback |
 | `--online` | off | Query OSV.dev even when a fresh database exists |
 
-With a fresh local database, `scan` matches locally. With none, it queries the OSV.dev API. `Z2_REGISTRY_TOKEN` supplies a bearer token for registry pulls. `Z2_MIRROR_KEY` is the fallback for `db update --mirror --mirror-key`.
+With a fresh local database, `scan` matches locally. With none, it queries the OSV.dev API. `SWIVY_REGISTRY_TOKEN` supplies a bearer token for registry pulls. `SWIVY_MIRROR_KEY` is the fallback for `db update --mirror --mirror-key`.
 
 ## Build from source
 
@@ -116,16 +116,16 @@ zig build test
 | `just test` | Offline fixture tests |
 | `just ci` | Format check and `just test` |
 | `just release` | Static binaries and `SHA256SUMS` under `dist/` |
-| `just bench` | Median wall time of z2 and Trivy on the fixture set |
-| `just bench-check` | Fail when a z2 median exceeds `bench/budget.json` |
+| `just bench` | Median wall time of swivy and Trivy on the fixture set |
+| `just bench-check` | Fail when a swivy median exceeds `bench/budget.json` |
 | `just parity` | Diff inventory and findings against Trivy on 11 pinned images |
 | `just docs-serve` | Serve the book in [`docs/site/`](docs/site/) at http://localhost:3000 |
 
 ## Benchmarks
 
-`just bench` is the offline comparison: `docker save` tarballs in the `ci` set, ReleaseFast, median of 5 iterations. This table is the run recorded in [`bench/baseline.json`](bench/baseline.json) on Linux x86_64 (22 cores, git `442df1f`) against Trivy 0.67.0. z2's median peak RSS on these images is about 2 MB.
+`just bench` is the offline comparison: `docker save` tarballs in the `ci` set, ReleaseFast, median of 5 iterations. This table is the run recorded in [`bench/baseline.json`](bench/baseline.json) on Linux x86_64 (22 cores, git `442df1f`) against Trivy 0.67.0. swivy's median peak RSS on these images is about 2 MB.
 
-| Image | z2 | Trivy 0.67.0 |
+| Image | swivy | Trivy 0.67.0 |
 | --- | ---: | ---: |
 | alpine | **1.32 ms** | 51.26 ms |
 | debian | **1.25 ms** | 52.91 ms |

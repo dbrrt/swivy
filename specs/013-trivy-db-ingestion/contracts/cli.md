@@ -1,7 +1,7 @@
-# Contract: `z2 db update --source`
+# Contract: `swivy db update --source`
 
 ```text
-z2 db update [--db-dir <dir>] [--ecosystems <a,b,c>] [--base-url <url>]
+swivy db update [--db-dir <dir>] [--ecosystems <a,b,c>] [--base-url <url>]
              [--parallel <n>] [--shard-bytes <n>] [--gc-grace <seconds>]
              [--wait[=<seconds>]] [--timings]
              [--source osv|trivy-db|both]
@@ -19,7 +19,7 @@ z2 db update [--db-dir <dir>] [--ecosystems <a,b,c>] [--base-url <url>]
   and `--gc-grace` behavior are unchanged and apply uniformly across
   sources sharing one generation.
 
-## Contract: `z2 db status`
+## Contract: `swivy db status`
 
 Adds, only when the current generation includes trivy-db-sourced shards:
 

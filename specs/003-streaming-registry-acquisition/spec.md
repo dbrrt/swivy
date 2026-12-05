@@ -10,7 +10,7 @@
 
 ## Context
 
-Today z2 shells out to `docker save`, writes a tarball to disk, then each layer
+Today swivy shells out to `docker save`, writes a tarball to disk, then each layer
 task re-opens the tarball, reads the whole layer into memory, gunzips it into a
 second buffer and only then walks it. That is the largest cost in the pipeline
 and bounds memory by image size. This wave replaces it with direct registry
@@ -23,21 +23,21 @@ content-addressed layer cache so unchanged layers are never processed twice.
 
 - Q: Is zstd decompression available without a dependency? → A: Yes, `std.compress.zstd` exists in Zig 0.16 alongside `std.compress.flate`; no new dependency.
 - Q: How are layers inside a `docker save` tarball streamed without buffering? → A: One pass over the outer tar records each layer entry's byte offset and size; each layer task then reads its entry with positional reads (`Io.File.readPositional`) through a bounded reader, so tasks stream independently from one file with no seeking races.
-- Q: What does the layer cache store? → A: Only extracted metadata per layer digest (package databases, whiteouts, os-release bytes), as a versioned binary file under `$XDG_CACHE_HOME/z2/layers/<algo>/<hex>`; never blob bytes.
-- Q: Which registry auth flows are in scope? → A: Anonymous, Basic, and Bearer token via `WWW-Authenticate` challenge; credentials from `~/.docker/config.json` `auths` and `credHelpers`/`credsStore` (exec `docker-credential-<name> get`), overridable by `--username/--password` and `Z2_REGISTRY_TOKEN`.
+- Q: What does the layer cache store? → A: Only extracted metadata per layer digest (package databases, whiteouts, os-release bytes), as a versioned binary file under `$XDG_CACHE_HOME/swivy/layers/<algo>/<hex>`; never blob bytes.
+- Q: Which registry auth flows are in scope? → A: Anonymous, Basic, and Bearer token via `WWW-Authenticate` challenge; credentials from `~/.docker/config.json` `auths` and `credHelpers`/`credsStore` (exec `docker-credential-<name> get`), overridable by `--username/--password` and `SWIVY_REGISTRY_TOKEN`.
 - Q: Default concurrency? → A: `--parallel` defaults to CPU count, capped at 16 for network blob downloads; extraction tasks are not capped beyond the download limit since each consumes its own stream.
 
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Scan an image straight from a registry (Priority: P1)
 
-A user runs `z2 scan alpine:3.20` with no Docker daemon and gets results.
+A user runs `swivy scan alpine:3.20` with no Docker daemon and gets results.
 
 **Why this priority**: Removes the `docker save` round-trip (often the majority
-of wall time) and makes z2 usable in CI without a daemon.
+of wall time) and makes swivy usable in CI without a daemon.
 
 **Independent Test**: With a local registry container serving a fixture image,
-`z2 scan localhost:5000/alpine:3.20` produces the same report as the tarball
+`swivy scan localhost:5000/alpine:3.20` produces the same report as the tarball
 path.
 
 **Acceptance Scenarios**:
@@ -89,7 +89,7 @@ shows zero bytes extracted for the shared layers.
    **Then** its extracted package-database entries are loaded from the cache
    instead of the blob.
 2. **Given** `--no-cache`, **When** scanning, **Then** the cache is bypassed.
-3. **Given** a cache entry written by an older z2 version, **When** read,
+3. **Given** a cache entry written by an older swivy version, **When** read,
    **Then** it is ignored and rebuilt.
 
 ---
@@ -118,7 +118,7 @@ Transient registry errors do not fail the scan.
 
 ### Functional Requirements
 
-- **FR-001**: z2 MUST implement the OCI Distribution API client: manifest and
+- **FR-001**: swivy MUST implement the OCI Distribution API client: manifest and
   index resolution, blob download, token authentication, digest verification.
 - **FR-002**: Layer blobs MUST be downloaded and processed concurrently with a
   configurable concurrency limit (`--parallel`, default: CPU count).
@@ -132,12 +132,12 @@ Transient registry errors do not fail the scan.
 - **FR-006**: `docker save` tarballs and OCI layout directories MUST remain
   supported as sources through the same streaming pipeline; `docker save` via
   the daemon becomes an explicit `--from docker` fallback.
-- **FR-007**: A content-addressed cache under `$XDG_CACHE_HOME/z2/layers`
+- **FR-007**: A content-addressed cache under `$XDG_CACHE_HOME/swivy/layers`
   MUST store the extracted relevant entries per layer digest with a format
   version.
 - **FR-008**: Blob downloads MUST support resume via Range and bounded retries.
 - **FR-009**: Docker credential store and credential helpers MUST be honoured;
-  `--username/--password` and `Z2_REGISTRY_TOKEN` override them.
+  `--username/--password` and `SWIVY_REGISTRY_TOKEN` override them.
 
 ### Key Entities
 

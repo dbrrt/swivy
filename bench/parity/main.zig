@@ -1,9 +1,9 @@
-//! parity — Trivy-parity harness for z2 on pinned real images (spec 007
+//! parity — Trivy-parity harness for swivy on pinned real images (spec 007
 //! US1, tasks T002–T004; Constitution III made executable).
 //!
 //! Usage:
 //!   parity [--images bench/parity/images.json] [--explained bench/parity/explained.json]
-//!          [--cache bench/cache] [--z2 zig-out/bin/z2] [--trivy trivy]
+//!          [--cache bench/cache] [--swivy zig-out/bin/swivy] [--trivy trivy]
 //!          [--db-dir <dir>] [--json bench/parity/latest.json] [--parallel 4]
 //!          [--only <name>]... [--mirror <registry>] [--refresh] [--check]
 //!
@@ -18,7 +18,7 @@
 //!      --skip-db-update --list-all-pkgs --quiet` (`--list-all-pkgs` is what
 //!      makes Trivy emit `Results[].Packages[]`; without it only
 //!      vulnerable packages appear);
-//!   3. `<z2> scan --tar <tar> --format json --no-cache` plus either
+//!   3. `<swivy> scan --tar <tar> --format json --no-cache` plus either
 //!      `--db-only --db-dir <dir>` (when `--db-dir` is given: the strict
 //!      local-database path, no network) or `--online` (live OSV.dev);
 //!      `--no-cache` so a fixed analyzer is never masked by wave 3's layer
@@ -34,22 +34,22 @@
 //!      "explained".
 //!
 //! Both tools' raw JSON is kept next to the tarball
-//! (`<cache>/<name>.trivy.json`, `<cache>/<name>.z2.json`) for inspection.
+//! (`<cache>/<name>.trivy.json`, `<cache>/<name>.swivy.json`) for inspection.
 //! The report (`--json`) records tool versions, database snapshot dates,
 //! image digests, the host, and a per-image list of differences. `--check`
 //! exits 1 when any difference is unexplained or any image failed, naming
 //! image, class, package and id.
 //!
-//! Like `bench/main.zig`, this tool never imports the `z2` module: it drives
+//! Like `bench/main.zig`, this tool never imports the `swivy` module: it drives
 //! the installed binary through its CLI and JSON output only, so a change
-//! in z2 internals cannot skew the comparison.
+//! in swivy internals cannot skew the comparison.
 //!
-//! Known z2 JSON gap (spec 007 T002): schema-2 reports carry
+//! Known swivy JSON gap (spec 007 T002): schema-2 reports carry
 //! `package_count` and `findings[].package`, but no `packages[]` list. When
-//! `packages[]` is absent the z2 inventory is reconstructed from
+//! `packages[]` is absent the swivy inventory is reconstructed from
 //! `findings[].package` only and marked incomplete: `missing_package` is
 //! then not classified (it would fire for every clean package) and the
-//! table flags the z2 package column with `*`. Once z2 emits `packages[]`
+//! table flags the swivy package column with `*`. Once swivy emits `packages[]`
 //! (same shape as `findings[].package`) this tool uses it unchanged.
 
 const std = @import("std");
@@ -62,10 +62,10 @@ const usage =
     \\  --images <path>      pinned image list (default: bench/parity/images.json)
     \\  --explained <path>   accepted divergences (default: bench/parity/explained.json)
     \\  --cache <dir>        tarball and raw-output cache (default: bench/cache)
-    \\  --z2 <path>          z2 binary (default: zig-out/bin/z2)
+    \\  --swivy <path>       swivy binary (default: zig-out/bin/swivy)
     \\  --trivy <path>       trivy binary (default: trivy, from PATH)
     \\  --db-dir <dir>       scan with `--db-only --db-dir <dir>` against a local
-    \\                       z2 database; without it z2 runs `--online`
+    \\                       swivy database; without it swivy runs `--online`
     \\  --json <path>        report file (default: bench/parity/latest.json)
     \\  --parallel <n>       images processed concurrently (default: 4)
     \\  --only <name>        run only this image (repeatable)
@@ -83,7 +83,7 @@ const usage =
 const default_images = "bench/parity/images.json";
 const default_explained = "bench/parity/explained.json";
 const default_cache = "bench/cache";
-const default_z2 = "zig-out/bin/z2";
+const default_swivy = "zig-out/bin/swivy";
 const default_trivy = "trivy";
 const default_json = "bench/parity/latest.json";
 
@@ -124,7 +124,7 @@ const Options = struct {
     images: []const u8 = default_images,
     explained: []const u8 = default_explained,
     cache: []const u8 = default_cache,
-    z2: []const u8 = default_z2,
+    swivy: []const u8 = default_swivy,
     trivy: []const u8 = default_trivy,
     db_dir: ?[]const u8 = null,
     json_out: []const u8 = default_json,
@@ -160,7 +160,7 @@ const Package = struct {
     name: []const u8,
     version: []const u8,
     kind: Kind,
-    /// Where the tool found this (name, version): z2's `package.path`,
+    /// Where the tool found this (name, version): swivy's `package.path`,
     /// Trivy's `Packages[].FilePath` (else the result `Target`); empty for
     /// OS packages. Several locations of the same version are joined with
     /// `", "`.
@@ -188,7 +188,7 @@ const Side = struct {
     /// False when the tool's JSON carried no package list and `packages`
     /// was reconstructed from findings only (see the module doc comment).
     complete: bool,
-    /// The tool's own package count when it states one (z2's
+    /// The tool's own package count when it states one (swivy's
     /// `package_count`), otherwise `packages.len`.
     package_total: usize,
 };
@@ -209,11 +209,11 @@ const Difference = struct {
     id: ?[]const u8 = null,
     /// Trivy's side of the difference: version(s) or raw id.
     trivy: ?[]const u8 = null,
-    /// z2's side of the difference: version(s) or raw id.
-    z2: ?[]const u8 = null,
+    /// swivy's side of the difference: version(s) or raw id.
+    swivy: ?[]const u8 = null,
     /// Where the differing package lives (`Package.path`/`Finding.path`):
     /// the side that has the package or finding for `missing_*`/`extra_*`,
-    /// z2's for `id_spelling`, and for `version_mismatch` the locations of
+    /// swivy's for `id_spelling`, and for `version_mismatch` the locations of
     /// every version only one side reports. Null when neither side records
     /// one (OS packages); what an explained entry's `path` glob matches.
     path: ?[]const u8 = null,
@@ -241,7 +241,7 @@ const ImageReport = struct {
     status: []const u8,
     @"error": ?[]const u8 = null,
     trivy: ?SideStats = null,
-    z2: ?SideStats = null,
+    swivy: ?SideStats = null,
     differences: []const Difference = &.{},
     explained: usize = 0,
     unexplained: usize = 0,
@@ -250,7 +250,7 @@ const ImageReport = struct {
 const ToolInfo = struct {
     path: []const u8,
     version: []const u8,
-    /// Trivy: the vulnerability DB's `UpdatedAt`; z2: `db status`'s
+    /// Trivy: the vulnerability DB's `UpdatedAt`; swivy: `db status`'s
     /// generation and age, or "online" when scanning against live OSV.dev.
     db_snapshot: []const u8,
 };
@@ -277,7 +277,7 @@ const Report = struct {
     /// "db-only" (local database via --db-dir) or "online".
     mode: []const u8,
     host: Host,
-    tools: struct { z2: ToolInfo, trivy: ToolInfo },
+    tools: struct { swivy: ToolInfo, trivy: ToolInfo },
     images: []const ImageReport,
     summary: Summary,
 };
@@ -324,10 +324,10 @@ pub fn main(init: std.process.Init) !void {
     const selected = try selectImages(arena, images_file.images, opts.only);
     if (selected.len == 0) return fail("no image selected (check --only against {s})\n", .{opts.images});
 
-    // Tool discovery. z2 is required; Trivy is required too — this tool
+    // Tool discovery. swivy is required; Trivy is required too — this tool
     // exists to compare against it.
-    const z2_version = toolVersion(arena, gpa, io, &.{ opts.z2, "--version" }) catch |err| switch (err) {
-        error.FileNotFound => return fail("z2 binary not found: {s} (build it first or pass --z2)\n", .{opts.z2}),
+    const swivy_version = toolVersion(arena, gpa, io, &.{ opts.swivy, "--version" }) catch |err| switch (err) {
+        error.FileNotFound => return fail("swivy binary not found: {s} (build it first or pass --swivy)\n", .{opts.swivy}),
         else => return err,
     };
     const trivy_out = runCapture(arena, io, &.{ opts.trivy, "--version" }) catch |err| switch (err) {
@@ -335,7 +335,7 @@ pub fn main(init: std.process.Init) !void {
         else => return err,
     };
     const trivy_info = trivyVersionInfo(trivy_out.stdout);
-    const z2_db = try z2DbSnapshot(arena, io, opts);
+    const swivy_db = try swivyDbSnapshot(arena, io, opts);
 
     const host: Host = .{
         .os = @tagName(builtin.os.tag),
@@ -345,8 +345,8 @@ pub fn main(init: std.process.Init) !void {
     };
     const mode: []const u8 = if (opts.db_dir != null) "db-only" else "online";
 
-    std.log.info("images={d} mode={s} parallel={d} z2={s} ({s}; db: {s}) trivy={s} ({s}; db: {s}) cpus={d} sha={s}", .{
-        selected.len, mode,               opts.parallel,            opts.z2,        z2_version,   z2_db,
+    std.log.info("images={d} mode={s} parallel={d} swivy={s} ({s}; db: {s}) trivy={s} ({s}; db: {s}) cpus={d} sha={s}", .{
+        selected.len, mode,               opts.parallel,            opts.swivy,     swivy_version, swivy_db,
         opts.trivy,   trivy_info.version, trivy_info.db_updated_at, host.cpu_count, host.git_sha,
     });
 
@@ -401,7 +401,7 @@ pub fn main(init: std.process.Init) !void {
             .tar = tar,
             .status = "ok",
             .trivy = .{ .packages = result.trivy.package_total, .findings = result.trivy.findings.len, .inventory_complete = result.trivy.complete },
-            .z2 = .{ .packages = result.z2.package_total, .findings = result.z2.findings.len, .inventory_complete = result.z2.complete },
+            .swivy = .{ .packages = result.swivy.package_total, .findings = result.swivy.findings.len, .inventory_complete = result.swivy.complete },
             .differences = result.differences,
             .explained = counts.explained,
             .unexplained = counts.unexplained,
@@ -413,7 +413,7 @@ pub fn main(init: std.process.Init) !void {
         .mode = mode,
         .host = host,
         .tools = .{
-            .z2 = .{ .path = opts.z2, .version = z2_version, .db_snapshot = z2_db },
+            .swivy = .{ .path = opts.swivy, .version = swivy_version, .db_snapshot = swivy_db },
             .trivy = .{ .path = opts.trivy, .version = trivy_info.version, .db_snapshot = trivy_info.db_updated_at },
         },
         .images = image_reports.items,
@@ -449,8 +449,8 @@ fn parseArgs(arena: std.mem.Allocator, args: []const [:0]const u8) !Options {
             opts.explained = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--cache")) {
             opts.cache = try nextArg(args, &i);
-        } else if (std.mem.eql(u8, arg, "--z2")) {
-            opts.z2 = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--swivy")) {
+            opts.swivy = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--trivy")) {
             opts.trivy = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--db-dir")) {
@@ -557,7 +557,7 @@ fn runCapture(allocator: std.mem.Allocator, io: Io, argv: []const []const u8) !R
 
 /// First stdout line of `argv` when it exits 0, otherwise "unknown".
 /// `error.FileNotFound` propagates so callers can tell "absent" from
-/// "present but has no --version" (z2 gains `--version` in spec 007 T008;
+/// "present but has no --version" (swivy gains `--version` in spec 007 T008;
 /// until then it reads "unknown").
 fn toolVersion(arena: std.mem.Allocator, gpa: std.mem.Allocator, io: Io, argv: []const []const u8) ![]const u8 {
     const out = try runCapture(gpa, io, argv);
@@ -616,25 +616,25 @@ fn trivyVersionInfo(stdout: []const u8) TrivyVersionInfo {
     return info;
 }
 
-/// z2's database snapshot for the report: with `--db-dir`, the
-/// `generation:`/`age:` lines of `z2 db status --db-dir <dir>` (z2 prints
+/// swivy's database snapshot for the report: with `--db-dir`, the
+/// `generation:`/`age:` lines of `swivy db status --db-dir <dir>` (swivy prints
 /// no absolute build date today; the age is relative to this run); without
 /// it, "online".
-fn z2DbSnapshot(arena: std.mem.Allocator, io: Io, opts: Options) ![]const u8 {
+fn swivyDbSnapshot(arena: std.mem.Allocator, io: Io, opts: Options) ![]const u8 {
     const db_dir = opts.db_dir orelse return "online (live OSV.dev at run time)";
-    const out = try runCapture(arena, io, &.{ opts.z2, "db", "status", "--db-dir", db_dir });
+    const out = try runCapture(arena, io, &.{ opts.swivy, "db", "status", "--db-dir", db_dir });
     if (out.exitCode() != 0) {
         // Every image would fail the same way under `--db-only`; say so
         // once, up front, with the command that fixes it.
-        return fail("z2 database at {s} is unusable ({s}); build it with `just parity-db`\n", .{
+        return fail("swivy database at {s} is unusable ({s}); build it with `just parity-db`\n", .{
             db_dir, firstLine(if (out.stdout.len > 0) out.stdout else out.stderr),
         });
     }
     return summariseDbStatus(arena, out.stdout);
 }
 
-/// `generation N built <ISO-8601>, age X ago` from `z2 db status`'s
-/// `generation:`/`built:`/`age:` lines; `built` is omitted when the z2
+/// `generation N built <ISO-8601>, age X ago` from `swivy db status`'s
+/// `generation:`/`built:`/`age:` lines; `built` is omitted when the swivy
 /// binary predates the `built:` line (spec 007 T005).
 fn summariseDbStatus(arena: std.mem.Allocator, stdout: []const u8) ![]const u8 {
     var generation: []const u8 = "?";
@@ -666,13 +666,13 @@ const Ctx = struct {
 /// Trivy keeps its vulnerability database in a bbolt file that a second
 /// `trivy image` process cannot open while the first holds it ("vulnerability
 /// database may be in use by another process: timeout" after a few seconds),
-/// so with `--parallel` workers only one Trivy scan runs at a time; z2 scans,
+/// so with `--parallel` workers only one Trivy scan runs at a time; swivy scans,
 /// pulls and saves stay concurrent.
 var trivy_lock: Io.Mutex = .init;
 
 const ImageResult = struct {
     trivy: Side,
-    z2: Side,
+    swivy: Side,
     differences: []const Difference,
 };
 
@@ -722,32 +722,32 @@ fn runImage(io: Io, ctx: *const Ctx, slot: *Slot) !ImageResult {
     if (trivy_out.exitCode() != 0) return failSlot(slot, "trivy exited with {?d}: {s}", .{ trivy_out.exitCode(), tail(trivy_out.stderr, 600) });
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/{s}.trivy.json", .{ opts.cache, spec.name }), .data = trivy_out.stdout });
 
-    // z2.
-    std.log.info("{s}: z2", .{spec.name});
+    // swivy.
+    std.log.info("{s}: swivy", .{spec.name});
     var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(arena, &.{ opts.z2, "scan", "--tar", tar, "--format", "json", "--no-cache" });
+    try argv.appendSlice(arena, &.{ opts.swivy, "scan", "--tar", tar, "--format", "json", "--no-cache" });
     if (opts.db_dir) |dir| {
         try argv.appendSlice(arena, &.{ "--db-only", "--db-dir", dir });
     } else {
         try argv.append(arena, "--online");
     }
-    const z2_out = try runCapture(arena, io, argv.items);
-    // z2 exits 1 when findings exist; that is a successful scan.
-    const z2_code = z2_out.exitCode();
-    if (z2_code != 0 and z2_code != 1) return failSlot(slot, "z2 exited with {?d}: {s}", .{ z2_code, tail(z2_out.stderr, 600) });
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/{s}.z2.json", .{ opts.cache, spec.name }), .data = z2_out.stdout });
+    const swivy_out = try runCapture(arena, io, argv.items);
+    // swivy exits 1 when findings exist; that is a successful scan.
+    const swivy_code = swivy_out.exitCode();
+    if (swivy_code != 0 and swivy_code != 1) return failSlot(slot, "swivy exited with {?d}: {s}", .{ swivy_code, tail(swivy_out.stderr, 600) });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/{s}.swivy.json", .{ opts.cache, spec.name }), .data = swivy_out.stdout });
 
     const trivy_side = parseTrivy(arena, trivy_out.stdout) catch |err|
         return failSlot(slot, "cannot parse trivy JSON: {s}", .{@errorName(err)});
-    const z2_side = parseZ2(arena, z2_out.stdout) catch |err|
-        return failSlot(slot, "cannot parse z2 JSON: {s} ({s})", .{ @errorName(err), tail(z2_out.stderr, 300) });
+    const swivy_side = parseSwivy(arena, swivy_out.stdout) catch |err|
+        return failSlot(slot, "cannot parse swivy JSON: {s} ({s})", .{ @errorName(err), tail(swivy_out.stderr, 300) });
 
-    const differences = try diff(arena, trivy_side, z2_side);
-    std.log.info("{s}: trivy {d} pkgs / {d} findings, z2 {d}{s} pkgs / {d} findings, {d} difference(s)", .{
-        spec.name,                         trivy_side.package_total, trivy_side.findings.len, z2_side.package_total,
-        if (z2_side.complete) "" else "*", z2_side.findings.len,     differences.len,
+    const differences = try diff(arena, trivy_side, swivy_side);
+    std.log.info("{s}: trivy {d} pkgs / {d} findings, swivy {d}{s} pkgs / {d} findings, {d} difference(s)", .{
+        spec.name,                            trivy_side.package_total, trivy_side.findings.len, swivy_side.package_total,
+        if (swivy_side.complete) "" else "*", swivy_side.findings.len,  differences.len,
     });
-    return .{ .trivy = trivy_side, .z2 = z2_side, .differences = differences };
+    return .{ .trivy = trivy_side, .swivy = swivy_side, .differences = differences };
 }
 
 fn failSlot(slot: *Slot, comptime fmt: []const u8, args: anytype) error{ImageFailed} {
@@ -805,7 +805,7 @@ fn pullReference(arena: std.mem.Allocator, spec: ImageSpec, mirror: ?[]const u8)
 
 /// Lowercases the name; for PyPI additionally applies PEP 503 (`_` and
 /// `.` become `-`, runs collapsed) because Trivy prints the METADATA
-/// spelling (`Jinja2`, `typing_extensions`) while OSV.dev/z2 use the
+/// spelling (`Jinja2`, `typing_extensions`) while OSV.dev/swivy use the
 /// normalised one.
 fn normaliseName(arena: std.mem.Allocator, kind: Kind, raw: []const u8) ![]const u8 {
     var out = try arena.alloc(u8, raw.len);
@@ -827,13 +827,13 @@ fn normaliseName(arena: std.mem.Allocator, kind: Kind, raw: []const u8) ![]const
 /// Canonical version string for comparison:
 ///
 /// - epoch: Trivy splits `Epoch`/`Version`/`Release` into separate fields
-///   (`Packages[].Version` alone has no epoch), z2 folds rpm epochs into
+///   (`Packages[].Version` alone has no epoch), swivy folds rpm epochs into
 ///   `version` as `epoch:version-release` and keeps dpkg's `Version:` line
 ///   verbatim (epoch included). Both sides are therefore rebuilt as
 ///   `[epoch:]version[-release]`; nothing is stripped, except a `0:` epoch,
 ///   which rpm/dpkg treat as "no epoch" and Trivy omits;
 /// - Go: Trivy prints module versions without the `v` (`1.2.3`, from the
-///   PURL) but `stdlib` with it; z2 prints them as found in the binary
+///   PURL) but `stdlib` with it; swivy prints them as found in the binary
 ///   (`v1.2.3`). A leading `v` before a digit is dropped for `go` only.
 fn normaliseVersion(arena: std.mem.Allocator, kind: Kind, raw: []const u8, epoch: ?i64) ![]const u8 {
     var v = raw;
@@ -851,7 +851,7 @@ fn normaliseVersion(arena: std.mem.Allocator, kind: Kind, raw: []const u8, epoch
 /// itself, an alias, or the tail of a distro-prefixed `<X>-CVE-YYYY-N`
 /// primary id such as OSV's `UBUNTU-CVE-…`/`DEBIAN-CVE-…`), else a `GHSA-`
 /// id (itself or alias), else the id unchanged. Trivy prints the CVE when
-/// one exists and the GHSA otherwise, so this folds z2's OSV primary ids
+/// one exists and the GHSA otherwise, so this folds swivy's OSV primary ids
 /// (`GO-…`, `PYSEC-…`, `RUSTSEC-…`, …) onto Trivy's spelling whenever the
 /// alias list allows; a remaining spelling difference is `id_spelling`.
 fn canonicalId(id: []const u8, aliases: []const []const u8) []const u8 {
@@ -876,7 +876,7 @@ fn kindFromTrivy(class: []const u8, typ: []const u8) ?Kind {
     return .lang;
 }
 
-fn kindFromZ2(ecosystem: []const u8) Kind {
+fn kindFromSwivy(ecosystem: []const u8) Kind {
     if (std.mem.eql(u8, ecosystem, "alpine") or std.mem.eql(u8, ecosystem, "debian") or std.mem.eql(u8, ecosystem, "rpm")) return .os;
     if (std.mem.eql(u8, ecosystem, "go")) return .go;
     if (std.mem.eql(u8, ecosystem, "pypi")) return .pypi;
@@ -995,12 +995,12 @@ fn parseTrivy(arena: std.mem.Allocator, bytes: []const u8) !Side {
     return b.finish(true, null);
 }
 
-/// z2 JSON (schema 2): `findings[]` of `{package, vulns[]}` and, when the
+/// swivy JSON (schema 2): `findings[]` of `{package, vulns[]}` and, when the
 /// binary emits it, a top-level `packages[]` in the same shape as
 /// `findings[].package` (`name`, `version`, `ecosystem`, `epoch`). Without
 /// `packages[]` the inventory is reconstructed from the findings and the
 /// side is marked incomplete (see the module doc comment).
-fn parseZ2(arena: std.mem.Allocator, bytes: []const u8) !Side {
+fn parseSwivy(arena: std.mem.Allocator, bytes: []const u8) !Side {
     const trimmed = std.mem.trim(u8, bytes, " \t\r\n");
     const root = try std.json.parseFromSliceLeaky(std.json.Value, arena, trimmed, .{});
     if (root != .object) return error.UnexpectedJson;
@@ -1011,7 +1011,7 @@ fn parseZ2(arena: std.mem.Allocator, bytes: []const u8) !Side {
     if (packages) |list| {
         for (list) |pkg| {
             if (pkg != .object) continue;
-            try addZ2Package(&b, pkg.object);
+            try addSwivyPackage(&b, pkg.object);
         }
     }
     for (findings) |finding| {
@@ -1019,9 +1019,9 @@ fn parseZ2(arena: std.mem.Allocator, bytes: []const u8) !Side {
         const pkg_value = finding.object.get("package") orelse continue;
         if (pkg_value != .object) continue;
         const pkg = pkg_value.object;
-        if (packages == null) try addZ2Package(&b, pkg);
+        if (packages == null) try addSwivyPackage(&b, pkg);
         const name = getString(pkg, "name") orelse continue;
-        const kind = kindFromZ2(getString(pkg, "ecosystem") orelse "");
+        const kind = kindFromSwivy(getString(pkg, "ecosystem") orelse "");
         const path = getString(pkg, "path") orelse "";
         for (getArray(finding.object, "vulns") orelse &.{}) |vuln| {
             if (vuln != .object) continue;
@@ -1038,10 +1038,10 @@ fn parseZ2(arena: std.mem.Allocator, bytes: []const u8) !Side {
     return b.finish(complete, if (complete) null else declared);
 }
 
-fn addZ2Package(b: *SideBuilder, pkg: std.json.ObjectMap) !void {
+fn addSwivyPackage(b: *SideBuilder, pkg: std.json.ObjectMap) !void {
     const name = getString(pkg, "name") orelse return;
     const version = getString(pkg, "version") orelse "";
-    const kind = kindFromZ2(getString(pkg, "ecosystem") orelse "");
+    const kind = kindFromSwivy(getString(pkg, "ecosystem") orelse "");
     try b.addPackage(kind, name, version, getInt(pkg, "epoch"), getString(pkg, "path") orelse "");
 }
 
@@ -1106,13 +1106,13 @@ fn hasVersion(list: []const Located, version: []const u8) bool {
 }
 
 /// For a `version_mismatch`: where the versions only one side reports came
-/// from — Trivy's one-sided versions first, then z2's — so an explained
+/// from — Trivy's one-sided versions first, then swivy's — so an explained
 /// entry can be scoped to, e.g., the lockfile that contributed a second
-/// version z2 alone lists.
-fn mismatchPaths(arena: std.mem.Allocator, trivy: []const Located, z2: []const Located) !?[]const u8 {
+/// version swivy alone lists.
+fn mismatchPaths(arena: std.mem.Allocator, trivy: []const Located, swivy: []const Located) !?[]const u8 {
     var only: std.ArrayList(Located) = .empty;
-    for (trivy) |v| if (!hasVersion(z2, v.version)) try only.append(arena, v);
-    for (z2) |v| if (!hasVersion(trivy, v.version)) try only.append(arena, v);
+    for (trivy) |v| if (!hasVersion(swivy, v.version)) try only.append(arena, v);
+    for (swivy) |v| if (!hasVersion(trivy, v.version)) try only.append(arena, v);
     return joinPaths(arena, only.items);
 }
 
@@ -1124,9 +1124,9 @@ fn nameOfKey(key: []const u8) []const u8 {
 
 /// Inventory and finding diff, Trivy as the reference (Constitution III):
 ///
-/// - `missing_package`: Trivy lists it, z2 does not (only when z2's
+/// - `missing_package`: Trivy lists it, swivy does not (only when swivy's
 ///   inventory is complete, see `Side.complete`);
-/// - `extra_package`: z2 lists it, Trivy does not;
+/// - `extra_package`: swivy lists it, Trivy does not;
 /// - `version_mismatch`: both list it, the (sorted, deduplicated) version
 ///   sets differ;
 /// - `missing_finding` / `extra_finding`: a (package, canonical id) pair
@@ -1135,23 +1135,23 @@ fn nameOfKey(key: []const u8) []const u8 {
 ///   (e.g. `UBUNTU-CVE-2016-2781` vs `CVE-2016-2781`).
 ///
 /// Sorted by class, package, id so reports are stable.
-fn diff(arena: std.mem.Allocator, trivy: Side, z2: Side) ![]const Difference {
+fn diff(arena: std.mem.Allocator, trivy: Side, swivy: Side) ![]const Difference {
     var out: std.ArrayList(Difference) = .empty;
 
     var trivy_versions = try versionsByKey(arena, trivy.packages);
-    var z2_versions = try versionsByKey(arena, z2.packages);
+    var swivy_versions = try versionsByKey(arena, swivy.packages);
     for (trivy_versions.keys(), trivy_versions.values()) |key, tv| {
-        if (z2_versions.get(key)) |zv| {
+        if (swivy_versions.get(key)) |zv| {
             if (!sameVersions(tv.items, zv.items)) {
                 try out.append(arena, .{
                     .class = .version_mismatch,
                     .package = nameOfKey(key),
                     .trivy = try joinVersions(arena, tv.items),
-                    .z2 = try joinVersions(arena, zv.items),
+                    .swivy = try joinVersions(arena, zv.items),
                     .path = try mismatchPaths(arena, tv.items, zv.items),
                 });
             }
-        } else if (z2.complete) {
+        } else if (swivy.complete) {
             try out.append(arena, .{
                 .class = .missing_package,
                 .package = nameOfKey(key),
@@ -1160,12 +1160,12 @@ fn diff(arena: std.mem.Allocator, trivy: Side, z2: Side) ![]const Difference {
             });
         }
     }
-    for (z2_versions.keys(), z2_versions.values()) |key, zv| {
+    for (swivy_versions.keys(), swivy_versions.values()) |key, zv| {
         if (trivy_versions.get(key) == null) {
             try out.append(arena, .{
                 .class = .extra_package,
                 .package = nameOfKey(key),
-                .z2 = try joinVersions(arena, zv.items),
+                .swivy = try joinVersions(arena, zv.items),
                 .path = try joinPaths(arena, zv.items),
             });
         }
@@ -1173,21 +1173,21 @@ fn diff(arena: std.mem.Allocator, trivy: Side, z2: Side) ![]const Difference {
 
     var trivy_findings: std.StringArrayHashMapUnmanaged(Finding) = .empty;
     for (trivy.findings) |f| try trivy_findings.put(arena, try findingKey(arena, f), f);
-    var z2_findings: std.StringArrayHashMapUnmanaged(Finding) = .empty;
-    for (z2.findings) |f| try z2_findings.put(arena, try findingKey(arena, f), f);
+    var swivy_findings: std.StringArrayHashMapUnmanaged(Finding) = .empty;
+    for (swivy.findings) |f| try swivy_findings.put(arena, try findingKey(arena, f), f);
 
     for (trivy_findings.keys(), trivy_findings.values()) |key, tf| {
-        if (z2_findings.get(key)) |zf| {
+        if (swivy_findings.get(key)) |zf| {
             if (!std.mem.eql(u8, tf.raw_id, zf.raw_id)) {
-                try out.append(arena, .{ .class = .id_spelling, .package = tf.name, .id = tf.id, .trivy = tf.raw_id, .z2 = zf.raw_id, .path = optionalPath(zf.path) });
+                try out.append(arena, .{ .class = .id_spelling, .package = tf.name, .id = tf.id, .trivy = tf.raw_id, .swivy = zf.raw_id, .path = optionalPath(zf.path) });
             }
         } else {
             try out.append(arena, .{ .class = .missing_finding, .package = tf.name, .id = tf.id, .trivy = tf.raw_id, .path = optionalPath(tf.path) });
         }
     }
-    for (z2_findings.keys(), z2_findings.values()) |key, zf| {
+    for (swivy_findings.keys(), swivy_findings.values()) |key, zf| {
         if (trivy_findings.get(key) == null) {
-            try out.append(arena, .{ .class = .extra_finding, .package = zf.name, .id = zf.id, .z2 = zf.raw_id, .path = optionalPath(zf.path) });
+            try out.append(arena, .{ .class = .extra_finding, .package = zf.name, .id = zf.id, .swivy = zf.raw_id, .path = optionalPath(zf.path) });
         }
     }
 
@@ -1253,7 +1253,7 @@ const ExplainCounts = struct { explained: usize, unexplained: usize };
 
 /// An entry's `path` glob against a difference's path list. `Difference.
 /// path` joins several locations with `", "`, and the entry applies only
-/// when the glob matches **every** one of them: a package z2 found both in
+/// when the glob matches **every** one of them: a package swivy found both in
 /// an installed `package.json` and in a lockfile is not "lockfile only", so
 /// a `*/package-lock.json` entry must not cover it — a glob over the joined
 /// string would, whenever the list happened to end with the lockfile (the
@@ -1299,20 +1299,20 @@ fn explain(differences: []const Difference, entries: []const Explained, image: [
 
 fn writeTable(w: *Io.Writer, report: Report) !void {
     try w.print("\nparity: images={d} mode={s} cpus={d} sha={s}\n", .{ report.images.len, report.mode, report.host.cpu_count, report.host.git_sha });
-    try w.print("  z2:    {s} ({s}) db: {s}\n", .{ report.tools.z2.path, report.tools.z2.version, report.tools.z2.db_snapshot });
+    try w.print("  swivy:    {s} ({s}) db: {s}\n", .{ report.tools.swivy.path, report.tools.swivy.version, report.tools.swivy.db_snapshot });
     try w.print("  trivy: {s} ({s}) db: {s}\n\n", .{ report.tools.trivy.path, report.tools.trivy.version, report.tools.trivy.db_snapshot });
     try w.print("{s:<18} {s:<7} {s:>14} {s:>16} {s:>6} {s:>10} {s:>12}\n", .{
-        "IMAGE", "STATUS", "PKGS trivy/z2", "FINDINGS trivy/z2", "DIFFS", "EXPLAINED", "UNEXPLAINED",
+        "IMAGE", "STATUS", "PKGS trivy/swivy", "FINDINGS trivy/swivy", "DIFFS", "EXPLAINED", "UNEXPLAINED",
     });
     var partial = false;
     for (report.images) |image| {
         try w.print("{s:<18} {s:<7} ", .{ image.name, image.status });
-        if (image.trivy == null or image.z2 == null) {
+        if (image.trivy == null or image.swivy == null) {
             try w.print("{s}\n", .{image.@"error" orelse "failed"});
             continue;
         }
         const t = image.trivy.?;
-        const z = image.z2.?;
+        const z = image.swivy.?;
         var pkgs_buf: [48]u8 = undefined;
         var findings_buf: [48]u8 = undefined;
         const star: []const u8 = if (z.inventory_complete) "" else "*";
@@ -1321,7 +1321,7 @@ fn writeTable(w: *Io.Writer, report: Report) !void {
         const findings = try std.fmt.bufPrint(&findings_buf, "{d}/{d}", .{ t.findings, z.findings });
         try w.print("{s:>14} {s:>16} {d:>6} {d:>10} {d:>12}\n", .{ pkgs, findings, image.differences.len, image.explained, image.unexplained });
     }
-    if (partial) try w.writeAll("  * z2 JSON lists no packages[]: z2 inventory derived from findings only; missing_package not classified\n");
+    if (partial) try w.writeAll("  * swivy JSON lists no packages[]: swivy inventory derived from findings only; missing_package not classified\n");
     try w.print("\ntotal: {d} image(s), {d} ok, {d} failed, {d} difference(s), {d} explained, {d} unexplained\n", .{
         report.summary.images, report.summary.ok, report.summary.failed, report.summary.differences, report.summary.explained, report.summary.unexplained,
     });
@@ -1330,8 +1330,8 @@ fn writeTable(w: *Io.Writer, report: Report) !void {
         for (report.images) |image| {
             for (image.differences) |d| {
                 if (d.explained) continue;
-                try w.print("  {s:<18} {s:<17} {s:<40} {s:<22} trivy={s} z2={s}", .{
-                    image.name, @tagName(d.class), d.package, d.id orelse "-", d.trivy orelse "-", d.z2 orelse "-",
+                try w.print("  {s:<18} {s:<17} {s:<40} {s:<22} trivy={s} swivy={s}", .{
+                    image.name, @tagName(d.class), d.package, d.id orelse "-", d.trivy orelse "-", d.swivy orelse "-",
                 });
                 if (d.path) |path| try w.print(" path={s}", .{path});
                 try w.writeByte('\n');
@@ -1354,10 +1354,10 @@ fn writeJsonFile(arena: std.mem.Allocator, io: Io, path: []const u8, report: Rep
 const testing = std.testing;
 
 const trivy_ubuntu_fixture = @embedFile("testdata/trivy_ubuntu.json");
-const z2_ubuntu_fixture = @embedFile("testdata/z2_ubuntu.json");
-const z2_ubuntu_full_fixture = @embedFile("testdata/z2_ubuntu_full.json");
+const swivy_ubuntu_fixture = @embedFile("testdata/swivy_ubuntu.json");
+const swivy_ubuntu_full_fixture = @embedFile("testdata/swivy_ubuntu_full.json");
 const trivy_gobinary_fixture = @embedFile("testdata/trivy_gobinary.json");
-const z2_gobinary_fixture = @embedFile("testdata/z2_gobinary.json");
+const swivy_gobinary_fixture = @embedFile("testdata/swivy_gobinary.json");
 const explained_fixture = @embedFile("testdata/explained.json");
 
 fn countClass(differences: []const Difference, class: Class) usize {
@@ -1465,12 +1465,12 @@ test "parseTrivy: lang results deduplicated across targets, non-package classes 
     try testing.expectEqualStrings("1.22.5", stdlib.version);
 }
 
-test "parseZ2: without packages[] the inventory comes from findings and is incomplete" {
+test "parseSwivy: without packages[] the inventory comes from findings and is incomplete" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    const side = try parseZ2(arena, z2_ubuntu_fixture);
+    const side = try parseSwivy(arena, swivy_ubuntu_fixture);
     try testing.expect(!side.complete);
     try testing.expectEqual(@as(usize, 3), side.packages.len);
     try testing.expectEqual(@as(usize, 4), side.package_total); // declared package_count
@@ -1479,18 +1479,18 @@ test "parseZ2: without packages[] the inventory comes from findings and is incom
     try testing.expectEqualStrings("UBUNTU-CVE-2016-2781", side.findings[0].raw_id);
 }
 
-test "parseZ2: with packages[] the inventory is complete and aliases fold ids" {
+test "parseSwivy: with packages[] the inventory is complete and aliases fold ids" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    const ubuntu = try parseZ2(arena, z2_ubuntu_full_fixture);
+    const ubuntu = try parseSwivy(arena, swivy_ubuntu_full_fixture);
     try testing.expect(ubuntu.complete);
     try testing.expectEqual(@as(usize, 4), ubuntu.packages.len);
     try testing.expectEqual(@as(usize, 4), ubuntu.package_total);
     try testing.expectEqualStrings("1:2.39.3-9ubuntu6.5", ubuntu.packages[0].version);
 
-    const go = try parseZ2(arena, z2_gobinary_fixture);
+    const go = try parseSwivy(arena, swivy_gobinary_fixture);
     try testing.expect(go.complete);
     // crypto appears under two paths but counts once.
     try testing.expectEqual(@as(usize, 4), go.packages.len);
@@ -1502,20 +1502,20 @@ test "parseZ2: with packages[] the inventory is complete and aliases fold ids" {
     try testing.expectEqualStrings("GO-2024-3321", crypto_finding.raw_id);
 }
 
-test "parseZ2: a report without findings[] is rejected" {
+test "parseSwivy: a report without findings[] is rejected" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
-    try testing.expectError(error.NoFindings, parseZ2(arena_state.allocator(), "{\"schema_version\": 2}"));
+    try testing.expectError(error.NoFindings, parseSwivy(arena_state.allocator(), "{\"schema_version\": 2}"));
 }
 
-test "diff: partial z2 inventory classifies everything but missing_package" {
+test "diff: partial swivy inventory classifies everything but missing_package" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
     const trivy = try parseTrivy(arena, trivy_ubuntu_fixture);
-    const z2 = try parseZ2(arena, z2_ubuntu_fixture);
-    const differences = try diff(arena, trivy, z2);
+    const swivy = try parseSwivy(arena, swivy_ubuntu_fixture);
+    const differences = try diff(arena, trivy, swivy);
 
     try testing.expectEqual(@as(usize, 0), countClass(differences, .missing_package));
     try testing.expectEqual(@as(usize, 0), countClass(differences, .extra_package));
@@ -1527,33 +1527,33 @@ test "diff: partial z2 inventory classifies everything but missing_package" {
 
     const vm = findDifference(differences, .version_mismatch, "libpam0g").?;
     try testing.expectEqualStrings("1.5.3-5ubuntu5.6", vm.trivy.?);
-    try testing.expectEqualStrings("1.5.3-5ubuntu5.5", vm.z2.?);
+    try testing.expectEqualStrings("1.5.3-5ubuntu5.5", vm.swivy.?);
 
     const missing = findDifference(differences, .missing_finding, "bsdutils").?;
     try testing.expectEqualStrings("CVE-2026-13595", missing.id.?);
 
     const extra = findDifference(differences, .extra_finding, "libpam0g").?;
     try testing.expectEqualStrings("CVE-2026-99999", extra.id.?);
-    try testing.expectEqualStrings("UBUNTU-CVE-2026-99999", extra.z2.?);
+    try testing.expectEqualStrings("UBUNTU-CVE-2026-99999", extra.swivy.?);
 
     const spelling = findDifference(differences, .id_spelling, "dash").?;
     try testing.expectEqualStrings("CVE-2026-91187", spelling.id.?);
     try testing.expectEqualStrings("CVE-2026-91187", spelling.trivy.?);
-    try testing.expectEqualStrings("UBUNTU-CVE-2026-91187", spelling.z2.?);
+    try testing.expectEqualStrings("UBUNTU-CVE-2026-91187", spelling.swivy.?);
 
     // Sorted by class then package.
     try testing.expectEqual(Class.version_mismatch, differences[0].class);
     try testing.expectEqual(Class.id_spelling, differences[differences.len - 1].class);
 }
 
-test "diff: complete z2 inventory classifies missing and extra packages" {
+test "diff: complete swivy inventory classifies missing and extra packages" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
     const trivy = try parseTrivy(arena, trivy_ubuntu_fixture);
-    const z2 = try parseZ2(arena, z2_ubuntu_full_fixture);
-    const differences = try diff(arena, trivy, z2);
+    const swivy = try parseSwivy(arena, swivy_ubuntu_full_fixture);
+    const differences = try diff(arena, trivy, swivy);
 
     try testing.expectEqual(@as(usize, 1), countClass(differences, .missing_package));
     try testing.expectEqual(@as(usize, 1), countClass(differences, .extra_package));
@@ -1563,7 +1563,7 @@ test "diff: complete z2 inventory classifies missing and extra packages" {
     try testing.expectEqual(@as(usize, 4), countClass(differences, .id_spelling));
     try testing.expect(findDifference(differences, .missing_package, "libpam0g") != null);
     const extra = findDifference(differences, .extra_package, "zlib1g").?;
-    try testing.expectEqualStrings("1:1.3.dfsg-3.1ubuntu2.1", extra.z2.?);
+    try testing.expectEqualStrings("1:1.3.dfsg-3.1ubuntu2.1", extra.swivy.?);
 }
 
 test "diff: go versions and aliases line up; stdlib is a missing package" {
@@ -1572,8 +1572,8 @@ test "diff: go versions and aliases line up; stdlib is a missing package" {
     const arena = arena_state.allocator();
 
     const trivy = try parseTrivy(arena, trivy_gobinary_fixture);
-    const z2 = try parseZ2(arena, z2_gobinary_fixture);
-    const differences = try diff(arena, trivy, z2);
+    const swivy = try parseSwivy(arena, swivy_gobinary_fixture);
+    const differences = try diff(arena, trivy, swivy);
 
     try testing.expectEqual(@as(usize, 1), countClass(differences, .missing_package));
     const stdlib = findDifference(differences, .missing_package, "stdlib").?;
@@ -1586,7 +1586,7 @@ test "diff: go versions and aliases line up; stdlib is a missing package" {
     try testing.expectEqual(@as(usize, 3), countClass(differences, .id_spelling));
     const lib = findDifference(differences, .id_spelling, "github.com/example/lib").?;
     try testing.expectEqualStrings("GHSA-xxxx-yyyy-zzzz", lib.trivy.?);
-    try testing.expectEqualStrings("GO-2024-9999", lib.z2.?);
+    try testing.expectEqualStrings("GO-2024-9999", lib.swivy.?);
     try testing.expectEqualStrings("usr/local/bin/app", lib.path.?);
 }
 
@@ -1595,7 +1595,7 @@ test "diff and explain: paths follow the differing side and a path glob scopes a
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    // Trivy: json 2.7.2 from a gemspec. z2: the same plus 2.7.1 from a
+    // Trivy: json 2.7.2 from a gemspec. swivy: the same plus 2.7.1 from a
     // Gemfile.lock, and rubocop only from that lockfile; libc6 is an OS
     // package on both sides with no path anywhere.
     var tb: SideBuilder = .{ .arena = arena };
@@ -1612,16 +1612,16 @@ test "diff and explain: paths follow the differing side and a path glob scopes a
     try zb.addPackage(.lang, "rubocop", "1.59.0", null, "gems/typeprof-0.21.9/Gemfile.lock");
     try zb.addPackage(.os, "libc6", "2.36-8", null, "");
     try zb.addFinding(.lang, "rubocop", "GHSA-aaaa-bbbb-cccc", &.{}, "gems/rbs-3.4.0/Gemfile.lock");
-    const z2 = zb.finish(true, null);
+    const swivy = zb.finish(true, null);
 
-    const differences = try diff(arena, trivy, z2);
+    const differences = try diff(arena, trivy, swivy);
     // json + libc6 mismatches, libssl3 missing (package and finding),
     // rubocop extra (package and finding).
     try testing.expectEqual(@as(usize, 6), differences.len);
 
     const json = findDifference(differences, .version_mismatch, "json").?;
     try testing.expectEqualStrings("2.7.2", json.trivy.?);
-    try testing.expectEqualStrings("2.7.1, 2.7.2", json.z2.?);
+    try testing.expectEqualStrings("2.7.1, 2.7.2", json.swivy.?);
     // Only the version one side lacks contributes its path.
     try testing.expectEqualStrings("gems/rbs-3.4.0/Gemfile.lock", json.path.?);
 
@@ -1657,18 +1657,18 @@ test "diff and explain: paths follow the differing side and a path glob scopes a
 
 test "explain: a path glob must match every location a difference lists" {
     var differences = [_]Difference{
-        // The version only z2 reports came from a lockfile: explained.
-        .{ .class = .version_mismatch, .package = "json", .trivy = "2.7.2", .z2 = "2.7.1, 2.7.2", .path = "gems/rbs-3.4.0/Gemfile.lock" },
+        // The version only swivy reports came from a lockfile: explained.
+        .{ .class = .version_mismatch, .package = "json", .trivy = "2.7.2", .swivy = "2.7.1, 2.7.2", .path = "gems/rbs-3.4.0/Gemfile.lock" },
         // The installed gemspec version differs too: a lockfile entry must
         // not hide that, even though the joined list ends with the lockfile.
-        .{ .class = .version_mismatch, .package = "rake", .trivy = "13.1.0", .z2 = "13.0.1, 13.2.0", .path = "specifications/rake-13.2.0.gemspec, gems/typeprof-0.21.9/Gemfile.lock" },
+        .{ .class = .version_mismatch, .package = "rake", .trivy = "13.1.0", .swivy = "13.0.1, 13.2.0", .path = "specifications/rake-13.2.0.gemspec, gems/typeprof-0.21.9/Gemfile.lock" },
         // Two lockfiles: explained.
-        .{ .class = .extra_package, .package = "rubocop", .z2 = "1.59.0", .path = "gems/rbs-3.4.0/Gemfile.lock, gems/typeprof-0.21.9/Gemfile.lock" },
+        .{ .class = .extra_package, .package = "rubocop", .swivy = "1.59.0", .path = "gems/rbs-3.4.0/Gemfile.lock, gems/typeprof-0.21.9/Gemfile.lock" },
         // An installed package.json next to the lockfile: Trivy should have
         // listed it too, so it stays unexplained.
-        .{ .class = .extra_package, .package = "d3-color", .z2 = "1.4.1", .path = "node_modules/d3-color/package.json, third_party/package-lock.json" },
+        .{ .class = .extra_package, .package = "d3-color", .swivy = "1.4.1", .path = "node_modules/d3-color/package.json, third_party/package-lock.json" },
         // OS package, no path anywhere: a path-scoped entry never matches.
-        .{ .class = .extra_package, .package = "libc6", .z2 = "2.36-9", .path = null },
+        .{ .class = .extra_package, .package = "libc6", .swivy = "2.36-9", .path = null },
     };
     const entries = [_]Explained{
         .{ .class = "version_mismatch", .path = "*/Gemfile.lock", .reason = "lockfile versions" },
@@ -1703,8 +1703,8 @@ test "explain: image/package/id globs and class must all match; --check counts t
     try testing.expectEqualStrings("*", entries[0].id);
 
     const trivy = try parseTrivy(arena, trivy_ubuntu_fixture);
-    const z2 = try parseZ2(arena, z2_ubuntu_fixture);
-    const differences = try diff(arena, trivy, z2);
+    const swivy = try parseSwivy(arena, swivy_ubuntu_fixture);
+    const differences = try diff(arena, trivy, swivy);
 
     const counts = explain(differences, entries, "ubuntu");
     try testing.expectEqual(@as(usize, 5), counts.explained);
@@ -1714,7 +1714,7 @@ test "explain: image/package/id globs and class must all match; --check counts t
     try testing.expect(extra.reason == null);
     const vm = findDifference(differences, .version_mismatch, "libpam0g").?;
     try testing.expect(vm.explained);
-    try testing.expectEqualStrings("synthetic fixture: z2 reports the version from an older layer", vm.reason.?);
+    try testing.expectEqualStrings("synthetic fixture: swivy reports the version from an older layer", vm.reason.?);
     const missing = findDifference(differences, .missing_finding, "bsdutils").?;
     try testing.expect(missing.explained);
 

@@ -1,6 +1,6 @@
-# z2 Constitution
+# swivy Constitution
 
-z2 is a container image vulnerability scanner in the spirit of Trivy, built in Zig
+swivy is a container image vulnerability scanner in the spirit of Trivy, built in Zig
 with one overriding goal: be dramatically faster than Trivy at equal or better
 accuracy by parallelising every stage of the scan and never doing work twice.
 
@@ -23,7 +23,7 @@ after `await`, never concurrently. Tasks report failure through their slot; the
 parent decides whether a failure is fatal.
 
 ### III. Trivy Parity as the Correctness Bar
-On the reference image set, z2's findings MUST be equal to or a superset of
+On the reference image set, swivy's findings MUST be equal to or a superset of
 Trivy's for supported ecosystems, with every difference explained in a fixture
 note. Package inventories are compared name-by-name and version-by-version.
 Accuracy features (OS release detection, whiteouts, version comparison) are
@@ -37,7 +37,7 @@ behind a separate, opt-in build step. Tests are written with or before the code
 they cover.
 
 ### V. Single Static Binary, Stdlib First
-z2 ships as one statically linked binary per target. New dependencies (Zig
+swivy ships as one statically linked binary per target. New dependencies (Zig
 packages or C libraries) require an entry in the plan's Complexity Tracking
 table explaining why the stdlib cannot do the job. Output formats are stable,
 versioned contracts: `table` for humans, `json` (and later `sarif`, `cyclonedx`)

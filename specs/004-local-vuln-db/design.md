@@ -1,4 +1,4 @@
-# Design: Strata — the z2 local vulnerability database
+# Design: Strata — the swivy local vulnerability database
 
 **Feature**: `004-local-vuln-db` | **Spec**: [spec.md](./spec.md) | **Date**: 2026-09-24 | **Status**: Proposed (chief-architect synthesis of three proposals and their critiques)
 
@@ -31,7 +31,7 @@ amendments the design needs.
   lookup reads only bytes inside read-only mappings of files that no process
   can ever modify, plus the task's own stack and slot. This holds for
   hundreds of `std.Io.Group` tasks inside one process and for any number of
-  z2 processes on one host, including while another process publishes a new
+  swivy processes on one host, including while another process publishes a new
   generation.
 - **G2 Snapshot isolation without reader-side state.** A reader observes
   exactly one complete generation. Publication is one `rename(2)`; readers
@@ -69,14 +69,14 @@ amendments the design needs.
 
 - Not a general query engine: lookups are by `(ecosystem, package name,
   installed version)` only. No CVE-id reverse index, no prefix or wildcard
-  name search, no partial reload (`z2 db status` reads the manifest only).
+  name search, no partial reload (`swivy db status` reads the manifest only).
 - No compatibility promise across format majors: a mismatch means "no
   database" plus an automatic rebuild (spec assumption). Rebuilds do not
   require a re-download when the source zips are still cached (§8.7).
 - Windows and network filesystems (NFS/SMB/FUSE) are not supported as the
   database directory: rename atomicity, unlink-while-mapped and mmap
   coherence are weaker there (§9.2). `db update` warns on such filesystems.
-- Not a daemon: every z2 process opens the database once per scan. A future
+- Not a daemon: every swivy process opens the database once per scan. A future
   long-running mode re-runs the open step between scans; nothing in the
   format precludes it.
 - Correct source-package naming for Debian/Ubuntu (`Source:`), Alpine (`o:`
@@ -91,9 +91,9 @@ amendments the design needs.
 Two independent halves share one on-disk format:
 
 - the **reader** (`src/db/reader.zig`, `src/db/match.zig`): open, route,
-  probe, collect — used by `z2 scan`;
+  probe, collect — used by `swivy scan`;
 - the **builder** (`src/db/update.zig` and friends): fetch, partition, build,
-  publish, reclaim — used by `z2 db update|gc|verify|status|rollback`.
+  publish, reclaim — used by `swivy db update|gc|verify|status|rollback`.
 
 They never share code paths that touch shared mutable state. The only lock
 in the whole system is the writers' `flock` on `UPDATE.lock`, which no
@@ -102,16 +102,16 @@ reader ever opens.
 ### 2.1 Read path
 
 ```
- inventory (packages, os_release)                        $XDG_CACHE_HOME/z2/db/
+ inventory (packages, os_release)                        $XDG_CACHE_HOME/swivy/db/
       │                                                  ┌──────────────────────────┐
       ▼                                                  │ CURRENT  (64 B, rename)  │
- ┌──────────────────────────────┐   pread(CURRENT)       │ gen-…42/MANIFEST.z2m     │
- │ parent (serial, ~1 ms)       │ ─────────────────────► │ gen-…42/Debian/s000.z2s  │
- │  1. Db.open: pin generation  │   openat(gen_fd, …)    │ gen-…42/Debian/s001.z2s  │
- │     mmap needed shards       │   mmap PROT_READ       │ gen-…42/Alpine/s000.z2s  │
+ ┌──────────────────────────────┐   pread(CURRENT)       │ gen-…42/MANIFEST.swivym     │
+ │ parent (serial, ~1 ms)       │ ─────────────────────► │ gen-…42/Debian/s000.swivys  │
+ │  1. Db.open: pin generation  │   openat(gen_fd, …)    │ gen-…42/Debian/s001.swivys  │
+ │     mmap needed shards       │   mmap PROT_READ       │ gen-…42/Alpine/s000.swivys  │
  │     verify headers, tables   │ ◄───────────────────── │ …  (immutable; one copy  │
  │     of page CRCs             │                        │     in the page cache    │
- └──────────────┬───────────────┘                        │     shared by every z2   │
+ └──────────────┬───────────────┘                        │     shared by every swivy   │
                 │ spawn T route tasks (T ≈ cores)        │     process on the host) │
       ┌─────────┼─────────┐                              └──────────────────────────┘
       ▼         ▼         ▼      each task: resolve ecosystem, normalise name, hash, route
@@ -145,7 +145,7 @@ reader ever opens.
 ### 2.2 Build and publish path
 
 ```
-  z2 db update                     (one writer per db directory: flock UPDATE.lock)
+  swivy db update                     (one writer per db directory: flock UPDATE.lock)
   ─────────────
   S0 plan      read CURRENT + previous manifest; mkdir gen-<seq+1> (atomic claim);
                create + flock gen-X/.building (liveness signal, kernel-released on death)
@@ -165,9 +165,9 @@ reader ever opens.
   S4 build     one task per shard (memory-budgeted waves), private arena, exclusive output file
                ┌──────────┐ pread its sub-bucket ranges from every pack (+ previous shard rows in
                │ shard j  │ phase B), dedupe, sort, lay out sections, stream-write while hashing,
-               │          │ fsync, rename .tmp → sNNN.z2s ; byte-identical → hard-link previous
+               │          │ fsync, rename .tmp → sNNN.swivys ; byte-identical → hard-link previous
                └──────────┘
-  S5 publish   MANIFEST.z2m (tmp + rename + fsync dir) → CURRENT (tmp + rename + fsync dir)
+  S5 publish   MANIFEST.swivym (tmp + rename + fsync dir) → CURRENT (tmp + rename + fsync dir)
   S6 reclaim   delete generations ∉ {CURRENT, previous} superseded > GRACE ago; prune tmp/, cache/
 ```
 
@@ -192,7 +192,7 @@ src/db/
 ├── shard_writer.zig  pack merge, layout, streaming write + hash, rename
 ├── publish.zig       mkdir claim, manifest, CURRENT flip, GC, rollback
 ├── update.zig        stage orchestration, waves, memory budget, --timings
-└── cli.zig           z2 db update|status|verify|gc|rollback
+└── cli.zig           swivy db update|status|verify|gc|rollback
 src/scanner.zig       Stage 3 uses match.zig when a database is present (FR-010)
 src/types.zig         Package gains source_name/source_version (inventory contract, §4.4)
 testdata/osv-corpus/  OSV JSON excerpts per ecosystem; the miniature database is built from them
@@ -224,14 +224,14 @@ wave-2 harness before the budget is frozen.
 ### 3.1 Directory layout
 
 ```
-$XDG_CACHE_HOME/z2/db/               (--db-dir overrides; must be a local filesystem)
+$XDG_CACHE_HOME/swivy/db/               (--db-dir overrides; must be a local filesystem)
   CURRENT                            64-byte pointer record; only ever replaced by rename(2)
   UPDATE.lock                        0-byte writer-only flock target; readers never open it
   gen-0000000000000042/              one immutable generation; name = zero-padded hex u64 sequence
-    MANIFEST.z2m                     written last (tmp + rename); presence = generation complete
+    MANIFEST.swivym                     written last (tmp + rename); presence = generation complete
     Debian/                          one directory per base ecosystem (slug: ' ', ':', '/' → '_')
-      s000.z2s … s0NN.z2s            shard files; bucket ranges live in the manifest and the shard header
-      .s003.z2s.tmp                  writer-private in-progress shard (renamed on completion)
+      s000.swivys … s0NN.swivys            shard files; bucket ranges live in the manifest and the shard header
+      .s003.swivys.tmp                  writer-private in-progress shard (renamed on completion)
     Alpine/  PyPI/  Red_Hat/  …
     .building                        exists while an updater owns this directory; the updater holds
                                      an exclusive flock on it for the whole run (liveness signal)
@@ -246,7 +246,7 @@ $XDG_CACHE_HOME/z2/db/               (--db-dir overrides; must be a local filesy
 
 Rules that everything else depends on:
 
-1. Nothing inside `gen-*/` is modified after `MANIFEST.z2m` exists. Files are
+1. Nothing inside `gen-*/` is modified after `MANIFEST.swivym` exists. Files are
    created under a temporary name in their final directory and renamed
    exactly once. A file that is mapped by any reader is never truncated or
    rewritten in place, so a mapping can never fault on a change (there is
@@ -265,7 +265,7 @@ Rules that everything else depends on:
 
 ### 3.2 Conventions
 
-- All integers little-endian. z2 targets (Linux x86_64/aarch64, macOS) are
+- All integers little-endian. swivy targets (Linux x86_64/aarch64, macOS) are
   all little-endian; a big-endian host refuses the files (header byte-order
   marker `0x0102`) rather than byte-swapping.
 - Every header carries a CRC-32C (`std.hash.crc.Crc32Iscsi`) verified on
@@ -302,12 +302,12 @@ Rules that everything else depends on:
 | 0 | 4 | magic `"Z2C"` + format_major (`0x01`) | major mismatch → "no database" + rebuild hint |
 | 4 | 8 | `generation` u64 | sequence; directory is `gen-%016x` |
 | 12 | 4 | reserved | zero |
-| 16 | 32 | `manifest_blake3` | BLAKE3-256 of the whole `MANIFEST.z2m` |
+| 16 | 32 | `manifest_blake3` | BLAKE3-256 of the whole `MANIFEST.swivym` |
 | 48 | 8 | `manifest_len` u64 | cross-checked with `fstat` |
 | 56 | 4 | reserved | zero |
 | 60 | 4 | `crc32c` | over bytes [0, 60) |
 
-### 3.4 `MANIFEST.z2m`
+### 3.4 `MANIFEST.swivym`
 
 Header (192 bytes):
 
@@ -322,7 +322,7 @@ Header (192 bytes):
 | 32 | 4 | `hash_algo` | 1 = XxHash3-64, seed `0x5A32_0001` (`std.hash.XxHash3.hash(seed, name)`) |
 | 36 | 4 | `name_norm_version` | bump when `names.zig` changes any rule |
 | 40 | 4 | `encoders_version` | bump when any scheme encoder's ordering changes |
-| 44 | 4 | `z2_version` | packed semver of the builder, informational |
+| 44 | 4 | `swivy_version` | packed semver of the builder, informational |
 | 48 | 2 | `base_eco_count` | |
 | 50 | 2 | `eco_count` | exact ecosystem strings |
 | 52 | 4 | `shard_count` | |
@@ -389,7 +389,7 @@ SHARD table, `shard_count` × 80 bytes, sorted by `(base_eco_id, bucket_lo)`:
 | off | size | field | notes |
 |----:|-----:|-------|-------|
 | 0 | 2 | `base_eco_id` | |
-| 2 | 2 | `shard_index` | file name `s%03d.z2s` |
+| 2 | 2 | `shard_index` | file name `s%03d.swivys` |
 | 4 | 2 | `bucket_lo` | inclusive sub-bucket range this shard owns |
 | 6 | 2 | `bucket_hi` | inclusive |
 | 8 | 8 | `file_len` | must equal `st_size` |
@@ -407,7 +407,7 @@ STRINGS: `u16`-length-prefixed UTF-8. Trailer: 32-byte BLAKE3-256 over
 including the trailer. The manifest is tens of KB; hashing it at open costs
 microseconds.
 
-### 3.5 Shard file `sNNN.z2s`
+### 3.5 Shard file `sNNN.swivys`
 
 The first page (4096 bytes) holds the header (256 bytes) and the 16-entry
 section table (256 bytes); the body starts at 4096, so body page `k` is the
@@ -642,9 +642,9 @@ reproduces this exactly:
   `ScanResult.unresolved_ecosystems`, logged once per distinct string, and
   reported by `--timings` and the JSON report. This keeps SC-004 parity (OSV
   returns nothing for those strings either) while making the gap visible.
-- The manifest's ECO table is the ground truth of which strings exist; `z2
+- The manifest's ECO table is the ground truth of which strings exist; `swivy
   db status --ecosystems` prints them. Whether the scanner should *expand* a
-  z2-produced string to the OSV spellings (`"Ubuntu:22.04"` →
+  swivy-produced string to the OSV spellings (`"Ubuntu:22.04"` →
   `"Ubuntu:22.04:LTS"`, `"Red Hat:9"` → every `"Red Hat:…:9.*"` string) is a
   query-side policy decided by fixtures against Trivy and OSV (§13, Q1);
   the reader exposes `Db.expandEcosystem(prefix)` (all ECO rows whose string
@@ -733,7 +733,7 @@ wave 5), so only their shards are opened.
 2. `Dir.openDir(db_dir, "gen-%016x")` → `gen_dir`. From here on every open is
    relative to `gen_dir`, so this reader can only ever see files of one
    generation, whatever the writer does meanwhile.
-3. Open `MANIFEST.z2m`, `stat` (`size == manifest_len`), map it read-only,
+3. Open `MANIFEST.swivym`, `stat` (`size == manifest_len`), map it read-only,
    verify header crc and BLAKE3 == `CURRENT.manifest_blake3`; parse tables
    into the scan arena (ecosystem lookup table, per-base 1024-entry
    `shard_of` routing tables). Freshness: if `built_unix_ns` is older than
@@ -1178,7 +1178,7 @@ guarantees a reader never mixes keys from two encoders (§7.2).
 ### 7.1 Generation model
 
 A generation is one directory `gen-%016x` (u64 sequence) whose contents
-never change after `MANIFEST.z2m` appears. The sequence is claimed with
+never change after `MANIFEST.swivym` appears. The sequence is claimed with
 `mkdir(gen-<prev+1>)`; `EEXIST` means another writer (or a stale orphan)
 holds that number, and the claimant retries with `+1` (bounded to 64
 attempts). Immediately after `mkdir` the writer creates `.building` inside
@@ -1188,7 +1188,7 @@ the liveness signal: a GC that wants to know whether an incomplete
 directory is still being built calls `tryLock`; success means the owner is
 dead (the kernel released the lock), failure means it is alive. This needs
 no heartbeat thread (Constitution VI) and no pids (meaningless across
-containers). A directory without `MANIFEST.z2m` is never named by
+containers). A directory without `MANIFEST.swivym` is never named by
 `CURRENT` and is invisible to readers.
 
 ### 7.2 Carry-forward and the encoding identity rule
@@ -1212,11 +1212,11 @@ place it could open.
 
 ```
 P1  for each shard (inside its build task):
-      Dir.createFileAtomic(gen-X/<Eco>/, "sNNN.z2s") → stream sections through a 1 MiB buffered
+      Dir.createFileAtomic(gen-X/<Eco>/, "sNNN.swivys") → stream sections through a 1 MiB buffered
       writer feeding BLAKE3 + page CRCs; writePositional the 256-byte header at offset 0 last;
       file.sync; Atomic.link (rename into place; error.PathAlreadyExists is a bug)
     after an ecosystem's shards are complete: hard-link carried-forward shards; fsync(<Eco> dir)
-P2  createFileAtomic(gen-X, "MANIFEST.z2m") → write, sync, link; fsync(gen-X dir)
+P2  createFileAtomic(gen-X, "MANIFEST.swivym") → write, sync, link; fsync(gen-X dir)
 P3  createFileAtomic(db, "CURRENT", .{ .replace = true }) → write 64 bytes, sync, Atomic.replace
     (rename over the old record); fsync(db dir)
 P4  unlink gen-X/.building (releasing its lock); delete tmp/<X>/; run GC (§7.5); release UPDATE.lock
@@ -1255,7 +1255,7 @@ generation mismatch in a shard header) and restarts from `CURRENT`, at most
 writer never waits for readers, and the directory may be mounted
 read-only.
 
-### 7.5 Garbage collection (only `db update` after P3, and `z2 db gc`)
+### 7.5 Garbage collection (only `db update` after P3, and `swivy db gc`)
 
 ```
 retain   = { C = CURRENT.generation, P = manifest(C).previous_generation }
@@ -1292,7 +1292,7 @@ directory perform idempotent operations (`ENOENT` and `ENOTEMPTY` ignored).
 read-only cron jobs and on read-only mounts. GC never consults file mtimes
 (clock skew and `cp -r` cannot confuse it).
 
-`z2 db rollback` rewrites `CURRENT` to P with the P3 protocol; P is always
+`swivy db rollback` rewrites `CURRENT` to P with the P3 protocol; P is always
 retained, so it always exists. After a rollback the abandoned generation
 is an ordinary non-retained one and is reclaimed after GRACE; the new P is
 the rolled-back generation's own predecessor.
@@ -1302,7 +1302,7 @@ the rolled-back generation's own predecessor.
 `db update` opens `UPDATE.lock` (create if missing) and takes an exclusive
 advisory lock with `Io.File.tryLock(io, .exclusive)` (`flock(2)` on Linux
 and macOS, per open file description, released by the kernel on process
-death, so there is no stale-lock handling). If busy it prints `another z2
+death, so there is no stale-lock handling). If busy it prints `another swivy
 db update is running` and exits with status 75 (`EX_TEMPFAIL`);
 `--wait[=<duration>]` polls `tryLock` every 500 ms so the wait stays
 interruptible. After acquiring it, the updater re-reads `CURRENT`; if the
@@ -1331,13 +1331,13 @@ open.
 | readers ↔ one writer | never block each other | write-once files, `CURRENT` rename, mmap pinning, bounded retry |
 | writer ↔ writer | serialised, or safe anyway | flock; `mkdir` claim; last `CURRENT` wins; idempotent GC |
 | crashed writer | invisible | only tmp-named files and an orphan dir whose `.building` lock is free |
-| CI cache restore | must be atomic | restore into a temporary directory and rename it into place, then `z2 db verify` (§9.2) |
+| CI cache restore | must be atomic | restore into a temporary directory and rename it into place, then `swivy db verify` (§9.2) |
 
 ---
 
 ## 8 Build and update pipeline
 
-`z2 db update` is a staged pipeline. Every stage is an `Io.Group` fan-out
+`swivy db update` is a staged pipeline. Every stage is an `Io.Group` fan-out
 in which each task owns a slot, an arena and its output files exclusively;
 the parent sequences stages and merges after `await` (Constitution II).
 `--parallel N` (default: CPU count) sets the task counts below;
@@ -1348,7 +1348,7 @@ independent test, SC-002).
 
 Take the writer lock (§7.6). Read `CURRENT` and the previous manifest, if
 any. Determine the base ecosystem list: the built-in default set (the
-ecosystems z2 can inventory; `--ecosystems` adds or overrides, `all` takes
+ecosystems swivy can inventory; `--ecosystems` adds or overrides, `all` takes
 the bucket's `ecosystems.txt`, §13 Q4). If an orphan `gen-*` newer than
 `CURRENT` has a free `.building` lock, adopt it for resume (§8.8);
 otherwise claim a new directory. Lock `.building`.
@@ -1467,7 +1467,7 @@ busy.
    to a full download and a full rebuild of that ecosystem.
 3. **Re-encode without network** (phase C, optional): because every row
    stores its raw bound strings (RANGE_RAW), an `encoders_version` bump can
-   rebuild every shard from the previous generation alone (`z2 db rebuild`).
+   rebuild every shard from the previous generation alone (`swivy db rebuild`).
    Until phase C lands, an encoder bump rebuilds from cached zips.
 
 ### 8.8 Interruptibility and resume (FR-008)
@@ -1504,19 +1504,19 @@ concurrent scanners on the same host (§5.6).
 
 | # | situation | detection | behaviour |
 |---|-----------|-----------|-----------|
-| 1 | no database directory / no `CURRENT` | `ENOENT` | `error.NoDatabase`: online fallback with the `z2 db update` hint; fatal under `--db-only` (US1.2/1.3) |
+| 1 | no database directory / no `CURRENT` | `ENOENT` | `error.NoDatabase`: online fallback with the `swivy db update` hint; fatal under `--db-only` (US1.2/1.3) |
 | 2 | `format_major` newer or older than the binary | magic byte | treated as absent (as 1); `db update` rebuilds from cached zips (network only if the cache is gone) |
-| 3 | `CURRENT`/manifest crc or BLAKE3 mismatch | at open | `error.CorruptDb`: online fallback unless `--db-only`; `z2 db verify` names the file |
+| 3 | `CURRENT`/manifest crc or BLAKE3 mismatch | at open | `error.CorruptDb`: online fallback unless `--db-only`; `swivy db verify` names the file |
 | 4 | shard header, `st_size`, encoding triple, generation, BLAKE3-row, section bounds or PAGE_CRC-table mismatch | at open, per shard | `error.CorruptShard` for that base ecosystem only: its packages go online (unless `--db-only`), other ecosystems stay local; JSON report lists `db_fallback` (US4.2) |
 | 5 | corruption inside a body page | page CRC on the task's first touch | `error.CorruptShard` via the task slot; the parent falls back as in 4; no result was computed from the bad page. `db verify` names the page |
-| 6 | file truncated or overwritten *in place* by an outside tool while mapped | `SIGBUS` | z2 never does this; documented as unsupported (§9.2). Not detectable in-process |
+| 6 | file truncated or overwritten *in place* by an outside tool while mapped | `SIGBUS` | swivy never does this; documented as unsupported (§9.2). Not detectable in-process |
 | 7 | reader loses the open/GC race | `ENOENT` or generation mismatch during open | restart from `CURRENT`, <= 8 rounds, then `error.DbUnavailable` (online fallback / fatal under `--db-only`) |
 | 8 | second `db update` while one runs | `tryLock` false | exit 75 with a message, or `--wait` (§7.6) |
 | 9 | update killed at any point | orphan `gen-*` with a free `.building` lock | published generation untouched; next update resumes or discards (§8.8) |
 | 10 | one ecosystem fails to download or parse, or fails the encoder consistency check | slot error | previous shards carried forward with `status = 2`, others installed, exit 1 (US2.2); `db status` shows per-ecosystem age and status |
-| 11 | disk full during S4 | write error in a slot | run aborts, orphan directory reclaimed by the next run, `CURRENT` untouched; message suggests `z2 db gc` / `--no-cache` |
+| 11 | disk full during S4 | write error in a slot | run aborts, orphan directory reclaimed by the next run, `CURRENT` untouched; message suggests `swivy db gc` / `--no-cache` |
 | 12 | `encoders_version`/`name_norm_version`/`hash_algo` bump | header compare at carry-forward and resume | full rebuild of every ecosystem from cached zips; no mixed generation possible (§7.2) |
-| 13 | two z2 versions alternating on one host | manifest `z2_version`, format triple | each builder rebuilds to its own encoding (ping-pong of full rebuilds); `db update` warns; an older builder refuses to publish a lower `format_major` over a newer `CURRENT` unless `--force-downgrade` |
+| 13 | two swivy versions alternating on one host | manifest `swivy_version`, format triple | each builder rebuilds to its own encoding (ping-pong of full rebuilds); `db update` warns; an older builder refuses to publish a lower `format_major` over a newer `CURRENT` unless `--force-downgrade` |
 | 14 | query ecosystem string not in the corpus, installed version unencodable | reader counters | counted and logged once per string; reported in JSON and `--timings`; never a silent miss (§4.3, §6.3) |
 | 15 | database on NFS/SMB/FUSE | filesystem type at `db update` | warning: rename atomicity, unlink-while-mapped and mmap coherence are not guaranteed; readers may see stale `CURRENT` or `DbUnavailable` |
 | 16 | clock skew / database copied with `cp -r` | — | GC uses manifest-recorded publish times and locks only, never file mtimes; copying preserves everything GC needs |
@@ -1528,7 +1528,7 @@ concurrent scanners on the same host (§5.6).
 
 A CI cache restore is the "many processes on one host" case with a
 non-atomic writer. The supported procedure is: restore into a temporary
-directory, `rename` it to the database directory (atomic), then `z2 db
+directory, `rename` it to the database directory (atomic), then `swivy db
 verify` (parallel BLAKE3, ~0.3 s per GB per core). Restoring *into* a live
 directory, `rsync --inplace`, or `cp` over existing files can truncate or
 rewrite a file a running scan has mapped (`SIGBUS`, row 6) or expose a
@@ -1626,7 +1626,7 @@ index of its shards plus a few pages per hit.
   name space (hit ratio controllable), `--parallel 1|8`, warm and
   cold-in-process variants; reports `match_ns` and asserts SC-003 and US3's
   5x in `bench/budget.json`.
-- `bench` measures `z2 db update --db-dir <tmp>` against the loopback
+- `bench` measures `swivy db update --db-dir <tmp>` against the loopback
   fixture server for wall time, RSS (`max_rss_kb`) and `--timings`
   (SC-002/SC-005 on the fixture corpus; the real corpus behind the opt-in
   online step).
@@ -1816,7 +1816,7 @@ mtime to a kernel-released lock (§7.1).
 1. **Ecosystem string expansion policy.** `osrelease.zig` emits
    `"Ubuntu:22.04"` and `"Red Hat:9"`; OSV's corpus carries
    `"Ubuntu:22.04:LTS"`/`"Ubuntu:Pro:22.04:LTS"` and CPE-like Red Hat
-   strings. Should the scanner expand a z2 string to every OSV string with
+   strings. Should the scanner expand a swivy string to every OSV string with
    that prefix (superset of Trivy's behaviour, more findings), pick one
    canonical spelling per distro (parity with `querybatch`), or leave the
    choice to a fixture-driven table maintained per distro? The reader
@@ -1831,7 +1831,7 @@ mtime to a kernel-released lock (§7.1).
    they disagree — OSV (SC-004) or rpm itself (Trivy parity, Constitution
    III)?
 4. **Ecosystem scope of `db update` in wave 4.** Default to the OS
-   ecosystems z2 can inventory today (a few hundred MB of dumps), with
+   ecosystems swivy can inventory today (a few hundred MB of dumps), with
    language ecosystems opt-in until wave 5, or fetch everything from day
    one? SC-001's timing and the disk budget depend on it.
 5. **Disk and cache defaults.** Keep upstream zips in `cache/` by default
@@ -1899,9 +1899,9 @@ not edited here.
   phase; upstream zips are cached so rebuilds need no download; an
   interrupted update is resumed by the next run; carry-forward and resume
   refuse shards whose encoding identity differs from the builder's".
-- FR-009: Add "`z2 db verify` recomputes every body hash and page CRC;
-  `z2 db status` reports per-ecosystem freshness, status and data-quality
-  counters; `z2 db gc` and `z2 db rollback` are added".
+- FR-009: Add "`swivy db verify` recomputes every body hash and page CRC;
+  `swivy db status` reports per-ecosystem freshness, status and data-quality
+  counters; `swivy db gc` and `swivy db rollback` are added".
 - FR-010: Define "fresh" as "generation built within `--db-max-age`
   (default 7 days)"; add "a scan reports which base ecosystems fell back
   online and counts packages whose ecosystem string or installed version
@@ -1917,7 +1917,7 @@ not edited here.
 - FR-013 (new): "Ecosystem strings are matched with OSV's semantics: a
   release-qualified query matches only its exact string, a bare base
   matches all releases; strings absent from the corpus are counted and
-  reported; the expansion of z2-produced strings to OSV spellings is a
+  reported; the expansion of swivy-produced strings to OSV spellings is a
   fixture-driven table."
 - FR-014 (new): "Every scan verifies the CRC of every database page it
   reads before using its bytes; a mismatch reports the shard as corrupt and
@@ -1927,7 +1927,7 @@ not edited here.
   superseded less than `--gc-grace` (10 min) ago; readers hold no locks,
   pin files or reference counts; the database directory must be on a local
   POSIX filesystem."
-- FR-016 (new): "`z2 db update` exits 0 when every ecosystem is fresh or
+- FR-016 (new): "`swivy db update` exits 0 when every ecosystem is fresh or
   unchanged, 1 when any was carried forward after a failure, 75 when
   another update holds the lock (`--wait` blocks instead)."
 - US3 acceptance 1: reword to match FR-005 (tasks are inventory ranges, not

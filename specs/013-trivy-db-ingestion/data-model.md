@@ -74,16 +74,16 @@ parser cannot confidently encode raw-falls-back exactly as
 
 ## CLI surface changes
 
-`z2 db update --source osv|trivy-db|both` (default `osv`):
+`swivy db update --source osv|trivy-db|both` (default `osv`):
 | Value | Behavior |
 |---|---|
 | `osv` (default) | Unchanged: today's OSV.dev-only ingest. |
 | `trivy-db` | Fetch + ingest `trivy-db:2` only. |
 | `both` | Run both ingests into the same generation; shard-writer sees records from both, no cross-source dedup (spec.md US2). |
 
-`z2 db status` gains, when the local database includes a trivy-db-built
+`swivy db status` gains, when the local database includes a trivy-db-built
 generation: trivy-db's own `metadata.json` fields (`Version`,
-`UpdatedAt`, `NextUpdate`) alongside z2's existing generation metadata.
+`UpdatedAt`, `NextUpdate`) alongside swivy's existing generation metadata.
 
 ## Relationship to existing `AdvisoryRow` / shard format
 No change to `format.zig`. Both `OsAdvisoryRecord` and

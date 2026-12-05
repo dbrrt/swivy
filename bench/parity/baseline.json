@@ -9,9 +9,9 @@
     "git_sha": "f61812b"
   },
   "tools": {
-    "z2": {
-      "path": "zig-out/bin/z2",
-      "version": "z2 0.0.0 (f61812b)",
+    "swivy": {
+      "path": "zig-out/bin/swivy",
+      "version": "swivy 0.0.0 (f61812b)",
       "db_snapshot": "generation 3 built 2026-09-25T12:37:27Z, age 1m ago"
     },
     "trivy": {
@@ -43,7 +43,7 @@
         "findings": 0,
         "inventory_complete": true
       },
-      "z2": {
+      "swivy": {
         "packages": 14,
         "findings": 0,
         "inventory_complete": true
@@ -66,7 +66,7 @@
         "findings": 226,
         "inventory_complete": true
       },
-      "z2": {
+      "swivy": {
         "packages": 88,
         "findings": 224,
         "inventory_complete": true
@@ -93,7 +93,7 @@
         "findings": 35,
         "inventory_complete": true
       },
-      "z2": {
+      "swivy": {
         "packages": 101,
         "findings": 108,
         "inventory_complete": true
@@ -119,7 +119,7 @@
         "findings": 194,
         "inventory_complete": true
       },
-      "z2": {
+      "swivy": {
         "packages": 109,
         "findings": 1,
         "inventory_complete": true
@@ -145,7 +145,7 @@
         "findings": 30,
         "inventory_complete": true
       },
-      "z2": {
+      "swivy": {
         "packages": 7,
         "findings": 29,
         "inventory_complete": true
@@ -171,7 +171,7 @@
         "findings": 162,
         "inventory_complete": true
       },
-      "z2": {
+      "swivy": {
         "packages": 88,
         "findings": 161,
         "inventory_complete": true
@@ -198,7 +198,7 @@
         "findings": 301,
         "inventory_complete": true
       },
-      "z2": {
+      "swivy": {
         "packages": 280,
         "findings": 297,
         "inventory_complete": true
@@ -226,7 +226,7 @@
         "findings": 7739,
         "inventory_complete": true
       },
-      "z2": {
+      "swivy": {
         "packages": 222,
         "findings": 7772,
         "inventory_complete": true
@@ -255,7 +255,7 @@
         "findings": 77,
         "inventory_complete": true
       },
-      "z2": {
+      "swivy": {
         "packages": 154,
         "findings": 150,
         "inventory_complete": true
@@ -282,7 +282,7 @@
         "findings": 159,
         "inventory_complete": true
       },
-      "z2": {
+      "swivy": {
         "packages": 214,
         "findings": 164,
         "inventory_complete": true
@@ -311,7 +311,7 @@
         "findings": 7941,
         "inventory_complete": true
       },
-      "z2": {
+      "swivy": {
         "packages": 131,
         "findings": 7969,
         "inventory_complete": true

@@ -1,9 +1,9 @@
 # Tasks: Streaming Registry Acquisition
 
-**Revised 2026-09-24**: z2 depends on `../zocker` (path dependency) for
+**Revised 2026-09-24**: swivy depends on `../zocker` (path dependency) for
 registry auth, manifest resolution, blob streaming, decompression and tar
 walking (`zocker.registry`, `zocker.manifest`, `zocker.tarwalk`,
-`zocker.layer`, `zocker.pull_stream`). z2 supplies only its own
+`zocker.layer`, `zocker.pull_stream`). swivy supplies only its own
 `tarwalk.Sink` (route package-db/os-release/whiteout entries into the
 existing `scanner.LayerSlot`, skip everything else), the tarball and
 OCI-layout sources (zocker doesn't cover those), and the layer metadata
@@ -11,8 +11,8 @@ cache. Tasks below replace the original from-scratch registry/stream/
 credentials plan.
 
 ## Phase 1: Setup
-- [x] T001 Add `.zocker = .{ .path = "../zocker" }` to `build.zig.zon`; `addImport("zocker", ...)` for the `z2` module in `build.zig`; verify `zig build test` still passes with the import present but unused.
-- [x] T002 Fixture registry under `testdata/registry/` reusing zocker's `TestRegistry` test helper (import `zocker.registry.TestRegistry` in a z2 test) serving `testdata/alpine`'s content as an index→manifest→gzip-layer chain; document in `testdata/README.md`.
+- [x] T001 Add `.zocker = .{ .path = "../zocker" }` to `build.zig.zon`; `addImport("zocker", ...)` for the `swivy` module in `build.zig`; verify `zig build test` still passes with the import present but unused.
+- [x] T002 Fixture registry under `testdata/registry/` reusing zocker's `TestRegistry` test helper (import `zocker.registry.TestRegistry` in a swivy test) serving `testdata/alpine`'s content as an index→manifest→gzip-layer chain; document in `testdata/README.md`.
 - [x] T003 `testdata/oci-layout/` fixture (`index.json`, `blobs/sha256/<hex>`) built from the alpine fixture content.
 
 ## Phase 2: Foundational — MetadataSink over zocker.tarwalk
@@ -27,22 +27,22 @@ credentials plan.
 
 ## Phase 4: US1 Registry pull (P1) — thin wrapper over zocker.pull_stream
 - [x] T010 [US1] `src/main.zig`: an image reference (no `--tar`/`--oci-layout`) is the default source; build a `zocker.registry.Reference` via `zocker.registry.parseReference`, call `zocker.pull_stream.pullStream(..., .{ .persist_blobs = false, .platform = <from --platform> }, sink_factory)` where `sink_factory` produces one `MetadataSink` per layer index, feeding the same `LayerSlot` array `scanImageTar` already builds. `--from docker` keeps the existing `docker save` fallback path (image.zig's `image.save`) unchanged.
-- [x] T011 [US1] Credentials: `Z2_REGISTRY_TOKEN` → `zocker.registry.Options.bearer_token`; `--username`/`--password` → `zocker.registry.Credentials`; otherwise anonymous (Docker `~/.docker/config.json` parsing deferred — zocker's `Session` already does the Hub fast path and generic `WWW-Authenticate` discovery for everything else).
-- [x] T012 [P] [US1] Tests against `testdata/registry/`: anonymous pull, `Z2_REGISTRY_TOKEN` bearer pull, digest-mismatch layer surfaces as that layer's failure (via zocker's `LayerResult.status`), schema1 manifest → clear z2 error.
+- [x] T011 [US1] Credentials: `SWIVY_REGISTRY_TOKEN` → `zocker.registry.Options.bearer_token`; `--username`/`--password` → `zocker.registry.Credentials`; otherwise anonymous (Docker `~/.docker/config.json` parsing deferred — zocker's `Session` already does the Hub fast path and generic `WWW-Authenticate` discovery for everything else).
+- [x] T012 [P] [US1] Tests against `testdata/registry/`: anonymous pull, `SWIVY_REGISTRY_TOKEN` bearer pull, digest-mismatch layer surfaces as that layer's failure (via zocker's `LayerResult.status`), schema1 manifest → clear swivy error.
 
 ## Phase 5: US3 Layer cache (P2)
-- [x] T013 [US3] `src/layercache.zig`: versioned binary format (magic, version, digest, length-prefixed `MetadataSink` records incl. whiteouts/os-release), atomic write (temp file + rename), lookup by layer digest, `--no-cache`, `$XDG_CACHE_HOME/z2/layers` resolution.
-- [x] T014 [US3] `scanner.zig`/`pull_stream` wiring: cache lookup before a layer's `sink_factory` call (skip the download+walk entirely on hit — z2's `sink_factory` closure checks the cache first and returns a no-op sink plus loads cached entries directly into the slot); write on a cache miss after `onStreamed` completes. `--timings` (wave 2) reports cache hits and bytes skipped via the existing `Timings.bytes_extracted` field (0 on a full hit).
+- [x] T013 [US3] `src/layercache.zig`: versioned binary format (magic, version, digest, length-prefixed `MetadataSink` records incl. whiteouts/os-release), atomic write (temp file + rename), lookup by layer digest, `--no-cache`, `$XDG_CACHE_HOME/swivy/layers` resolution.
+- [x] T014 [US3] `scanner.zig`/`pull_stream` wiring: cache lookup before a layer's `sink_factory` call (skip the download+walk entirely on hit — swivy's `sink_factory` closure checks the cache first and returns a no-op sink plus loads cached entries directly into the slot); write on a cache miss after `onStreamed` completes. `--timings` (wave 2) reports cache hits and bytes skipped via the existing `Timings.bytes_extracted` field (0 on a full hit).
 - [x] T015 [P] [US3] Tests: second scan of an image sharing all layers with a cached one spends ~0 time in extraction (assert via `--timings`); a cache entry with a bumped format-version constant is ignored and rebuilt.
 
 ## Phase 6: US4 Resilient downloads (P3)
-- [x] T016 [US4] Rely on zocker's `BlobFetch.openSession` Range-resume (already landed); z2 only needs to pass a resumable retry loop around `pullStream` for a whole-layer failure (zocker retries are per-request inside `Session`, not yet a resume-from-partial loop at the z2 call site — add one bounded retry around a failed `LayerResult` before giving up).
+- [x] T016 [US4] Rely on zocker's `BlobFetch.openSession` Range-resume (already landed); swivy only needs to pass a resumable retry loop around `pullStream` for a whole-layer failure (zocker retries are per-request inside `Session`, not yet a resume-from-partial loop at the swivy call site — add one bounded retry around a failed `LayerResult` before giving up).
 - [x] T017 [US4] `--parallel` flag maps to `zocker.pull_stream.Options.max_workers`.
 
 ## Phase 7: Polish
 - [x] T018 `just bench` before/after on the ci set (registry path needs a local loopback comparison, not live Docker Hub, to stay in CI's offline constraint); record in `bench/baseline.json`; update `specs/ROADMAP.md` and this file.
 
 ## Notes for implementers
-- zocker's `pull_stream.Options.persist_blobs = false` is exactly z2's requirement: nothing touches disk, digest verified over compressed bytes, ordered per-layer results, no locks (see zocker commit "Generalize the pull path...").
+- zocker's `pull_stream.Options.persist_blobs = false` is exactly swivy's requirement: nothing touches disk, digest verified over compressed bytes, ordered per-layer results, no locks (see zocker commit "Generalize the pull path...").
 - `MetadataSink` must not allocate per entry on the skip path — mirror the zero-allocation guarantee zocker's own `FileSystemSink` upholds.
 - Whiteout/os-release detection logic (from wave 1) doesn't change; only its input (a `tarwalk.Entry` instead of a `std.tar.Iterator` entry) does.

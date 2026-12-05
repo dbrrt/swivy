@@ -11,8 +11,8 @@
   },
   "tools": [
     {
-      "name": "z2",
-      "path": "zig-out/bin/z2",
+      "name": "swivy",
+      "path": "zig-out/bin/swivy",
       "available": true,
       "version": "unknown"
     },
@@ -29,7 +29,7 @@
       "path": "testdata/alpine/image.tar",
       "tools": [
         {
-          "tool": "z2",
+          "tool": "swivy",
           "available": true,
           "samples": [
             {
@@ -193,7 +193,7 @@
       "path": "testdata/debian/image.tar",
       "tools": [
         {
-          "tool": "z2",
+          "tool": "swivy",
           "available": true,
           "samples": [
             {
@@ -357,7 +357,7 @@
       "path": "testdata/ubuntu/image.tar",
       "tools": [
         {
-          "tool": "z2",
+          "tool": "swivy",
           "available": true,
           "samples": [
             {
@@ -521,7 +521,7 @@
       "path": "testdata/ubi9/image.tar",
       "tools": [
         {
-          "tool": "z2",
+          "tool": "swivy",
           "available": true,
           "samples": [
             {
@@ -685,7 +685,7 @@
       "path": "testdata/distroless/image.tar",
       "tools": [
         {
-          "tool": "z2",
+          "tool": "swivy",
           "available": true,
           "samples": [
             {
@@ -849,7 +849,7 @@
       "path": "testdata/whiteout/image.tar",
       "tools": [
         {
-          "tool": "z2",
+          "tool": "swivy",
           "available": true,
           "samples": [
             {
@@ -1011,7 +1011,7 @@
   ],
   "live": {
     "recorded_at": "2026-09-25T14:06:21Z",
-    "note": "spec 008 T011: `just bench-live --mirror mirror.gcr.io` (--set live --iterations 3 --db-dir bench/parity/db, ReleaseFast, --timings). Like-for-like: every variant starts without the image on the host. Wave 3 SC-001: z2-registry-cold >= 3x faster than docker pull + z2 --from docker; wave 7 SC-003: >= 5x faster than docker pull + trivy image (scan cache cleared before every iteration). Pulled through mirror.gcr.io on both sides because Docker Hub's anonymous limit (100/h) was exhausted; wave 7's Docker Hub run is kept under `wave7`. Ratios are medians of wall time, other side / z2.",
+    "note": "spec 008 T011: `just bench-live --mirror mirror.gcr.io` (--set live --iterations 3 --db-dir bench/parity/db, ReleaseFast, --timings). Like-for-like: every variant starts without the image on the host. Wave 3 SC-001: swivy-registry-cold >= 3x faster than docker pull + swivy --from docker; wave 7 SC-003: >= 5x faster than docker pull + trivy image (scan cache cleared before every iteration). Pulled through mirror.gcr.io on both sides because Docker Hub's anonymous limit (100/h) was exhausted; wave 7's Docker Hub run is kept under `wave7`. Ratios are medians of wall time, other side / swivy.",
     "sc": {
       "sc001_min_ratio": 3,
       "sc003_min_ratio": 5,
@@ -1020,11 +1020,11 @@
           "image": "alpine-3.20",
           "ref": "mirror.gcr.io/library/alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",
           "failed": false,
-          "z2_registry_cold_ms": 977.383889,
-          "z2_registry_warm_ms": 397.194523,
-          "docker_pull_z2_docker_ms": 1737.307022,
+          "swivy_registry_cold_ms": 977.383889,
+          "swivy_registry_warm_ms": 397.194523,
+          "docker_pull_swivy_docker_ms": 1737.307022,
           "docker_pull_ms": 1665.045601,
-          "z2_docker_scan_ms": 72.261421,
+          "swivy_docker_scan_ms": 72.261421,
           "docker_pull_trivy_ms": 1727.43216,
           "docker_pull_trivy_pull_ms": 1597.905184,
           "trivy_scan_ms": 137.294031,
@@ -1042,11 +1042,11 @@
           "image": "debian-12-slim",
           "ref": "mirror.gcr.io/library/debian@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251",
           "failed": false,
-          "z2_registry_cold_ms": 2966.078933,
-          "z2_registry_warm_ms": 324.642245,
-          "docker_pull_z2_docker_ms": 4125.080109,
+          "swivy_registry_cold_ms": 2966.078933,
+          "swivy_registry_warm_ms": 324.642245,
+          "docker_pull_swivy_docker_ms": 4125.080109,
           "docker_pull_ms": 3693.268872,
-          "z2_docker_scan_ms": 432.027933,
+          "swivy_docker_scan_ms": 432.027933,
           "docker_pull_trivy_ms": 4180.367746,
           "docker_pull_trivy_pull_ms": 3566.213893,
           "trivy_scan_ms": 614.153853,
@@ -1064,11 +1064,11 @@
           "image": "python-3.12-slim",
           "ref": "mirror.gcr.io/library/python@sha256:2f17fc044b579bab302c2e8054d3a686e2cb9a83de48e70534b94cd8ebbe06a9",
           "failed": false,
-          "z2_registry_cold_ms": 3738.642758,
-          "z2_registry_warm_ms": 343.187489,
-          "docker_pull_z2_docker_ms": 3243.047397,
+          "swivy_registry_cold_ms": 3738.642758,
+          "swivy_registry_warm_ms": 343.187489,
+          "docker_pull_swivy_docker_ms": 3243.047397,
           "docker_pull_ms": 2516.159202,
-          "z2_docker_scan_ms": 714.791009,
+          "swivy_docker_scan_ms": 714.791009,
           "docker_pull_trivy_ms": 3359.088795,
           "docker_pull_trivy_pull_ms": 2516.099754,
           "trivy_scan_ms": 875.702099,
@@ -1086,11 +1086,11 @@
           "image": "node-20-slim",
           "ref": "mirror.gcr.io/library/node@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0",
           "failed": false,
-          "z2_registry_cold_ms": 4976.44054,
-          "z2_registry_warm_ms": 314.885781,
-          "docker_pull_z2_docker_ms": 6362.074912,
+          "swivy_registry_cold_ms": 4976.44054,
+          "swivy_registry_warm_ms": 314.885781,
+          "docker_pull_swivy_docker_ms": 6362.074912,
           "docker_pull_ms": 5372.225151,
-          "z2_docker_scan_ms": 1015.423635,
+          "swivy_docker_scan_ms": 1015.423635,
           "docker_pull_trivy_ms": 6694.508444,
           "docker_pull_trivy_pull_ms": 5374.852627,
           "trivy_scan_ms": 1319.655817,
@@ -1108,11 +1108,11 @@
           "image": "golang-1.22",
           "ref": "mirror.gcr.io/library/golang@sha256:1cf6c45ba39db9fd6db16922041d074a63c935556a05c5ccb62d181034df7f02",
           "failed": false,
-          "z2_registry_cold_ms": 15382.920772,
-          "z2_registry_warm_ms": 321.076766,
-          "docker_pull_z2_docker_ms": 20333.742615,
+          "swivy_registry_cold_ms": 15382.920772,
+          "swivy_registry_warm_ms": 321.076766,
+          "docker_pull_swivy_docker_ms": 20333.742615,
           "docker_pull_ms": 16542.882541,
-          "z2_docker_scan_ms": 3763.050706,
+          "swivy_docker_scan_ms": 3763.050706,
           "docker_pull_trivy_ms": 21714.741077,
           "docker_pull_trivy_pull_ms": 17221.117569,
           "trivy_scan_ms": 4493.623508,
@@ -1153,10 +1153,10 @@
       },
       "tools": [
         {
-          "name": "z2",
-          "path": "zig-out/bin/z2",
+          "name": "swivy",
+          "path": "zig-out/bin/swivy",
           "available": true,
-          "version": "z2 0.0.0 (6238079)"
+          "version": "swivy 0.0.0 (6238079)"
         },
         {
           "name": "trivy",
@@ -1172,7 +1172,7 @@
           "ref": "mirror.gcr.io/library/alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",
           "tools": [
             {
-              "tool": "z2-registry-cold",
+              "tool": "swivy-registry-cold",
               "available": true,
               "samples": [
                 {
@@ -1308,7 +1308,7 @@
               "failure": null
             },
             {
-              "tool": "z2-registry-warm",
+              "tool": "swivy-registry-warm",
               "available": true,
               "samples": [
                 {
@@ -1444,7 +1444,7 @@
               "failure": null
             },
             {
-              "tool": "docker-pull+z2-docker",
+              "tool": "docker-pull+swivy-docker",
               "available": true,
               "samples": [
                 {
@@ -1736,7 +1736,7 @@
           "ref": "mirror.gcr.io/library/debian@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251",
           "tools": [
             {
-              "tool": "z2-registry-cold",
+              "tool": "swivy-registry-cold",
               "available": true,
               "samples": [
                 {
@@ -1872,7 +1872,7 @@
               "failure": null
             },
             {
-              "tool": "z2-registry-warm",
+              "tool": "swivy-registry-warm",
               "available": true,
               "samples": [
                 {
@@ -2008,7 +2008,7 @@
               "failure": null
             },
             {
-              "tool": "docker-pull+z2-docker",
+              "tool": "docker-pull+swivy-docker",
               "available": true,
               "samples": [
                 {
@@ -2300,7 +2300,7 @@
           "ref": "mirror.gcr.io/library/python@sha256:2f17fc044b579bab302c2e8054d3a686e2cb9a83de48e70534b94cd8ebbe06a9",
           "tools": [
             {
-              "tool": "z2-registry-cold",
+              "tool": "swivy-registry-cold",
               "available": true,
               "samples": [
                 {
@@ -2436,7 +2436,7 @@
               "failure": null
             },
             {
-              "tool": "z2-registry-warm",
+              "tool": "swivy-registry-warm",
               "available": true,
               "samples": [
                 {
@@ -2572,7 +2572,7 @@
               "failure": null
             },
             {
-              "tool": "docker-pull+z2-docker",
+              "tool": "docker-pull+swivy-docker",
               "available": true,
               "samples": [
                 {
@@ -2864,7 +2864,7 @@
           "ref": "mirror.gcr.io/library/node@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0",
           "tools": [
             {
-              "tool": "z2-registry-cold",
+              "tool": "swivy-registry-cold",
               "available": true,
               "samples": [
                 {
@@ -3000,7 +3000,7 @@
               "failure": null
             },
             {
-              "tool": "z2-registry-warm",
+              "tool": "swivy-registry-warm",
               "available": true,
               "samples": [
                 {
@@ -3136,7 +3136,7 @@
               "failure": null
             },
             {
-              "tool": "docker-pull+z2-docker",
+              "tool": "docker-pull+swivy-docker",
               "available": true,
               "samples": [
                 {
@@ -3428,7 +3428,7 @@
           "ref": "mirror.gcr.io/library/golang@sha256:1cf6c45ba39db9fd6db16922041d074a63c935556a05c5ccb62d181034df7f02",
           "tools": [
             {
-              "tool": "z2-registry-cold",
+              "tool": "swivy-registry-cold",
               "available": true,
               "samples": [
                 {
@@ -3564,7 +3564,7 @@
               "failure": null
             },
             {
-              "tool": "z2-registry-warm",
+              "tool": "swivy-registry-warm",
               "available": true,
               "samples": [
                 {
@@ -3700,7 +3700,7 @@
               "failure": null
             },
             {
-              "tool": "docker-pull+z2-docker",
+              "tool": "docker-pull+swivy-docker",
               "available": true,
               "samples": [
                 {
@@ -3995,11 +3995,11 @@
             "image": "alpine-3.20",
             "ref": "mirror.gcr.io/library/alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",
             "failed": false,
-            "z2_registry_cold_ms": 977.383889,
-            "z2_registry_warm_ms": 397.194523,
-            "docker_pull_z2_docker_ms": 1737.307022,
+            "swivy_registry_cold_ms": 977.383889,
+            "swivy_registry_warm_ms": 397.194523,
+            "docker_pull_swivy_docker_ms": 1737.307022,
             "docker_pull_ms": 1665.045601,
-            "z2_docker_scan_ms": 72.261421,
+            "swivy_docker_scan_ms": 72.261421,
             "docker_pull_trivy_ms": 1727.43216,
             "docker_pull_trivy_pull_ms": 1597.905184,
             "trivy_scan_ms": 137.294031,
@@ -4017,11 +4017,11 @@
             "image": "debian-12-slim",
             "ref": "mirror.gcr.io/library/debian@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251",
             "failed": false,
-            "z2_registry_cold_ms": 2966.078933,
-            "z2_registry_warm_ms": 324.642245,
-            "docker_pull_z2_docker_ms": 4125.080109,
+            "swivy_registry_cold_ms": 2966.078933,
+            "swivy_registry_warm_ms": 324.642245,
+            "docker_pull_swivy_docker_ms": 4125.080109,
             "docker_pull_ms": 3693.268872,
-            "z2_docker_scan_ms": 432.027933,
+            "swivy_docker_scan_ms": 432.027933,
             "docker_pull_trivy_ms": 4180.367746,
             "docker_pull_trivy_pull_ms": 3566.213893,
             "trivy_scan_ms": 614.153853,
@@ -4039,11 +4039,11 @@
             "image": "python-3.12-slim",
             "ref": "mirror.gcr.io/library/python@sha256:2f17fc044b579bab302c2e8054d3a686e2cb9a83de48e70534b94cd8ebbe06a9",
             "failed": false,
-            "z2_registry_cold_ms": 3738.642758,
-            "z2_registry_warm_ms": 343.187489,
-            "docker_pull_z2_docker_ms": 3243.047397,
+            "swivy_registry_cold_ms": 3738.642758,
+            "swivy_registry_warm_ms": 343.187489,
+            "docker_pull_swivy_docker_ms": 3243.047397,
             "docker_pull_ms": 2516.159202,
-            "z2_docker_scan_ms": 714.791009,
+            "swivy_docker_scan_ms": 714.791009,
             "docker_pull_trivy_ms": 3359.088795,
             "docker_pull_trivy_pull_ms": 2516.099754,
             "trivy_scan_ms": 875.702099,
@@ -4061,11 +4061,11 @@
             "image": "node-20-slim",
             "ref": "mirror.gcr.io/library/node@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0",
             "failed": false,
-            "z2_registry_cold_ms": 4976.44054,
-            "z2_registry_warm_ms": 314.885781,
-            "docker_pull_z2_docker_ms": 6362.074912,
+            "swivy_registry_cold_ms": 4976.44054,
+            "swivy_registry_warm_ms": 314.885781,
+            "docker_pull_swivy_docker_ms": 6362.074912,
             "docker_pull_ms": 5372.225151,
-            "z2_docker_scan_ms": 1015.423635,
+            "swivy_docker_scan_ms": 1015.423635,
             "docker_pull_trivy_ms": 6694.508444,
             "docker_pull_trivy_pull_ms": 5374.852627,
             "trivy_scan_ms": 1319.655817,
@@ -4083,11 +4083,11 @@
             "image": "golang-1.22",
             "ref": "mirror.gcr.io/library/golang@sha256:1cf6c45ba39db9fd6db16922041d074a63c935556a05c5ccb62d181034df7f02",
             "failed": false,
-            "z2_registry_cold_ms": 15382.920772,
-            "z2_registry_warm_ms": 321.076766,
-            "docker_pull_z2_docker_ms": 20333.742615,
+            "swivy_registry_cold_ms": 15382.920772,
+            "swivy_registry_warm_ms": 321.076766,
+            "docker_pull_swivy_docker_ms": 20333.742615,
             "docker_pull_ms": 16542.882541,
-            "z2_docker_scan_ms": 3763.050706,
+            "swivy_docker_scan_ms": 3763.050706,
             "docker_pull_trivy_ms": 21714.741077,
             "docker_pull_trivy_pull_ms": 17221.117569,
             "trivy_scan_ms": 4493.623508,
@@ -4116,15 +4116,15 @@
     },
     "wave7": {
       "recorded_at": "2026-09-25T13:03:29Z",
-      "note": "spec 007 T007: `just bench-live` (--set live --iterations 3, ReleaseFast, --offline --timings). Wave 3 SC-001: z2 registry path (cold cache) >= 3x faster than `--from docker`; wave 7 SC-003: >= 5x faster than Trivy (image already pulled). Ratios are medians of wall time.",
+      "note": "spec 007 T007: `just bench-live` (--set live --iterations 3, ReleaseFast, --offline --timings). Wave 3 SC-001: swivy registry path (cold cache) >= 3x faster than `--from docker`; wave 7 SC-003: >= 5x faster than Trivy (image already pulled). Ratios are medians of wall time.",
       "sc": {
         "per_image": [
           {
             "image": "alpine-3.20",
             "ref": "docker.io/library/alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",
-            "z2_registry_cold_ms": 1780.669054,
-            "z2_registry_warm_ms": 1531.80767,
-            "z2_docker_ms": 60.928119,
+            "swivy_registry_cold_ms": 1780.669054,
+            "swivy_registry_warm_ms": 1531.80767,
+            "swivy_docker_ms": 60.928119,
             "trivy_ms": 55.462619,
             "bytes_downloaded_cold": 3630321,
             "ratio_docker_over_cold": 0.03421641930775083,
@@ -4135,9 +4135,9 @@
           {
             "image": "debian-12-slim",
             "ref": "docker.io/library/debian@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251",
-            "z2_registry_cold_ms": 2406.938074,
-            "z2_registry_warm_ms": 2559.94526,
-            "z2_docker_ms": 377.781841,
+            "swivy_registry_cold_ms": 2406.938074,
+            "swivy_registry_warm_ms": 2559.94526,
+            "swivy_docker_ms": 377.781841,
             "trivy_ms": 70.33129,
             "bytes_downloaded_cold": 28238443,
             "ratio_docker_over_cold": 0.15695536377974964,
@@ -4148,9 +4148,9 @@
           {
             "image": "python-3.12-slim",
             "ref": "docker.io/library/python@sha256:2f17fc044b579bab302c2e8054d3a686e2cb9a83de48e70534b94cd8ebbe06a9",
-            "z2_registry_cold_ms": 2793.75777,
-            "z2_registry_warm_ms": 2732.106306,
-            "z2_docker_ms": 564.330171,
+            "swivy_registry_cold_ms": 2793.75777,
+            "swivy_registry_warm_ms": 2732.106306,
+            "swivy_docker_ms": 564.330171,
             "trivy_ms": 78.749313,
             "bytes_downloaded_cold": 43241091,
             "ratio_docker_over_cold": 0.201996814849127,
@@ -4161,9 +4161,9 @@
           {
             "image": "node-20-slim",
             "ref": "docker.io/library/node@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0",
-            "z2_registry_cold_ms": 3726.713692,
-            "z2_registry_warm_ms": 3894.24502,
-            "z2_docker_ms": 933.979825,
+            "swivy_registry_cold_ms": 3726.713692,
+            "swivy_registry_warm_ms": 3894.24502,
+            "swivy_docker_ms": 933.979825,
             "trivy_ms": 96.766081,
             "bytes_downloaded_cold": 71374710,
             "ratio_docker_over_cold": 0.2506175419391461,
@@ -4174,9 +4174,9 @@
           {
             "image": "golang-1.22",
             "ref": "docker.io/library/golang@sha256:1cf6c45ba39db9fd6db16922041d074a63c935556a05c5ccb62d181034df7f02",
-            "z2_registry_cold_ms": 10347.181656,
-            "z2_registry_warm_ms": 10376.766338,
-            "z2_docker_ms": 3511.121508,
+            "swivy_registry_cold_ms": 10347.181656,
+            "swivy_registry_warm_ms": 10376.766338,
+            "swivy_docker_ms": 3511.121508,
             "trivy_ms": 618.070765,
             "bytes_downloaded_cold": 298622281,
             "ratio_docker_over_cold": 0.3393311942062999,
@@ -4208,10 +4208,10 @@
         },
         "tools": [
           {
-            "name": "z2",
-            "path": "zig-out/bin/z2",
+            "name": "swivy",
+            "path": "zig-out/bin/swivy",
             "available": true,
-            "version": "z2 0.0.0 (f61812b)"
+            "version": "swivy 0.0.0 (f61812b)"
           },
           {
             "name": "trivy",
@@ -4227,7 +4227,7 @@
             "ref": "docker.io/library/alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",
             "tools": [
               {
-                "tool": "z2-registry-cold",
+                "tool": "swivy-registry-cold",
                 "available": true,
                 "samples": [
                   {
@@ -4356,7 +4356,7 @@
                 }
               },
               {
-                "tool": "z2-registry-warm",
+                "tool": "swivy-registry-warm",
                 "available": true,
                 "samples": [
                   {
@@ -4485,7 +4485,7 @@
                 }
               },
               {
-                "tool": "z2-docker",
+                "tool": "swivy-docker",
                 "available": true,
                 "samples": [
                   {
@@ -4678,7 +4678,7 @@
             "ref": "docker.io/library/debian@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251",
             "tools": [
               {
-                "tool": "z2-registry-cold",
+                "tool": "swivy-registry-cold",
                 "available": true,
                 "samples": [
                   {
@@ -4807,7 +4807,7 @@
                 }
               },
               {
-                "tool": "z2-registry-warm",
+                "tool": "swivy-registry-warm",
                 "available": true,
                 "samples": [
                   {
@@ -4936,7 +4936,7 @@
                 }
               },
               {
-                "tool": "z2-docker",
+                "tool": "swivy-docker",
                 "available": true,
                 "samples": [
                   {
@@ -5129,7 +5129,7 @@
             "ref": "docker.io/library/python@sha256:2f17fc044b579bab302c2e8054d3a686e2cb9a83de48e70534b94cd8ebbe06a9",
             "tools": [
               {
-                "tool": "z2-registry-cold",
+                "tool": "swivy-registry-cold",
                 "available": true,
                 "samples": [
                   {
@@ -5258,7 +5258,7 @@
                 }
               },
               {
-                "tool": "z2-registry-warm",
+                "tool": "swivy-registry-warm",
                 "available": true,
                 "samples": [
                   {
@@ -5387,7 +5387,7 @@
                 }
               },
               {
-                "tool": "z2-docker",
+                "tool": "swivy-docker",
                 "available": true,
                 "samples": [
                   {
@@ -5580,7 +5580,7 @@
             "ref": "docker.io/library/node@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0",
             "tools": [
               {
-                "tool": "z2-registry-cold",
+                "tool": "swivy-registry-cold",
                 "available": true,
                 "samples": [
                   {
@@ -5709,7 +5709,7 @@
                 }
               },
               {
-                "tool": "z2-registry-warm",
+                "tool": "swivy-registry-warm",
                 "available": true,
                 "samples": [
                   {
@@ -5838,7 +5838,7 @@
                 }
               },
               {
-                "tool": "z2-docker",
+                "tool": "swivy-docker",
                 "available": true,
                 "samples": [
                   {
@@ -6031,7 +6031,7 @@
             "ref": "docker.io/library/golang@sha256:1cf6c45ba39db9fd6db16922041d074a63c935556a05c5ccb62d181034df7f02",
             "tools": [
               {
-                "tool": "z2-registry-cold",
+                "tool": "swivy-registry-cold",
                 "available": true,
                 "samples": [
                   {
@@ -6160,7 +6160,7 @@
                 }
               },
               {
-                "tool": "z2-registry-warm",
+                "tool": "swivy-registry-warm",
                 "available": true,
                 "samples": [
                   {
@@ -6289,7 +6289,7 @@
                 }
               },
               {
-                "tool": "z2-docker",
+                "tool": "swivy-docker",
                 "available": true,
                 "samples": [
                   {
@@ -6480,14 +6480,14 @@
       },
       "first_run_before_fixes": {
         "note": "same command, same day, before src/main.zig installed zocker.netpolicy and dropped the probe session; medians of 3 iterations",
-        "z2_registry_cold_ms": {
+        "swivy_registry_cold_ms": {
           "alpine-3.20": 8084.5,
           "debian-12-slim": 10014.2,
           "python-3.12-slim": 13692.3,
           "node-20-slim": 13344.7,
           "golang-1.22": 21341.5
         },
-        "z2_registry_cold_user_ms": {
+        "swivy_registry_cold_user_ms": {
           "alpine-3.20": 22882.0,
           "debian-12-slim": 26574.1,
           "python-3.12-slim": 28335.3,

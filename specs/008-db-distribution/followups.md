@@ -91,7 +91,7 @@ scoped and mostly file-disjoint.
   intent), and the `rewriteIndex` test helper writing an unsigned
   `index.json` that broke the unrelated format-major-skip test once index
   verification landed. Fixed all three (test-only). Re-verified for real:
-  three separate `z2` process invocations against a real packed mirror (not
+  three separate `swivy` process invocations against a real packed mirror (not
   just in-process tests) show a validly-signed install persisting
   `mirror-state.json`, a second, wholly separate process pointed at an
   older-but-validly-signed mirror snapshot refusing with exit 1 until
@@ -114,13 +114,13 @@ scoped and mostly file-disjoint.
   the exact 41.4 MB `node:20-slim` layer profiled took 2.495s (16.6 MB/s),
   within 3% of the original 17.1 MB/s figure; zocker's own `just
   bench-check` (real network) passes (cold pull 1722ms, limit 20000; 11
-  sockets, limit 34); z2's own registry path confirmed end-to-end through
+  sockets, limit 34); swivy's own registry path confirmed end-to-end through
   its own CLI: a real `alpine:latest` pull+scan completed in 1.56s and a
   real `node:20-slim` in 4.32s (25% average CPU — dominated by network
   wait, consistent with the report). No zocker source change (git status
   clean, confirmed); `zig build test`/`fmt` pass in zocker.
 
-All four are independent enough to parallelize: F001/F002 touch z2's
+All four are independent enough to parallelize: F001/F002 touch swivy's
 db/*.zig, F003 touches only mirror.zig, F004 is entirely in zocker.
 
 ## Adversarial review pass (2026-09-26)
@@ -136,6 +136,6 @@ reported). Remaining open item: F002's combined peak RSS on the real
 (F001 alone measures 354 MB on the same corpus) — real, reproducible,
 smaller in magnitude than the regression already fixed, root cause not yet
 isolated to a specific allocation. `zig build test`/`zig fmt`/`just ci` are
-430/430 green in z2; `zig build test`/`fmt`/`bench-check` are green in
+430/430 green in swivy; `zig build test`/`fmt`/`bench-check` are green in
 zocker. Nothing committed or pushed by this pass; no branch created; CI
 stays disabled.

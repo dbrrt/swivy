@@ -1,21 +1,21 @@
 # CLI reference
 
-This page is generated from z2's own `usage` strings — if it ever drifts
-from what `z2 scan --help`-equivalent output actually says, the binary is
+This page is generated from swivy's own `usage` strings — if it ever drifts
+from what `swivy scan --help`-equivalent output actually says, the binary is
 the source of truth.
 
-## `z2 scan`
+## `swivy scan`
 
 ```text
-usage: z2 scan (<image-ref> | --tar <path> | --oci-layout <dir> | --fs <dir> |
-                --repo <path|url> | --sbom <file>) [--from docker]
-                [--platform os/arch] [--username <user> --password <pass>]
-                [--format table|json|sarif|cyclonedx] [--chunk <n>] [--offline]
-                [--timings] [--no-cache] [--parallel <n>] [--scanners os|<list>]
-                [--skip-dirs <list>] [--skip-files <list>]
-                [--db-dir <dir>] [--db-max-age <secs>] [--db-only] [--online]
-                [--severity <list>] [--ignore-unfixed] [--ignorefile <path>]
-                [--exit-code <n>] [--output <file>] [--quiet] [--no-progress]
+usage: swivy scan (<image-ref> | --tar <path> | --oci-layout <dir> | --fs <dir> |
+                   --repo <path|url> | --sbom <file>) [--from docker]
+                   [--platform os/arch] [--username <user> --password <pass>]
+                   [--format table|json|sarif|cyclonedx] [--chunk <n>] [--offline]
+                   [--timings] [--no-cache] [--parallel <n>] [--scanners os|<list>]
+                   [--skip-dirs <list>] [--skip-files <list>]
+                   [--db-dir <dir>] [--db-max-age <secs>] [--db-only] [--online]
+                   [--severity <list>] [--ignore-unfixed] [--ignorefile <path>]
+                   [--exit-code <n>] [--output <file>] [--quiet] [--no-progress]
 ```
 
 Exactly one of `<image-ref>`, `--tar`, `--oci-layout`, `--fs`, `--repo`,
@@ -34,35 +34,35 @@ Exactly one of `<image-ref>`, `--tar`, `--oci-layout`, `--fs`, `--repo`,
 | `--parallel <n>` | Concurrency for the current source's parallel stage (layer downloads, filesystem-walk shards). |
 | `--scanners os\|<list>` | Exact allow-list of which analyzers run — see [Choosing a scan target](../getting-started/targets.md). |
 | `--skip-dirs` / `--skip-files` | Exclude paths (prefix / exact-name match, no globs) from even being opened. |
-| `--db-dir <dir>` | Local database location. Default `$XDG_CACHE_HOME/z2/db`. |
+| `--db-dir <dir>` | Local database location. Default `$XDG_CACHE_HOME/swivy/db`. |
 | `--db-max-age <secs>` | How old a local database may be before it's considered stale. |
 | `--db-only` | Refuse to fall back to OSV.dev online when no fresh local database exists. |
 | `--online` | Force the online OSV.dev path even when a fresh local database exists. |
 | `--severity <list>` | Keep only findings at these severity classes (comma list, case-insensitive). |
 | `--ignore-unfixed` | Drop findings with no fixed version at all. |
-| `--ignorefile <path>` | Suppress specific vulnerability IDs; default `.z2ignore` if present. |
+| `--ignorefile <path>` | Suppress specific vulnerability IDs; default `.swivyignore` if present. |
 | `--exit-code <n>` | Exit code when findings survive filtering. Default 1. |
 | `--output <file>` | Write the report there instead of stdout. |
 | `--quiet` | Suppress the stdout table summary when `--output` is used. |
 | `--no-progress` | Suppress ANSI color/progress output even on a real terminal. |
 
-## `z2 db`
+## `swivy db`
 
 ```text
-usage: z2 db update   [--db-dir <dir>] [--ecosystems <a,b,c>] [--base-url <url>]
-                       [--source osv|trivy-db|both]
-                       [--parallel <n>] [--shard-bytes <n>] [--gc-grace <seconds>]
-                       [--wait[=<seconds>]] [--timings]
-       z2 db update   --mirror <url|dir> [--mirror-key <hex> | --insecure-mirror]
-                       [--db-dir <dir>] [--parallel <n>] [--gc-grace <seconds>]
-                       [--wait[=<seconds>]] [--allow-mirror-rollback]
-                                                  (Z2_MIRROR_KEY is --mirror-key's fallback)
-       z2 db status   [--db-dir <dir>] [--db-max-age <seconds>] [--ecosystems]
-       z2 db verify   [--db-dir <dir>]
-       z2 db gc       [--db-dir <dir>] [--gc-grace <seconds>]
-       z2 db rollback [--db-dir <dir>]
-       z2 db keygen   --out <secret-key-file>
-       z2 db pack     --out <mirror-dir> --sign <secret-key-file> [--db-dir <dir>]
+usage: swivy db update   [--db-dir <dir>] [--ecosystems <a,b,c>] [--base-url <url>]
+                          [--source osv|trivy-db|both]
+                          [--parallel <n>] [--shard-bytes <n>] [--gc-grace <seconds>]
+                          [--wait[=<seconds>]] [--timings]
+       swivy db update   --mirror <url|dir> [--mirror-key <hex> | --insecure-mirror]
+                          [--db-dir <dir>] [--parallel <n>] [--gc-grace <seconds>]
+                          [--wait[=<seconds>]] [--allow-mirror-rollback]
+                                                     (SWIVY_MIRROR_KEY is --mirror-key's fallback)
+       swivy db status   [--db-dir <dir>] [--db-max-age <seconds>] [--ecosystems]
+       swivy db verify   [--db-dir <dir>]
+       swivy db gc       [--db-dir <dir>] [--gc-grace <seconds>]
+       swivy db rollback [--db-dir <dir>]
+       swivy db keygen   --out <secret-key-file>
+       swivy db pack     --out <mirror-dir> --sign <secret-key-file> [--db-dir <dir>]
 ```
 
 See [The local vulnerability database](../functionality/local-database.md)
@@ -78,32 +78,32 @@ when the current generation includes trivy-db-sourced data, a `trivy_db:`
 block with that artifact's own `version`/`updated_at`/`next_update`
 freshness fields from its `metadata.json`.
 
-## `z2 cache`
+## `swivy cache`
 
 ```text
-usage: z2 cache gc [--cache-dir <dir>] [--max-size-mb <n>]
+usage: swivy cache gc [--cache-dir <dir>] [--max-size-mb <n>]
 ```
 
 Reclaims the layer-metadata cache (`--no-cache`'s absence, `$XDG_CACHE_HOME
-/z2/layers` by default) down to `--max-size-mb` (default 1024), oldest
+/swivy/layers` by default) down to `--max-size-mb` (default 1024), oldest
 entries first, plus any stale `*.tmp-*` file a crashed cache write left
 behind. The cache itself never expires an entry on its own — a changed
 layer gets a new digest automatically, but nothing removes an *old* one —
 so a CI pipeline that persists this directory across runs (to get the
 5-100x warm-cache speedup over a cold registry pull; see `bench/README.md`'s
-live-set results) should run `z2 cache gc` after each scan, or on a
+live-set results) should run `swivy cache gc` after each scan, or on a
 schedule, to keep it bounded.
 
-## `z2 --version`
+## `swivy --version`
 
-Prints `z2 <version> (<git short sha>)` and exits 0.
+Prints `swivy <version> (<git short sha>)` and exits 0.
 
 ## Environment variables
 
 | Variable | Used by |
 |---|---|
-| `Z2_REGISTRY_TOKEN` | A pre-obtained bearer token for registry pulls, as an alternative to `--username`/`--password`. |
-| `Z2_MIRROR_KEY` | Fallback for `db update --mirror`'s `--mirror-key`. |
+| `SWIVY_REGISTRY_TOKEN` | A pre-obtained bearer token for registry pulls, as an alternative to `--username`/`--password`. |
+| `SWIVY_MIRROR_KEY` | Fallback for `db update --mirror`'s `--mirror-key`. |
 | `XDG_CACHE_HOME` | Base directory for the local database and layer cache (`~/.cache` if unset). |
 
 ## Exit codes

@@ -1,4 +1,4 @@
-//! z2 — Docker image vulnerability scanner library.
+//! swivy — Docker image vulnerability scanner library.
 //!
 //! Pipeline: export image (`docker save`) → scan layers in parallel for OS
 //! package databases → parse installed packages → query OSV.dev in parallel

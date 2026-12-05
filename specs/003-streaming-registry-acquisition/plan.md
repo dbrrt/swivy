@@ -11,15 +11,15 @@ and token caches, one-pass `HTTP → sha256 → inflate → tar` streaming with
 digest-verified rollback, and a parallel per-layer worker model. It is being
 generalized (pluggable tar `Sink`, any registry via `WWW-Authenticate`
 discovery, zstd, platform selection, a `persist_blobs=false` mode that never
-touches disk, and `pull_stream.pullStream` as a library entry point) so z2 can
-import it as the `zocker` module. z2 then contributes only its
+touches disk, and `pull_stream.pullStream` as a library entry point) so swivy can
+import it as the `zocker` module. swivy then contributes only its
 `MetadataSink` (package databases, os-release, whiteouts) and the tarball /
 OCI-layout sources. Dependency form: `.path = "../zocker"` in
 `build.zig.zon` (approved by the owner 2026-09-24). The GitHub CI workflow is
 disabled on GitHub (`gh workflow disable CI`) until zocker checkout in CI is
 sorted; `just ci` remains the local gate. Constitution V justification: the
 dependency is the same author's stdlib-only Zig code, already benchmarked and
-guarded by its own `bench-check`, and replaces ~1.5k lines z2 would otherwise
+guarded by its own `bench-check`, and replaces ~1.5k lines swivy would otherwise
 duplicate.
 
 ## Summary
@@ -40,7 +40,7 @@ credential resolution, and `--platform`, `--parallel`, `--no-cache`,
 Zig 0.16 stdlib only: `std.http.Client` (`Response.reader` for streaming
 bodies), `std.compress.flate`/`zstd`, `std.tar`, `std.crypto.hash.sha2` for
 digest verification, `std.json`, `Io.File.readPositional`. Storage: layer
-cache files under `$XDG_CACHE_HOME/z2/layers`. Tests: offline, using a
+cache files under `$XDG_CACHE_HOME/swivy/layers`. Tests: offline, using a
 loopback `std.http.Server` that serves a fixture registry (index → manifest →
 blobs from `testdata/`), the existing tarball fixtures, and a new OCI layout
 fixture directory. Target Linux x86_64/aarch64. Performance goal: ≥3x median

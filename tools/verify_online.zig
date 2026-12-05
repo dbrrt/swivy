@@ -3,18 +3,18 @@
 //! design.md §11 item 10, SC-004).
 //!
 //! `zig build verify-online` (never `zig build test`/`just ci` — see
-//! `build.zig`'s doc comment on the step): drives the built `z2` binary
+//! `build.zig`'s doc comment on the step): drives the built `swivy` binary
 //! through its own CLI exactly the way a human operator would, never the
-//! `z2` module's internals (same independence rationale as
+//! `swivy` module's internals (same independence rationale as
 //! `bench/main.zig`, which this tool's child-process-and-capture plumbing
 //! is deliberately modelled on):
 //!
-//!   1. `z2 db update --db-dir <dir>` — a real fetch from OSV.dev's public
+//!   1. `swivy db update --db-dir <dir>` — a real fetch from OSV.dev's public
 //!      dumps, using the CLI's own default ecosystem scope (whatever
 //!      `db/cli.zig`'s `default_ecosystems` is *today*, not a copy of it
 //!      pinned here, so this tool always exercises exactly what a real
 //!      `db update` with no `--ecosystems` override would do).
-//!   2. `z2 db verify --db-dir <dir>` — byte-level self-check of the
+//!   2. `swivy db verify --db-dir <dir>` — byte-level self-check of the
 //!      generation `db update` just published.
 //!   3. For each wave-1 reference image under `testdata/*/image.tar`: scan
 //!      it twice against the same database generation, once `--db-only`
@@ -29,30 +29,30 @@
 //! not part of `zig build test`/`just ci` (Constitution IV).
 //!
 //! Usage:
-//!   zig build verify-online -- [--z2 <path>] [--db-dir <dir>]
+//!   zig build verify-online -- [--swivy <path>] [--db-dir <dir>]
 //!                               [--images-dir <dir>] [--base-url <url>]
 //!
 //! Exit codes: 0 every reference image's local/online finding sets match
 //! (or every image is missing/skipped, in which case there is nothing to
 //! check — a warning is printed but this is not itself a failure since the
 //! testdata fixtures are optional in some checkouts); 1 a finding-set
-//! mismatch (SC-004 violated); 2 an infrastructure failure (the `z2`
+//! mismatch (SC-004 violated); 2 an infrastructure failure (the `swivy`
 //! binary is missing, `db update`/`db verify` failed outright, or a scan
 //! itself failed — as opposed to "scan succeeded and found nothing", exit
-//! code 0 from `z2 scan`, or "found something", exit code 1).
+//! code 0 from `swivy scan`, or "found something", exit code 1).
 
 const std = @import("std");
 const Io = std.Io;
 
 const usage =
-    \\usage: verify-online [--z2 <path>] [--db-dir <dir>] [--images-dir <dir>]
+    \\usage: verify-online [--swivy <path>] [--db-dir <dir>] [--images-dir <dir>]
     \\                      [--base-url <url>]
     \\
-    \\  --z2 <path>        z2 binary to drive (default: zig-out/bin/z2)
+    \\  --swivy <path>     swivy binary to drive (default: zig-out/bin/swivy)
     \\  --db-dir <dir>     database directory `db update` builds into
     \\                     (default: .zig-cache/tmp/verify-online-db — a
     \\                     fresh directory, never the real
-    \\                     $XDG_CACHE_HOME/z2/db, so this tool never
+    \\                     $XDG_CACHE_HOME/swivy/db, so this tool never
     \\                     clobbers an operator's actual cached database)
     \\  --images-dir <dir> directory holding the wave-1 reference images
     \\                     (default: testdata)
@@ -62,7 +62,7 @@ const usage =
     \\
 ;
 
-const default_z2 = "zig-out/bin/z2";
+const default_swivy = "zig-out/bin/swivy";
 const default_db_dir = ".zig-cache/tmp/verify-online-db";
 const default_images_dir = "testdata";
 
@@ -75,7 +75,7 @@ const default_images_dir = "testdata";
 const reference_images = [_][]const u8{ "alpine", "debian", "ubuntu", "ubi9" };
 
 const Options = struct {
-    z2: []const u8 = default_z2,
+    swivy: []const u8 = default_swivy,
     db_dir: []const u8 = default_db_dir,
     images_dir: []const u8 = default_images_dir,
     base_url: ?[]const u8 = null,
@@ -84,7 +84,7 @@ const Options = struct {
 // ---------------------------------------------------------------------
 // `--format json` report shapes (docs/report-schema.md) — only the
 // fields this tool's diff needs; every other key is ignored via
-// `.ignore_unknown_fields = true`, the same convention z2's own tests use
+// `.ignore_unknown_fields = true`, the same convention swivy's own tests use
 // when parsing a report (see that doc's "Compatibility rule").
 // ---------------------------------------------------------------------
 
@@ -179,18 +179,18 @@ pub fn main(init: std.process.Init) !void {
     // was never built (Constitution V: single static binary — this tool
     // never builds it itself; `zig build verify-online` depends on the
     // install step for exactly that reason, see build.zig).
-    Io.Dir.cwd().access(io, opts.z2, .{}) catch {
-        std.debug.print("z2 binary not found: {s} (run `zig build` first, or pass --z2)\n", .{opts.z2});
+    Io.Dir.cwd().access(io, opts.swivy, .{}) catch {
+        std.debug.print("swivy binary not found: {s} (run `zig build` first, or pass --swivy)\n", .{opts.swivy});
         std.process.exit(2);
     };
 
-    try stdout.print("verify-online: db-dir={s} z2={s}\n", .{ opts.db_dir, opts.z2 });
+    try stdout.print("verify-online: db-dir={s} swivy={s}\n", .{ opts.db_dir, opts.swivy });
     try stdout.flush();
 
     // --- Step 1: a real `db update` against live OSV.dev ---------------
     {
         var argv: std.ArrayList([]const u8) = .empty;
-        try argv.appendSlice(arena, &.{ opts.z2, "db", "update", "--db-dir", opts.db_dir, "--timings" });
+        try argv.appendSlice(arena, &.{ opts.swivy, "db", "update", "--db-dir", opts.db_dir, "--timings" });
         if (opts.base_url) |u| try argv.appendSlice(arena, &.{ "--base-url", u });
         const out = try runCapture(gpa, io, argv.items);
         defer gpa.free(out.stdout);
@@ -211,7 +211,7 @@ pub fn main(init: std.process.Init) !void {
 
     // --- Step 2: `db verify` --------------------------------------------
     {
-        const argv = [_][]const u8{ opts.z2, "db", "verify", "--db-dir", opts.db_dir };
+        const argv = [_][]const u8{ opts.swivy, "db", "verify", "--db-dir", opts.db_dir };
         const out = try runCapture(gpa, io, &argv);
         defer gpa.free(out.stdout);
         defer gpa.free(out.stderr);
@@ -241,8 +241,8 @@ pub fn main(init: std.process.Init) !void {
         };
         any_checked = true;
 
-        const local = try scanJson(arena, gpa, io, opts.z2, tar_path, opts.db_dir, "--db-only");
-        const online = try scanJson(arena, gpa, io, opts.z2, tar_path, opts.db_dir, "--online");
+        const local = try scanJson(arena, gpa, io, opts.swivy, tar_path, opts.db_dir, "--db-only");
+        const online = try scanJson(arena, gpa, io, opts.swivy, tar_path, opts.db_dir, "--online");
 
         const local_keys = try keysOf(arena, local);
         const online_keys = try keysOf(arena, online);
@@ -303,12 +303,12 @@ fn scanJson(
     arena: std.mem.Allocator,
     gpa: std.mem.Allocator,
     io: Io,
-    z2: []const u8,
+    swivy: []const u8,
     tar_path: []const u8,
     db_dir: []const u8,
     mode_flag: []const u8,
 ) !JsonReport {
-    const argv = [_][]const u8{ z2, "scan", "--tar", tar_path, "--db-dir", db_dir, mode_flag, "--format", "json" };
+    const argv = [_][]const u8{ swivy, "scan", "--tar", tar_path, "--db-dir", db_dir, mode_flag, "--format", "json" };
     const out = try runCapture(gpa, io, &argv);
     defer gpa.free(out.stdout);
     defer gpa.free(out.stderr);
@@ -342,8 +342,8 @@ fn parseArgs(args: []const [:0]const u8) !Options {
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
-        if (std.mem.eql(u8, arg, "--z2")) {
-            opts.z2 = try nextArg(args, &i);
+        if (std.mem.eql(u8, arg, "--swivy")) {
+            opts.swivy = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--db-dir")) {
             opts.db_dir = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--images-dir")) {

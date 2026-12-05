@@ -6,7 +6,7 @@
 
 ## Summary
 
-Add `z2 db update --source osv|trivy-db|both` (default `osv`, unchanged
+Add `swivy db update --source osv|trivy-db|both` (default `osv`, unchanged
 behavior). The `trivy-db` path fetches `ghcr.io/aquasecurity/trivy-db:2` via
 the existing low-level OCI registry client, extracts `db.tar.gz`, reads the
 embedded BoltDB (`trivy.db`) with a new read-only reader, and maps its
@@ -48,7 +48,7 @@ small-bucket batch), each independently arena-scoped (Constitution II).
 **Constraints**: Peak RSS during trivy-db ingestion stays within wave 8's
 existing shard-build budget (no whole-file buffering: `trivy.db` is
 memory-mapped and paged, not read into a `[]u8`). Reader is read-only —
-no BoltDB write-path support, since z2 never mutates `trivy.db`.
+no BoltDB write-path support, since swivy never mutates `trivy.db`.
 
 **Scale/Scope**: One new package (`BoltDbReader`), one new ingestion module
 (`TrivyDbSource`), a `--source` CLI flag, `db status` metadata surface,
@@ -133,4 +133,4 @@ either.
 
 | Violation | Why Needed | Simpler Alternative Rejected Because |
 |-----------|------------|---------------------------------------|
-| New internal module: read-only BoltDB reader (`src/db/trivydb/bolt.zig`) | trivy-db is distributed only as a BoltDB file; there is no BoltDB reader in Zig's stdlib or any existing z2 dependency, and the project's established pattern (`src/pkgdb.zig`'s apk/dpkg/rpm-sqlite/rpm-bdb/rpm-ndb readers) is to hand-roll a minimal reader for exactly the on-disk format needed rather than link a C library (`cgo`'s bbolt has no Zig/C binding anyway) or shell out to a Go/Python helper binary, which would break the single-static-binary constraint (Principle V) | A C library binding was rejected: bbolt is a pure-Go implementation with no C API to bind to. Shelling out to `docker`/a Go helper was rejected: breaks the single-static-binary requirement and this project's no-external-process precedent for format reading (`docs/site/src/internals/why-zig.md`). The reader is scoped narrowly (read-only, the specific page/bucket shapes trivy-db uses) rather than a general BoltDB implementation, keeping it proportionate to the one real caller. |
+| New internal module: read-only BoltDB reader (`src/db/trivydb/bolt.zig`) | trivy-db is distributed only as a BoltDB file; there is no BoltDB reader in Zig's stdlib or any existing swivy dependency, and the project's established pattern (`src/pkgdb.zig`'s apk/dpkg/rpm-sqlite/rpm-bdb/rpm-ndb readers) is to hand-roll a minimal reader for exactly the on-disk format needed rather than link a C library (`cgo`'s bbolt has no Zig/C binding anyway) or shell out to a Go/Python helper binary, which would break the single-static-binary constraint (Principle V) | A C library binding was rejected: bbolt is a pure-Go implementation with no C API to bind to. Shelling out to `docker`/a Go helper was rejected: breaks the single-static-binary requirement and this project's no-external-process precedent for format reading (`docs/site/src/internals/why-zig.md`). The reader is scoped narrowly (read-only, the specific page/bucket shapes trivy-db uses) rather than a general BoltDB implementation, keeping it proportionate to the one real caller. |

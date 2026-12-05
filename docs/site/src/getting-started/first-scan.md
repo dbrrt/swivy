@@ -3,10 +3,10 @@
 ## Scan a public image
 
 ```sh
-z2 scan alpine:3.20
+swivy scan alpine:3.20
 ```
 
-z2 pulls the image directly from the registry (no `docker pull` needed),
+swivy pulls the image directly from the registry (no `docker pull` needed),
 streams every layer through its classifiers, and prints a table:
 
 ```text
@@ -16,7 +16,7 @@ scanned 1 layer(s), 14 package(s)
 no known vulnerabilities found
 ```
 
-If z2 finds something, the table lists package, version, and the
+If swivy finds something, the table lists package, version, and the
 vulnerability IDs affecting it, grouped by severity.
 
 ## Scan without touching the network
@@ -25,7 +25,7 @@ If you already have the image loaded in Docker:
 
 ```sh
 docker save alpine:3.20 -o alpine.tar
-z2 scan --tar alpine.tar --offline
+swivy scan --tar alpine.tar --offline
 ```
 
 `--offline` skips vulnerability matching entirely and just inventories
@@ -40,8 +40,8 @@ For real findings without hitting OSV.dev on every scan, build a local
 database once:
 
 ```sh
-z2 db update
-z2 scan alpine:3.20
+swivy db update
+swivy scan alpine:3.20
 ```
 
 The second command now matches against the local database automatically —
@@ -52,7 +52,7 @@ how this works and why it's built the way it is.
 ## Machine-readable output
 
 ```sh
-z2 scan alpine:3.20 --format json
+swivy scan alpine:3.20 --format json
 ```
 
 ```json
@@ -70,8 +70,8 @@ z2 scan alpine:3.20 --format json
 or, for tools that consume SBOMs and SARIF directly:
 
 ```sh
-z2 scan alpine:3.20 --format cyclonedx --output bom.json
-z2 scan alpine:3.20 --format sarif --output results.sarif
+swivy scan alpine:3.20 --format cyclonedx --output bom.json
+swivy scan alpine:3.20 --format sarif --output results.sarif
 ```
 
 See [CLI reference](../reference/cli.md) for every flag, and

@@ -60,6 +60,6 @@ src/report.zig       Format gains .sarif/.cyclonedx; schema_version = 2;
                      table output grouped/sorted by severity
 src/main.zig         --severity/--ignore-unfixed/--ignorefile/--exit-code/
                      --output/--quiet/--no-progress flags
-testdata/ignorefiles/  fixture .z2ignore files
+testdata/ignorefiles/  fixture .swivyignore files
 docs/report-schema.md   versioned JSON schema documentation (FR-002)
 ```

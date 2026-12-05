@@ -146,7 +146,7 @@ fn walkV1Dependencies(
 /// (`npm ci --omit=dev`) and Trivy skips it by default too (its
 /// `--include-dev-deps` opt-in is the only way to see one); spec 007 T005
 /// found a vendored `package-lock.json` inside the golang image turning
-/// 116 webpack build-tool entries into z2-only packages. `devOptional`
+/// 116 webpack build-tool entries into swivy-only packages. `devOptional`
 /// (dev *or* optional) is kept: it may well be installed.
 fn isDevDependency(obj: std.json.ObjectMap) bool {
     const dev = obj.get("dev") orelse return false;

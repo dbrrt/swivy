@@ -1,4 +1,4 @@
-# Database mirrors: `z2 db pack` and `z2 db update --mirror`
+# Database mirrors: `swivy db pack` and `swivy db update --mirror`
 
 Spec 008 (US1/US2/US4). A mirror is a directory of static files that any
 HTTP host (S3, GitHub Pages, a plain `nginx`) or a shared filesystem can
@@ -9,9 +9,9 @@ database in seconds without parsing OSV.dev's dumps.
 
 ```
 index.json                       generations listed by the mirror + key_id
-gen-<seq>/MANIFEST.z2m           the packed generation's manifest, verbatim
+gen-<seq>/MANIFEST.swivym           the packed generation's manifest, verbatim
 gen-<seq>/MANIFEST.sig           64-byte Ed25519 signature ++ one 32-byte BLAKE3 per shard
-shards/<body_blake3 hex>.z2s     one immutable shard file per distinct body hash
+shards/<body_blake3 hex>.swivys     one immutable shard file per distinct body hash
 ```
 
 `index.json`:
@@ -57,10 +57,10 @@ anything is published.
 ## Publishing
 
 ```sh
-z2 db keygen --out mirror.key          # prints the public key (64 hex chars)
-z2 db update                           # build or refresh the local generation
-z2 db pack --out ./mirror --sign mirror.key [--db-dir <dir>]
-rsync -a ./mirror/ user@host:/srv/z2-mirror/   # or aws s3 sync, gh-pages, ...
+swivy db keygen --out mirror.key          # prints the public key (64 hex chars)
+swivy db update                           # build or refresh the local generation
+swivy db pack --out ./mirror --sign mirror.key [--db-dir <dir>]
+rsync -a ./mirror/ user@host:/srv/swivy-mirror/   # or aws s3 sync, gh-pages, ...
 ```
 
 `mirror.key` holds the 32-byte Ed25519 seed (`0600`, never overwritten).
@@ -71,13 +71,13 @@ in use, so a stale pin fails fast with `KeyIdMismatch`).
 ## Installing
 
 ```sh
-z2 db update --mirror https://host/z2-mirror --mirror-key <64 hex>
-Z2_MIRROR_KEY=<64 hex> z2 db update --mirror /mnt/shared/z2-mirror
-z2 db update --mirror ... --insecure-mirror     # no signature check; never in CI
-z2 db status                                    # source: mirror <url> (mirror generation N, key ...)
+swivy db update --mirror https://host/swivy-mirror --mirror-key <64 hex>
+SWIVY_MIRROR_KEY=<64 hex> swivy db update --mirror /mnt/shared/swivy-mirror
+swivy db update --mirror ... --insecure-mirror     # no signature check; never in CI
+swivy db status                                    # source: mirror <url> (mirror generation N, key ...)
 ```
 
-The key comes from `--mirror-key`, then `Z2_MIRROR_KEY`, then the built-in
+The key comes from `--mirror-key`, then `SWIVY_MIRROR_KEY`, then the built-in
 default (`mirror.default_public_key_hex`, unset until an official mirror
 exists). Without any key the command refuses (exit 64) unless
 `--insecure-mirror` is given.
@@ -96,7 +96,7 @@ What `install` does, in order:
    identity (hash/name-norm/encoders versions) differs from this binary's;
 4. for every SHARD row, reuse the local current generation's file when its
    signed whole-file digest matches (hard link, copy fallback); otherwise
-   download `shards/<hash>.z2s` into `cache/mirror/<hash>.z2s.part` — one
+   download `shards/<hash>.swivys` into `cache/mirror/<hash>.swivys.part` — one
    task per shard, `--parallel` at a time, resumed with `Range` on rerun,
    three attempts with backoff — and verify it;
 5. claim a local generation directory, link everything into place, write
@@ -113,5 +113,5 @@ verification is deleted so it is never resumed.
 
 Freshness (`--db-max-age`, `db status`) uses the manifest's `built_unix_ns`
 from the publisher, not the download time. After a mirror install, a plain
-`z2 db update` against OSV.dev works as usual: the manifest carries the
+`swivy db update` against OSV.dev works as usual: the manifest carries the
 upstream ETags, so unchanged ecosystems are carried forward by hard link.

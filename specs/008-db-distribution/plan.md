@@ -9,11 +9,11 @@ T032 measured: S2 splits each ecosystem's central directory into K slices
 with one task each, and streams records into bounded 16 MiB packs on disk
 (design.md §8.3/§8.9). (2) Phase B incremental updates: record a
 central-directory table per ecosystem in the manifest and re-parse only
-changed entries. (3) Mirror distribution: `z2 db pack` writes a
-content-addressed, Ed25519-signed mirror layout; `z2 db update --mirror`
+changed entries. (3) Mirror distribution: `swivy db pack` writes a
+content-addressed, Ed25519-signed mirror layout; `swivy db update --mirror`
 installs the newest compatible generation, downloading only missing shards,
 verifying hashes and signature, publishing through the existing atomic
-path. (4) Inherited follow-ups: registry `RateLimited` backoff in z2,
+path. (4) Inherited follow-ups: registry `RateLimited` backoff in swivy,
 zocker's sink API gains a per-layer skip so the layer cache avoids
 downloads, and the live bench becomes like-for-like (charge `docker pull`
 to the docker/Trivy side, clear Trivy's scan cache per iteration).

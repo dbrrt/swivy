@@ -6,7 +6,7 @@
 
 ## Context
 
-Trivy's secret scanner flags credentials baked into images. z2's layer
+Trivy's secret scanner flags credentials baked into images. swivy's layer
 pipeline already streams every entry through a sink that decides per entry
 whether to read the body; secrets scanning is a second sink mode that reads
 text-like files in bounded chunks and runs a rule set over them, in the same
@@ -20,7 +20,7 @@ key blocks, Slack tokens, generic `password=` assignments and JWTs with
 file path, line and a redacted match.
 
 ### User Story 2 - Tune and suppress (Priority: P2)
-A `.z2secrets.toml` file disables rules, adds custom regex rules, and
+A `.swivysecrets.toml` file disables rules, adds custom regex rules, and
 allowlists paths or match patterns; `--severity` applies to secrets too.
 
 ### User Story 3 - Output (Priority: P2)
@@ -50,7 +50,7 @@ rule) with severity; CycloneDX omits them.
   whether a later layer deleted the file.
 
 ## Success Criteria *(mandatory)*
-- **SC-001**: On Trivy's secret test corpus (recreated as fixtures), z2
+- **SC-001**: On Trivy's secret test corpus (recreated as fixtures), swivy
   detects every sample Trivy's default rules detect, with zero
   unredacted output.
 - **SC-002**: Enabling secret scanning adds at most 2x wall time on the

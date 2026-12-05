@@ -127,9 +127,9 @@ pub const Timings = struct {
     /// `main.zig`'s `scanRegistry` from zocker's per-layer `LayerResult.bytes`
     /// after the pull. `null` — serialised as JSON `null` — for a tarball
     /// or OCI-layout scan, which downloads nothing. A layer served from
-    /// z2's own layer cache is skipped by the registry sink factory before
+    /// swivy's own layer cache is skipped by the registry sink factory before
     /// any blob request (spec 008 T010) and counts 0, so a fully cached
-    /// image reads 0 here; zocker's blob store is never used by z2
+    /// image reads 0 here; zocker's blob store is never used by swivy
     /// (`persist_blobs = false`).
     bytes_downloaded: ?u64 = null,
     /// Bytes requested from the scan-level (caller-owned) arena during the
@@ -549,7 +549,7 @@ pub fn mergeAndScan(
             if (!used_local) {
                 if (options.db_only) return db_err;
                 std.log.warn(
-                    "no usable local vulnerability database at \"{s}\" ({t}); scanning online instead - run `z2 db update` to build one",
+                    "no usable local vulnerability database at \"{s}\" ({t}); scanning online instead - run `swivy db update` to build one",
                     .{ dir, db_err },
                 );
                 db_fallback_ecosystems = try collectEcosystemStrings(arena, packages.items, os_release);
@@ -658,7 +658,7 @@ fn scanLayer(io: Io, index: image.TarIndex, tar_path: []const u8, layer_path: []
 /// one extra sequential read of the layer, but that is far cheaper than the
 /// decompress + tar-walk + classify pass a cache hit lets `scanLayer` skip
 /// entirely, especially for a layer dominated by large files none of
-/// z2's classifiers want (the same case `metadatasink.zig`'s zero-
+/// swivy's classifiers want (the same case `metadatasink.zig`'s zero-
 /// allocation skip path targets).
 fn computeLayerDigest(gpa: std.mem.Allocator, io: Io, tar_path: []const u8, entry: image.TarEntry) ![]const u8 {
     var read_buffer: [64 * 1024]u8 = undefined;
@@ -1227,7 +1227,7 @@ test "a synthetic large-irrelevant-file layer does not blow up peak allocation (
     const io = threaded.io();
 
     // Build a docker-save tarball with one layer: a real package database
-    // plus an 8 MiB file that isn't one of z2's classified paths. If the
+    // plus an 8 MiB file that isn't one of swivy's classified paths. If the
     // streaming rewrite regressed back to whole-layer buffering, this test
     // would still pass functionally but `alloc_bytes` would balloon by
     // ~8 MiB; asserting the bound catches that regression directly.
@@ -1673,7 +1673,7 @@ test "scanImageTar Stage 3 falls back to OSV.dev online (mocked, loopback-only) 
     // false, the online chunk task ran, and every base ecosystem the
     // packages carry is reported as having fallen back. `std.log.warn`
     // (checked by inspection, not capture — this codebase has no log-
-    // capture harness) carries the "run `z2 db update`" hint at this same
+    // capture harness) carries the "run `swivy db update`" hint at this same
     // call site (`mergeAndScan`'s Stage 3).
     try std.testing.expect(!result.timings.?.db_used);
     try std.testing.expectEqual(@as(usize, 1), result.timings.?.db_online_fallback_ecosystems.len);

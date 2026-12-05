@@ -1,4 +1,4 @@
-//! On-disk byte layout for Strata, the z2 local vulnerability database
+//! On-disk byte layout for Strata, the swivy local vulnerability database
 //! (design.md §3). This file owns every extern row struct, the magic
 //! bytes and format-identity constants, CRC-32C/BLAKE3 checksum helpers,
 //! and the bounds-checked section accessors that `reader.zig`/`match.zig`
@@ -87,7 +87,7 @@ pub const hash_algo_xxhash3_64: u32 = 1;
 /// when `hash_algo == hash_algo_xxhash3_64` (design.md §4.1).
 pub const hash_seed: u64 = 0x5A32_0001;
 
-/// The name-normalisation and version-encoder ruleset this build of z2
+/// The name-normalisation and version-encoder ruleset this build of swivy
 /// produces, the other two legs of the "encoding identity triple"
 /// (design.md §3.2, alongside `hash_algo_xxhash3_64` above). Every shard
 /// `shard_writer.zig` writes stamps these into its header, and
@@ -100,7 +100,7 @@ pub const hash_seed: u64 = 0x5A32_0001;
 pub const current_name_norm_version: u32 = 1;
 /// 2 (spec 007 T005): Go `SEMVER` ranges are encoded with the `gomod`
 /// scheme instead of strict `semver` (`partition.zig`), so a database
-/// built by an encoders_version-1 z2 is rebuilt rather than carried forward.
+/// built by an encoders_version-1 swivy is rebuilt rather than carried forward.
 /// 3 (same wave): the range sweep keeps OSV's `introduced: "0"` sentinel
 /// ahead of a fix that is a pre-release of 0.0.0 (`stableSortEvents`),
 /// which changes the rows every Go pseudo-version fix produces.
@@ -143,9 +143,9 @@ pub const Current = extern struct {
     /// Generation sequence number; the directory is `gen-%016x`.
     generation: u64 align(4),
     reserved0: [4]u8 = [_]u8{0} ** 4,
-    /// BLAKE3-256 of the whole `MANIFEST.z2m` this record points at.
+    /// BLAKE3-256 of the whole `MANIFEST.swivym` this record points at.
     manifest_blake3: [32]u8,
-    /// `MANIFEST.z2m`'s length; cross-checked with `fstat` at open.
+    /// `MANIFEST.swivym`'s length; cross-checked with `fstat` at open.
     manifest_len: u64,
     reserved1: [4]u8 = [_]u8{0} ** 4,
     /// CRC-32C over bytes `[0, 60)`.
@@ -178,10 +178,10 @@ pub fn verifyCurrent(record: *const Current) Error!void {
 }
 
 // ---------------------------------------------------------------------
-// §3.4 MANIFEST.z2m
+// §3.4 MANIFEST.swivym
 // ---------------------------------------------------------------------
 
-/// The 192-byte `MANIFEST.z2m` header (design.md §3.4).
+/// The 192-byte `MANIFEST.swivym` header (design.md §3.4).
 pub const ManifestHeader = extern struct {
     /// `magic_manifest`: `"Z2M"` + `format_major`.
     magic: [4]u8,
@@ -198,7 +198,7 @@ pub const ManifestHeader = extern struct {
     name_norm_version: u32,
     encoders_version: u32,
     /// Packed semver of the builder; informational only.
-    z2_version: u32,
+    swivy_version: u32,
     base_eco_count: u16,
     /// Exact ecosystem strings (`"Debian:12"`, ...).
     eco_count: u16,
@@ -231,7 +231,7 @@ comptime {
     std.debug.assert(@offsetOf(ManifestHeader, "hash_algo") == 32);
     std.debug.assert(@offsetOf(ManifestHeader, "name_norm_version") == 36);
     std.debug.assert(@offsetOf(ManifestHeader, "encoders_version") == 40);
-    std.debug.assert(@offsetOf(ManifestHeader, "z2_version") == 44);
+    std.debug.assert(@offsetOf(ManifestHeader, "swivy_version") == 44);
     std.debug.assert(@offsetOf(ManifestHeader, "base_eco_count") == 48);
     std.debug.assert(@offsetOf(ManifestHeader, "eco_count") == 50);
     std.debug.assert(@offsetOf(ManifestHeader, "shard_count") == 52);
@@ -357,7 +357,7 @@ comptime {
 /// (design.md §5.1 step 4: `body_blake3` is a 32-byte compare).
 pub const ShardRow = extern struct {
     base_eco_id: u16,
-    /// File name is `s%03d.z2s`.
+    /// File name is `s%03d.swivys`.
     shard_index: u16,
     /// Inclusive sub-bucket range this shard owns.
     bucket_lo: u16,
@@ -396,7 +396,7 @@ comptime {
 }
 
 // ---------------------------------------------------------------------
-// §3.5 Shard file `sNNN.z2s`
+// §3.5 Shard file `sNNN.swivys`
 // ---------------------------------------------------------------------
 
 /// Byte offset of the section table within a shard file.
@@ -922,7 +922,7 @@ test "ManifestHeader round-trips" {
         .hash_algo = hash_algo_xxhash3_64,
         .name_norm_version = 1,
         .encoders_version = 1,
-        .z2_version = 1,
+        .swivy_version = 1,
         .base_eco_count = 3,
         .eco_count = 5,
         .shard_count = 4,

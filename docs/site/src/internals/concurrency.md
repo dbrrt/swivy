@@ -1,6 +1,6 @@
 # The structured-concurrency pattern
 
-Nearly every parallel stage in z2 — layer scanning, OSV.dev querying,
+Nearly every parallel stage in swivy — layer scanning, OSV.dev querying,
 database building, filesystem walking, matching — follows the exact same
 shape, built on `std.Io.Group`:
 
@@ -36,12 +36,12 @@ never inside a concurrent task.
 ## Why this, and not a shared queue or a lock
 
 A work-stealing queue or a mutex-guarded shared structure would work too,
-and be less code. The reason z2 doesn't use one is Constitution Principle
+and be less code. The reason swivy doesn't use one is Constitution Principle
 II: *shared mutable state guarded by locks is a last resort and must be
 justified in the plan.* In practice this has a concrete payoff — it's what
 lets the local vulnerability database's match path run with **zero locks,
 zero atomics, and zero allocation**, across any number of concurrent tasks
-in one process and any number of z2 processes on one host at once,
+in one process and any number of swivy processes on one host at once,
 including while another process is publishing a database update. That
 property doesn't hold if any of match's code path ever touches a shared
 mutable structure, so the slot-per-task discipline is applied everywhere,

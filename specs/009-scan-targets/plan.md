@@ -51,5 +51,5 @@ src/main.zig            --fs, --repo, --sbom flags; exactly one source
 src/report.zig          target kind + path/commit in table/JSON/SARIF/CycloneDX
 tools/fs_bench.zig      opt-in synthetic-tree walk benchmark (SC-002)
 testdata/fs/             directory-tree fixtures
-testdata/sbom/           CycloneDX/SPDX JSON fixtures, incl. z2's own output
+testdata/sbom/           CycloneDX/SPDX JSON fixtures, incl. swivy's own output
 ```

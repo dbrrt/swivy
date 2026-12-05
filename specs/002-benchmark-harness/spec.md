@@ -10,9 +10,9 @@
 
 ## Context
 
-Performance is z2's reason to exist (Constitution Principle I). Before the
+Performance is swivy's reason to exist (Constitution Principle I). Before the
 engine is optimised in waves 003 and 004 there must be a reproducible way to
-measure wall time, CPU time and peak memory for z2 and Trivy on the same
+measure wall time, CPU time and peak memory for swivy and Trivy on the same
 images, and a CI gate that fails when a change regresses.
 
 ## Clarifications
@@ -21,16 +21,16 @@ images, and a CI gate that fails when a change regresses.
 
 - Q: How many iterations and which statistic gate the budget? → A: 5 iterations by default (`--iterations`), median is the gated statistic; min/max reported for context.
 - Q: What noise tolerance applies to budget checks? → A: 15% above the ceiling by default, per-metric overridable in `bench/budget.json`.
-- Q: What does CI benchmark against? → A: A `ReleaseFast` z2 build over the committed `testdata/*/image.tar` fixtures only, offline; Trivy is never required in CI.
-- Q: How is Trivy detected and invoked? → A: `trivy` on `PATH`; run as `trivy image --input <tar> --offline-scan --skip-db-update --format json`, timed like z2; absent → "n/a" columns.
+- Q: What does CI benchmark against? → A: A `ReleaseFast` swivy build over the committed `testdata/*/image.tar` fixtures only, offline; Trivy is never required in CI.
+- Q: How is Trivy detected and invoked? → A: `trivy` on `PATH`; run as `trivy image --input <tar> --offline-scan --skip-db-update --format json`, timed like swivy; absent → "n/a" columns.
 - Q: Where does per-stage timing come from? → A: Monotonic `std.Io.Clock` timestamps taken in `scanner.scanImageTar` around each stage, stored in a `Timings` struct on `ScanResult`, only when `Options.timings` is set (zero cost otherwise).
 
 ## User Scenarios & Testing *(mandatory)*
 
-### User Story 1 - Compare z2 and Trivy on a reference set (Priority: P1)
+### User Story 1 - Compare swivy and Trivy on a reference set (Priority: P1)
 
 A maintainer runs one command and gets a table of wall time, CPU time, peak RSS
-and finding counts for z2 and Trivy on each reference image.
+and finding counts for swivy and Trivy on each reference image.
 
 **Why this priority**: Every later performance claim depends on this.
 
@@ -43,18 +43,18 @@ comparison table and writes a JSON results file.
    `just bench` runs, **Then** each image is scanned N times by both tools and
    median/min/max wall time, user+sys CPU and peak RSS are reported.
 2. **Given** Trivy is not installed, **When** `just bench` runs, **Then** only
-   z2 is measured and the Trivy columns read "n/a".
+   swivy is measured and the Trivy columns read "n/a".
 3. **Given** the network is disabled, **When** `just bench --offline` runs,
    **Then** both tools run in their offline modes so timings exclude network.
 
 ---
 
-### User Story 2 - Per-stage timing inside z2 (Priority: P1)
+### User Story 2 - Per-stage timing inside swivy (Priority: P1)
 
 A maintainer sees how long acquire, extract, inventory, match and report took,
 and how many tasks ran concurrently, to know what to optimise next.
 
-**Independent Test**: `z2 scan --tar x.tar --timings` prints a stage breakdown
+**Independent Test**: `swivy scan --tar x.tar --timings` prints a stage breakdown
 on stderr.
 
 **Acceptance Scenarios**:
@@ -90,7 +90,7 @@ A maintainer can produce a CPU profile and allocation counts for a scan.
 **Acceptance Scenarios**:
 
 1. **Given** a `ReleaseFast` build with `-Dprofile`, **When** a scan runs,
-   **Then** `perf record` yields symbolised frames for z2 functions.
+   **Then** `perf record` yields symbolised frames for swivy functions.
 2. **Given** `--timings`, **When** a scan runs, **Then** per-stage allocation
    bytes are reported.
 
@@ -105,11 +105,11 @@ A maintainer can produce a CPU profile and allocation counts for a scan.
 ### Functional Requirements
 
 - **FR-001**: A `bench/` tool (Zig, built by `zig build bench`) MUST run a
-  configurable number of iterations of z2 and, when available, Trivy on each
+  configurable number of iterations of swivy and, when available, Trivy on each
   image in a manifest file and record wall, user, sys and max RSS.
 - **FR-002**: Results MUST be written as JSON with tool versions, host CPU
   count and git SHA, and printed as a table.
-- **FR-003**: z2 MUST expose per-stage timings and concurrency counts via
+- **FR-003**: swivy MUST expose per-stage timings and concurrency counts via
   `--timings`, in both stderr and JSON report forms.
 - **FR-004**: A budget file MUST define per-image, per-metric ceilings and a
   tolerance; a `just bench-check` target MUST exit non-zero on violation.
@@ -142,6 +142,6 @@ A maintainer can produce a CPU profile and allocation counts for a scan.
 ## Assumptions
 
 - Trivy is installed on developer machines for full comparisons; CI compares
-  z2 against its own budget only.
+  swivy against its own budget only.
 - Reference tarballs are fetched by a script into a git-ignored cache; only the
   small fixture subset is committed.

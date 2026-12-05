@@ -2,10 +2,10 @@ name: CI
 
 # Disabled until the owner adds the ZOCKER_DEPLOY_KEY secret (a read-only
 # deploy key for the private dbrrt/zocker repository) and re-enables the
-# workflow with `gh workflow enable CI`. z2 depends on zocker through
+# workflow with `gh workflow enable CI`. swivy depends on zocker through
 # `.path = "../zocker"` in build.zig.zon, so both repositories are checked
-# out side by side under the workspace (z2/ and zocker/) and every step runs
-# from z2/, where `../zocker` resolves. zocker is pinned to the commit in
+# out side by side under the workspace (swivy/ and zocker/) and every step runs
+# from swivy/, where `../zocker` resolves. zocker is pinned to the commit in
 # zocker.lock; `just zocker-check` fails when the checkout drifts from it.
 
 on:
@@ -15,7 +15,7 @@ on:
 
 defaults:
   run:
-    working-directory: z2
+    working-directory: swivy
 
 jobs:
   test:
@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          path: z2
+          path: swivy
 
       - name: Read the pinned zocker commit
         id: zocker
@@ -57,7 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          path: z2
+          path: swivy
 
       - name: Read the pinned zocker commit
         id: zocker
@@ -90,7 +90,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: bench-results
-          path: z2/bench/results/latest.json
+          path: swivy/bench/results/latest.json
           if-no-files-found: ignore
 
   # Trivy parity on real images (spec 007 US1): pulls from Docker Hub and
@@ -103,7 +103,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          path: z2
+          path: swivy
 
       - name: Read the pinned zocker commit
         id: zocker
@@ -136,7 +136,7 @@ jobs:
       - name: Verify the zocker checkout matches zocker.lock
         run: just zocker-check
 
-      - name: Build the z2 database the parity run scans against
+      - name: Build the swivy database the parity run scans against
         run: just parity-db
 
       - name: Parity check
@@ -147,5 +147,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: parity-results
-          path: z2/bench/parity/latest.json
+          path: swivy/bench/parity/latest.json
           if-no-files-found: ignore

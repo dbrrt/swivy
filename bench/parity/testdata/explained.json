@@ -1,5 +1,5 @@
 [
-  { "image": "*", "package": "*", "class": "id_spelling", "reason": "z2 reports the OSV primary id, Trivy the CVE" },
-  { "image": "ubuntu", "package": "libpam0g", "class": "version_mismatch", "reason": "synthetic fixture: z2 reports the version from an older layer" },
-  { "image": "ubu*", "package": "*", "id": "CVE-2026-13595", "class": "missing_finding", "reason": "synthetic fixture: advisory newer than the z2 snapshot" }
+  { "image": "*", "package": "*", "class": "id_spelling", "reason": "swivy reports the OSV primary id, Trivy the CVE" },
+  { "image": "ubuntu", "package": "libpam0g", "class": "version_mismatch", "reason": "synthetic fixture: swivy reports the version from an older layer" },
+  { "image": "ubu*", "package": "*", "id": "CVE-2026-13595", "class": "missing_finding", "reason": "synthetic fixture: advisory newer than the swivy snapshot" }
 ]

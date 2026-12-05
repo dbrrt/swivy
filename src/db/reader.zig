@@ -12,7 +12,7 @@
 //! without design.md's `needed_base_ecosystems` parameter (design's own
 //! diagram opens exactly the shards a caller already knows it needs, using
 //! knowledge from an earlier scan stage this module doesn't have). Given
-//! that signature, `Db.open` here maps *only* `MANIFEST.z2m` eagerly;
+//! that signature, `Db.open` here maps *only* `MANIFEST.swivym` eagerly;
 //! shard files are opened **lazily**, on `ensureShardOpen`, which
 //! `match.zig` calls — serially, before spawning any match task — for
 //! exactly the shard rows its routing phase found packages destined for.
@@ -209,7 +209,7 @@ pub const Db = struct {
         defer self.gpa.free(slug);
 
         var name_buf: [64]u8 = undefined;
-        const file_name = try std.fmt.bufPrint(&name_buf, "s{d:0>3}.z2s", .{row.shard_index});
+        const file_name = try std.fmt.bufPrint(&name_buf, "s{d:0>3}.swivys", .{row.shard_index});
 
         var eco_dir = try self.gen_dir.openDir(self.io, slug, .{});
         defer eco_dir.close(self.io);
@@ -310,7 +310,7 @@ fn openOnce(io: Io, db_dir: Io.Dir, current: format.Current) !Opened {
     };
     errdefer gen_dir.close(io);
 
-    const file = gen_dir.openFile(io, "MANIFEST.z2m", .{ .mode = .read_only }) catch |err| switch (err) {
+    const file = gen_dir.openFile(io, "MANIFEST.swivym", .{ .mode = .read_only }) catch |err| switch (err) {
         error.FileNotFound => return error.GenerationRace,
         else => |e| return e,
     };
@@ -565,7 +565,7 @@ test "open: a corrupted shard page CRC is caught (FR-014)" {
         defer gen_dir.close(io);
         var eco_dir = try gen_dir.openDir(io, "Alpine", .{});
         defer eco_dir.close(io);
-        const file = try eco_dir.openFile(io, "s000.z2s", .{ .mode = .read_write });
+        const file = try eco_dir.openFile(io, "s000.swivys", .{ .mode = .read_write });
         defer file.close(io);
         var byte: [1]u8 = undefined;
         const off = format.shard_body_off + 40; // inside the BUCKETS/PKG hot section

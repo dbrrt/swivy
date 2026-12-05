@@ -1,6 +1,6 @@
 # Strata: the database format
 
-Strata is the name for z2's local vulnerability database format — an
+Strata is the name for swivy's local vulnerability database format — an
 immutable, memory-mapped, ecosystem-major search index over the OSV.dev
 corpus. It is not a general-purpose database engine: there's no
 write-ahead log, no transactions, and — deliberately — no lock anywhere a
@@ -9,11 +9,11 @@ reader can reach.
 ## The shape of a database
 
 ```text
-$XDG_CACHE_HOME/z2/db/
+$XDG_CACHE_HOME/swivy/db/
   CURRENT                       64-byte pointer, only file ever replaced
   gen-0000000000000042/          one immutable generation
-    MANIFEST.z2m                  written last; presence == complete
-    Debian/s000.z2s ... s0NN.z2s   shard files
+    MANIFEST.swivym                  written last; presence == complete
+    Debian/s000.swivys ... s0NN.swivys   shard files
     Alpine/  PyPI/  Red_Hat/  ...
   gen-0000000000000041/          previous generation, always retained
   cache/                         cached upstream zip downloads
@@ -74,8 +74,8 @@ falls into never depends on how many shards happen to exist right now.
 
 ## Signed, mirrorable distribution
 
-`z2 db pack` turns a generation into a content-addressed, Ed25519-signed
-snapshot (`index.json` plus per-shard files named by hash); `z2 db update
+`swivy db pack` turns a generation into a content-addressed, Ed25519-signed
+snapshot (`index.json` plus per-shard files named by hash); `swivy db update
 --mirror` verifies the signature and every shard's hash before installing
 anything, and persists a per-mirror high-water mark so a validly-signed
 but *older* generation is refused as a rollback attempt, not silently

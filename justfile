@@ -9,7 +9,7 @@ build:
 run *args:
     zig build run -- {{args}}
 
-# Scan an image (registry reference, e.g. alpine:3.20) — pass extra z2 scan flags after the image
+# Scan an image (registry reference, e.g. alpine:3.20) — pass extra swivy scan flags after the image
 scan image *args:
     zig build run -- scan {{image}} {{args}}
 
@@ -32,16 +32,16 @@ fmt:
 # Run formatting check and tests
 ci: fmt-check test
 
-# Benchmark z2 (and trivy if installed) on a ReleaseFast build; pass bench args after --
+# Benchmark swivy (and trivy if installed) on a ReleaseFast build; pass bench args after --
 bench *args:
     zig build bench -Doptimize=ReleaseFast -- {{args}}
 
-# Benchmark the committed fixtures and fail if a z2 median exceeds bench/budget.json
+# Benchmark the committed fixtures and fail if a swivy median exceeds bench/budget.json
 bench-check:
     zig build -Doptimize=ReleaseFast
-    zig-out/bin/bench --set ci --check bench/budget.json --iterations 3 --z2 zig-out/bin/z2
+    zig-out/bin/bench --set ci --check bench/budget.json --iterations 3 --swivy zig-out/bin/swivy
 
-# Build z2 in ReleaseFast with symbols and frame pointers for `perf record`
+# Build swivy in ReleaseFast with symbols and frame pointers for `perf record`
 build-profile:
     zig build -Dprofile
 
@@ -49,23 +49,23 @@ build-profile:
 bench-live *args:
     zig build bench -Doptimize=ReleaseFast -- --set live --iterations 3 --db-dir bench/parity/db {{args}}
 
-# Build the z2 database the parity run scans against (spec 007 US1): the 10 OSV.dev ecosystems the reference images need, into bench/parity/db (git-ignored, ~2 GB)
+# Build the swivy database the parity run scans against (spec 007 US1): the 10 OSV.dev ecosystems the reference images need, into bench/parity/db (git-ignored, ~2 GB)
 parity-db:
     zig build -Doptimize=ReleaseFast
-    zig-out/bin/z2 db update --db-dir bench/parity/db --ecosystems "Alpine,Debian,Ubuntu,Red Hat,npm,PyPI,Maven,RubyGems,Go,crates.io"
+    zig-out/bin/swivy db update --db-dir bench/parity/db --ecosystems "Alpine,Debian,Ubuntu,Red Hat,npm,PyPI,Maven,RubyGems,Go,crates.io"
 
 # Trivy parity on the pinned reference images (spec 007 US1); needs docker, trivy's DB (`trivy image --download-db-only`), bench/parity/db (`just parity-db`); args after --
 parity *args:
     zig build parity -Doptimize=ReleaseFast -- --db-dir bench/parity/db {{args}}
 
-# Fail on any unexplained z2/Trivy difference (what the gated CI parity job runs)
+# Fail on any unexplained swivy/Trivy difference (what the gated CI parity job runs)
 parity-check:
     zig build parity -Doptimize=ReleaseFast -- --db-dir bench/parity/db --check
 
-# Cross-compile stripped ReleaseFast z2 for x86_64-linux-musl, aarch64-linux-musl and aarch64-macos into dist/<target>/z2 (+ dist/SHA256SUMS, written by build.zig), then smoke-test the host binary and the sums
+# Cross-compile stripped ReleaseFast swivy for x86_64-linux-musl, aarch64-linux-musl and aarch64-macos into dist/<target>/swivy (+ dist/SHA256SUMS, written by build.zig), then smoke-test the host binary and the sums
 release:
     zig build release
-    dist/x86_64-linux-musl/z2 --version
+    dist/x86_64-linux-musl/swivy --version
     cd dist && sha256sum -c SHA256SUMS
 
 # Fail when ../zocker HEAD differs from the commit pinned in zocker.lock

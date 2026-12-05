@@ -2,7 +2,7 @@
 //! attribution (`ingest.DataSourceEntry`, `drive.zig`'s `IngestResult.
 //! data_sources`) and `metadata.json` freshness fields
 //! (`trivydb/fetch.zig`'s `Metadata`), persisted into the generation
-//! directory so `z2 db status` — a *separate* process invocation, after
+//! directory so `swivy db status` — a *separate* process invocation, after
 //! `db update`'s own process has already exited — can still report them
 //! (contracts/cli.md's `trivy_db` object).
 //!
@@ -33,7 +33,7 @@ const ingest = @import("ingest.zig");
 const fetch = @import("fetch.zig");
 
 /// The sidecar's file name inside a generation directory, alongside
-/// `MANIFEST.z2m` and (when present) `mirror.zig`'s own `SOURCE`.
+/// `MANIFEST.swivym` and (when present) `mirror.zig`'s own `SOURCE`.
 pub const file_name = "TRIVYDB";
 
 /// One `data-source` bucket entry, in the exact shape `ingest.

@@ -1066,7 +1066,7 @@ test "writeShard: round-trips a single package/run/range through the exact byte 
         .gpa = gpa,
         .io = io,
         .dir = tmp.dir,
-        .file_name = "s000.z2s",
+        .file_name = "s000.swivys",
         .base_eco_id = 1,
         .shard_index = 0,
         .plan = .{ .bucket_lo = 0, .bucket_hi = 1023 },
@@ -1085,7 +1085,7 @@ test "writeShard: round-trips a single package/run/range through the exact byte 
     try testing.expect(!result.hard_linked);
 
     // Re-read and sanity-check via format.zig's own bounds-checked accessors.
-    const bytes = try tmp.dir.readFileAlloc(io, "s000.z2s", gpa, .unlimited);
+    const bytes = try tmp.dir.readFileAlloc(io, "s000.swivys", gpa, .unlimited);
     defer gpa.free(bytes);
     try testing.expectEqual(@as(u64, bytes.len), result.row.file_len);
     const header = std.mem.bytesToValue(format.ShardHeader, bytes[0..@sizeOf(format.ShardHeader)]);
@@ -1141,7 +1141,7 @@ test "writeShard: a .gomod-scheme row (Scheme's highest enum value, 8) does not 
         .gpa = gpa,
         .io = io,
         .dir = tmp.dir,
-        .file_name = "s000.z2s",
+        .file_name = "s000.swivys",
         .base_eco_id = 1,
         .shard_index = 0,
         .plan = .{ .bucket_lo = 0, .bucket_hi = 1023 },
@@ -1155,7 +1155,7 @@ test "writeShard: a .gomod-scheme row (Scheme's highest enum value, 8) does not 
     });
     try testing.expectEqual(@as(u32, 1), result.row.package_count);
 
-    const bytes = try tmp.dir.readFileAlloc(io, "s000.z2s", gpa, .unlimited);
+    const bytes = try tmp.dir.readFileAlloc(io, "s000.swivys", gpa, .unlimited);
     defer gpa.free(bytes);
     const table_bytes = bytes[format.shard_section_table_off..][0..format.shard_section_table_len];
     var table: [format.shard_section_count]format.SectionEntry align(8) = undefined;
@@ -1194,7 +1194,7 @@ test "writeShard: byte-identical rebuild hard-links the previous shard" {
         .gpa = gpa,
         .io = io,
         .dir = prev_tmp.dir,
-        .file_name = "s000.z2s",
+        .file_name = "s000.swivys",
         .base_eco_id = 2,
         .shard_index = 0,
         .plan = .{ .bucket_lo = 0, .bucket_hi = 1023 },
@@ -1211,7 +1211,7 @@ test "writeShard: byte-identical rebuild hard-links the previous shard" {
         .gpa = gpa,
         .io = io,
         .dir = cur_tmp.dir,
-        .file_name = "s000.z2s",
+        .file_name = "s000.swivys",
         .base_eco_id = 2,
         .shard_index = 0,
         .plan = .{ .bucket_lo = 0, .bucket_hi = 1023 },
@@ -1229,8 +1229,8 @@ test "writeShard: byte-identical rebuild hard-links the previous shard" {
     try testing.expect(second.hard_linked);
     try testing.expectEqual(@as(u64, 1), second.row.built_generation);
 
-    const stat1 = try prev_tmp.dir.statFile(io, "s000.z2s", .{});
-    const stat2 = try cur_tmp.dir.statFile(io, "s000.z2s", .{});
+    const stat1 = try prev_tmp.dir.statFile(io, "s000.swivys", .{});
+    const stat2 = try cur_tmp.dir.statFile(io, "s000.swivys", .{});
     try testing.expectEqual(stat1.inode, stat2.inode);
 }
 
@@ -1287,7 +1287,7 @@ test "writeShard: a pack source yields the same shard bytes as the in-memory rec
     var total_pkgs: u32 = 0;
     for (plans, 0..) |plan, idx| {
         var fbuf: [16]u8 = undefined;
-        const fname = try std.fmt.bufPrint(&fbuf, "s{d:0>3}.z2s", .{idx});
+        const fname = try std.fmt.bufPrint(&fbuf, "s{d:0>3}.swivys", .{idx});
         const base: WriteShardOptions = .{
             .gpa = gpa,
             .io = io,

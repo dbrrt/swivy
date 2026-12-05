@@ -2,7 +2,7 @@
 
 ## Decision: fetch mechanism
 **Decision**: Fetch `ghcr.io/aquasecurity/trivy-db:2` with the same raw
-OCI registry API calls z2 already uses for image layers (anonymous bearer
+OCI registry API calls swivy already uses for image layers (anonymous bearer
 token from `/token?scope=repository:aquasecurity/trivy-db:pull`, then
 `GET /v2/aquasecurity/trivy-db/manifests/2` and `.../blobs/sha256:...`),
 not `docker pull`.
@@ -11,7 +11,7 @@ not `docker pull`.
 fails on this artifact ("unsupported media type
 application/vnd.oci.empty.v1+json", since trivy-db uses an OCI artifact
 manifest with an empty config, not a normal image manifest). The raw
-registry API path z2's own `src/registry.zig` already implements handles
+registry API path swivy's own `src/registry.zig` already implements handles
 this artifact manifest shape directly (it doesn't care about the config
 media type, only about the layer blob it wants).
 

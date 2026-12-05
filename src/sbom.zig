@@ -15,10 +15,10 @@
 //! `pypi`, `maven`, `gem`, `golang`, `cargo`); the three OS families
 //! (`alpine`, `deb`, `rpm`) get a bom-ref but never a `purl` field, since
 //! their PURL types would need a `distro` qualifier this scanner doesn't
-//! track. Reversing that exactly (so a round-trip through z2's own output
+//! track. Reversing that exactly (so a round-trip through swivy's own output
 //! loses nothing, spec 009 SC-003) means this reader cannot treat `purl`
 //! as the only source of a package's identity: for a component with no
-//! `purl` (every OS-family package z2 itself ever writes), it falls back
+//! `purl` (every OS-family package swivy itself ever writes), it falls back
 //! to `bom-ref`, parsed with the exact same `pkg:<type>/<name>@<version>`
 //! grammar. Only when *neither* field decodes to a `<type>` this file's
 //! `ecosystemForPurlType` recognises is a component/package counted
@@ -55,14 +55,14 @@ pub const ParseResult = struct {
     packages: []const types.Package,
     /// Components/packages with no usable purl (CycloneDX: no `purl` and
     /// no `pkg:`-shaped `bom-ref`; SPDX: no `PACKAGE-MANAGER`/`purl`
-    /// `externalRefs` entry) or a `<type>` this file doesn't map to a z2
+    /// `externalRefs` entry) or a `<type>` this file doesn't map to a swivy
     /// `Ecosystem` — counted here, never included in `packages` (an
     /// unknown ecosystem can't be matched against anything) and never
     /// silently dropped without a trace (spec 009 FR-004, Edge Cases).
     unsupported: usize = 0,
 };
 
-/// purl `<type>` (the segment right after `pkg:`) -> z2 `Ecosystem`. The
+/// purl `<type>` (the segment right after `pkg:`) -> swivy `Ecosystem`. The
 /// exact reverse of `report/cyclonedx.zig`'s `purlType` — see this file's
 /// doc comment and that file's for why each mapping is what it is.
 fn ecosystemForPurlType(t: []const u8) ?types.Ecosystem {
@@ -101,7 +101,7 @@ const ParsedPurl = struct {
 /// segment before the final path component, if present, is kept as part
 /// of `name` verbatim, since `types.Package` has no separate namespace
 /// field. Returns `null` for anything not shaped like `pkg:<type>/...` or
-/// whose `<type>` doesn't map to a z2 `Ecosystem` — the caller counts
+/// whose `<type>` doesn't map to a swivy `Ecosystem` — the caller counts
 /// that `unsupported`.
 fn parsePurl(allocator: std.mem.Allocator, purl: []const u8) !?ParsedPurl {
     const prefix = "pkg:";
@@ -349,7 +349,7 @@ test "parsePurl: strict purl and non-strict bom-ref both decode, qualifiers/subp
     try testing.expectEqualStrings("left-pad", npm.name);
     try testing.expectEqualStrings("1.3.0", npm.version);
 
-    // OS-family bom-ref (never a `purl` in z2's own output): same grammar.
+    // OS-family bom-ref (never a `purl` in swivy's own output): same grammar.
     const alpine = (try parsePurl(arena, "pkg:alpine/musl@1.2.5-r0")).?;
     try testing.expectEqual(types.Ecosystem.alpine, alpine.ecosystem);
     try testing.expectEqualStrings("musl", alpine.name);

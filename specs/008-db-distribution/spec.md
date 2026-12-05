@@ -6,7 +6,7 @@
 
 ## Context
 
-`z2 db update` builds the Strata database from OSV.dev's ecosystem dumps,
+`swivy db update` builds the Strata database from OSV.dev's ecosystem dumps,
 which means every CI runner downloads and parses hundreds of megabytes of
 JSON. Trivy solves this by shipping a prebuilt database as an OCI artifact.
 This wave makes prebuilt generations downloadable from a mirror, verifiable,
@@ -17,7 +17,7 @@ incremental updates) so the mirror itself can be refreshed cheaply.
 
 ### User Story 1 - Install a prebuilt database (Priority: P1)
 
-A CI job runs `z2 db update --mirror https://…` and has a verified,
+A CI job runs `swivy db update --mirror https://…` and has a verified,
 ready-to-use database in seconds without touching OSV.dev.
 
 **Acceptance Scenarios**:
@@ -33,7 +33,7 @@ ready-to-use database in seconds without touching OSV.dev.
 
 ### User Story 2 - Publish a generation pack (Priority: P1)
 
-A maintainer runs `z2 db pack` to turn the current generation into
+A maintainer runs `swivy db pack` to turn the current generation into
 mirror-ready files, signed with a private key.
 
 **Acceptance Scenarios**:
@@ -47,7 +47,7 @@ mirror-ready files, signed with a private key.
 
 ### User Story 3 - Per-advisory incremental updates (Priority: P2)
 
-`z2 db update` against OSV.dev re-parses only advisories whose zip entry
+`swivy db update` against OSV.dev re-parses only advisories whose zip entry
 changed since the previous generation.
 
 **Acceptance Scenarios**:
@@ -80,21 +80,21 @@ rejected.
   as they fill (design.md §8.3/§8.9) instead of holding an ecosystem's
   records in memory, so peak RSS stays under the wave 4 SC-005 bound of
   512 MB independent of corpus size (measured 987 MB at 400k advisories).
-- **FR-001**: `z2 db pack` MUST write a mirror layout: `index.json`,
-  `gen-<seq>/MANIFEST.z2m`, `gen-<seq>/MANIFEST.sig`, `shards/<blake3>.z2s`.
-- **FR-002**: `z2 db update --mirror <url|dir>` MUST fetch the index, pick the
+- **FR-001**: `swivy db pack` MUST write a mirror layout: `index.json`,
+  `gen-<seq>/MANIFEST.swivym`, `gen-<seq>/MANIFEST.sig`, `shards/<blake3>.swivys`.
+- **FR-002**: `swivy db update --mirror <url|dir>` MUST fetch the index, pick the
   newest compatible generation, download missing shards by hash with resume,
   verify every shard's BLAKE3 and the manifest signature, then publish via
   the existing atomic publish path.
 - **FR-003**: Signatures MUST be Ed25519 (std.crypto); public keys come from
-  `--mirror-key`, `Z2_MIRROR_KEY`, or a built-in default that the maintainer
+  `--mirror-key`, `SWIVY_MIRROR_KEY`, or a built-in default that the maintainer
   can rotate.
 - **FR-004**: The manifest MUST gain a per-base-ecosystem reference to a
   central-directory table (`.zent`, design.md §8) so the next update can
   diff entries.
 - **FR-005**: Incremental update MUST rebuild only shards owning sub-buckets
   touched by changed advisories and hard-link the rest.
-- **FR-006**: `z2 db status` MUST show the source of the current generation
+- **FR-006**: `swivy db status` MUST show the source of the current generation
   (local build or mirror URL and generation).
 
 ### Key Entities

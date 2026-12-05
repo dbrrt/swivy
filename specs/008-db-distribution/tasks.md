@@ -10,14 +10,14 @@
 - [x] T005 `src/db/update.zig`: incremental path: when a previous `.zent` exists, inflate and parse only changed entries, mark touched sub-buckets, rebuild only shards owning them, hard-link the rest; fall back to full parse with a warning when the table is missing or the zip is not diffable. Tests: 0.1% change rebuilds <5% of shards and parses only the changed entries (assert via counters).
 
 ## Phase 3: US1/US2/US4 Mirror
-- [x] T006 `src/db/mirror.zig`: `pack(gen_dir, out_dir, key)` writes `index.json`, `gen-<seq>/MANIFEST.z2m`, `gen-<seq>/MANIFEST.sig` (Ed25519 over the manifest bytes), `shards/<blake3>.z2s` (content-addressed, skip existing); `install(mirror, db_dir, pubkey)` fetches index, picks newest generation with a compatible format major, downloads missing shards by hash with Range resume, verifies BLAKE3 per shard and the signature, claims a generation directory and publishes via `publish.zig`'s existing sequence; local-dir and HTTPS mirrors.
-- [x] T007 `src/db/cli.zig`, `src/main.zig`: `z2 db pack --out <dir> --sign <keyfile>`, `z2 db keygen`, `z2 db update --mirror <url|dir> [--mirror-key <pub>|Z2_MIRROR_KEY]`, `db status` shows source (local build or mirror + generation). Unsigned or bad-signature packs are rejected with a non-zero exit and nothing published.
+- [x] T006 `src/db/mirror.zig`: `pack(gen_dir, out_dir, key)` writes `index.json`, `gen-<seq>/MANIFEST.swivym`, `gen-<seq>/MANIFEST.sig` (Ed25519 over the manifest bytes), `shards/<blake3>.swivys` (content-addressed, skip existing); `install(mirror, db_dir, pubkey)` fetches index, picks newest generation with a compatible format major, downloads missing shards by hash with Range resume, verifies BLAKE3 per shard and the signature, claims a generation directory and publishes via `publish.zig`'s existing sequence; local-dir and HTTPS mirrors.
+- [x] T007 `src/db/cli.zig`, `src/main.zig`: `swivy db pack --out <dir> --sign <keyfile>`, `swivy db keygen`, `swivy db update --mirror <url|dir> [--mirror-key <pub>|SWIVY_MIRROR_KEY]`, `db status` shows source (local build or mirror + generation). Unsigned or bad-signature packs are rejected with a non-zero exit and nothing published.
 - [x] T008 Tests: pack then install from a local dir yields a byte-identical generation (shard BLAKE3s equal) and `db verify` passes; loopback HTTPS-less HTTP mirror install with resume; tamper fuzz (flip random bytes in a shard or manifest, install must fail every time); incompatible format major skipped with a message.
 
 ## Phase 4: Inherited follow-ups
 - [x] T009 `src/main.zig`: registry `RateLimited`/429 on pulls backs off with wave 1's policy (3 attempts, jittered) before exit 2; test with a loopback registry returning 429 then 200.
-- [x] T010 `../zocker/src/image/pull_stream.zig` (zocker repo, its own commit): `SinkFactory.make` may return `.skip` for a layer (cached), in which case the layer is not fetched and `LayerResult.status = .skipped_by_sink`; z2's registry sink factory returns `.skip` on a layer-cache hit. Test: second scan of a cached image downloads only the manifest (bytes_downloaded == 0 for layers).
-- [x] T011 `bench/main.zig`: live variants `docker-pull+z2-docker` and `docker-pull+trivy` (time `docker pull` and charge it), `trivy clean --scan-cache` before each timed Trivy iteration, z2 rows run with `--db-dir` so both sides match; partial report on a failed iteration instead of abort. Re-run `just bench-live`, record ratios in `bench/baseline.json["live"]`, state pass/fail for wave 3 SC-001 and wave 7 SC-003.
+- [x] T010 `../zocker/src/image/pull_stream.zig` (zocker repo, its own commit): `SinkFactory.make` may return `.skip` for a layer (cached), in which case the layer is not fetched and `LayerResult.status = .skipped_by_sink`; swivy's registry sink factory returns `.skip` on a layer-cache hit. Test: second scan of a cached image downloads only the manifest (bytes_downloaded == 0 for layers).
+- [x] T011 `bench/main.zig`: live variants `docker-pull+swivy-docker` and `docker-pull+trivy` (time `docker pull` and charge it), `trivy clean --scan-cache` before each timed Trivy iteration, swivy rows run with `--db-dir` so both sides match; partial report on a failed iteration instead of abort. Re-run `just bench-live`, record ratios in `bench/baseline.json["live"]`, state pass/fail for wave 3 SC-001 and wave 7 SC-003.
 
 ## Phase 5: Polish
 - [x] T012 `docs/report-schema.md`/`bench/README.md`/`specs/ROADMAP.md`; `zig fmt`, `zig build test`, `just ci`, `just bench-check`; re-run `just parity-check` to confirm the mirror-installed database matches the locally built one.
@@ -47,7 +47,7 @@
   shard granularity: a handful of changed advisories can still touch
   10+ of 30 shards (measured 19% CPU on a real 20-removed/21-changed/
   1-added Debian update). Needs finer-grained rewrite units (wave 9).
-- **T006-T008 (signed mirror)**: `z2 db pack`/`db keygen`/
+- **T006-T008 (signed mirror)**: `swivy db pack`/`db keygen`/
   `db update --mirror` implemented; signature verified on raw manifest
   bytes before parsing (an ordering bug found and fixed during review);
   every shard hash-verified before linking; 50-seed tamper fuzz passes;
@@ -59,7 +59,7 @@
   body (empty-shard edge case) collide.
 - **T009-T010 (registry hardening)**: zocker's `pull_stream.SinkFactory`
   now supports skipping a layer without any blob request
-  (`SinkDecision.skip`); z2's registry path uses it on a layer-cache
+  (`SinkDecision.skip`); swivy's registry path uses it on a layer-cache
   hit, so `bytes_downloaded` counts only real fetches. Both manifest
   and blob RateLimited (429) responses now retry with wave 1's backoff
   policy. zocker's own commit: 6db7b25 (see zocker.lock).
@@ -73,6 +73,6 @@
   The registry path is fundamentally network-download-bound compared to
   scanning bytes already on disk; closing this gap needs zocker's own
   transfer optimizations (parallelism, connection reuse tuning) rather
-  than anything in z2, and is out of this wave's scope.
+  than anything in swivy, and is out of this wave's scope.
 - **T012**: this note, ROADMAP updated, `zocker.lock` bumped to
   zocker's new HEAD (6db7b25).

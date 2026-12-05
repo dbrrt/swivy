@@ -57,7 +57,7 @@
 
 const std = @import("std");
 const Io = std.Io;
-const z2 = @import("z2");
+const swivy = @import("swivy");
 
 const usage =
     \\usage: db-mp-stress [--readers <n>] [--generations <n>] [--duration-ms <n>]
@@ -128,7 +128,7 @@ pub fn main(init: std.process.Init) !void {
 // the advisory content itself.
 // ---------------------------------------------------------------------
 
-fn fixtureInput(generation: u64, previous_generation: u64, built_unix_ns: u64) z2.db_testutil.FixtureDbInput {
+fn fixtureInput(generation: u64, previous_generation: u64, built_unix_ns: u64) swivy.db_testutil.FixtureDbInput {
     return .{
         .generation = generation,
         .previous_generation = previous_generation,
@@ -150,7 +150,7 @@ fn fixtureInput(generation: u64, previous_generation: u64, built_unix_ns: u64) z
     };
 }
 
-const fixed_inventory = [_]z2.types.Package{
+const fixed_inventory = [_]swivy.types.Package{
     .{ .name = "openssl", .version = "1.1.1m-1", .ecosystem = .debian }, // vulnerable
     .{ .name = "openssl", .version = "1.1.1n-1", .ecosystem = .debian }, // fixed
 };
@@ -178,7 +178,7 @@ fn runReader(gpa: std.mem.Allocator, io: Io, db_dir: []const u8, duration_ms: u6
     while (Io.Clock.awake.now(io).durationTo(deadline).nanoseconds > 0) {
         iterations += 1;
 
-        var db = z2.db_reader.open(gpa, io, db_dir, .{}) catch |err| switch (err) {
+        var db = swivy.db_reader.open(gpa, io, db_dir, .{}) catch |err| switch (err) {
             // design.md §7.4: a reader that loses two publishes in a row
             // inside its open window retries from `CURRENT`, up to 8
             // rounds, entirely inside `Db.open`; `error.DbUnavailable` is
@@ -201,7 +201,7 @@ fn runReader(gpa: std.mem.Allocator, io: Io, db_dir: []const u8, duration_ms: u6
         const generation = db.generation;
 
         var arena_instance: std.heap.ArenaAllocator = .init(gpa);
-        const match_result = z2.db_match.match(arena_instance.allocator(), gpa, io, &db, &fixed_inventory, null, .{});
+        const match_result = swivy.db_match.match(arena_instance.allocator(), gpa, io, &db, &fixed_inventory, null, .{});
         db.close();
 
         const result = match_result catch |err| {
@@ -250,7 +250,7 @@ fn runParent(arena: std.mem.Allocator, gpa: std.mem.Allocator, io: Io, opts: Opt
     // publishing/GCing writer, not "a reader started before any database
     // existed" (a different, already-covered scenario — see
     // `scanner.zig`'s db-unavailable tests).
-    var prev_gen = try z2.db_testutil.buildFixtureDb(gpa, io, db_dir, fixtureInput(1, 0, nowNs(io)));
+    var prev_gen = try swivy.db_testutil.buildFixtureDb(gpa, io, db_dir, fixtureInput(1, 0, nowNs(io)));
 
     const children = try arena.alloc(std.process.Child, opts.readers);
     const duration_str = try std.fmt.allocPrint(arena, "{d}", .{opts.duration_ms});
@@ -271,8 +271,8 @@ fn runParent(arena: std.mem.Allocator, gpa: std.mem.Allocator, io: Io, opts: Opt
 
     var gen: u64 = 2;
     while (gen <= opts.generations) : (gen += 1) {
-        prev_gen = try z2.db_testutil.buildFixtureDb(gpa, io, db_dir, fixtureInput(gen, prev_gen, nowNs(io)));
-        try z2.db_publish.gc(gpa, io, db_dir, .{ .grace_ns = 0 });
+        prev_gen = try swivy.db_testutil.buildFixtureDb(gpa, io, db_dir, fixtureInput(gen, prev_gen, nowNs(io)));
+        try swivy.db_publish.gc(gpa, io, db_dir, .{ .grace_ns = 0 });
     }
 
     std.debug.print(

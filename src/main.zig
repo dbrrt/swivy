@@ -1,26 +1,26 @@
-//! z2 — scan a Docker image for known vulnerabilities.
+//! swivy — scan a Docker image for known vulnerabilities.
 //!
 //! Usage:
-//!   z2 scan <image-ref> [options]        pull straight from a registry
-//!   z2 scan <image-ref> --from docker     export via `docker save`, then scan
-//!   z2 scan --tar <path> [options]        scan an existing `docker save` tarball
-//!   z2 scan --oci-layout <dir> [options]  scan an OCI image layout directory
-//!   z2 scan --fs <dir> [options]          scan a directory tree/extracted rootfs
-//!   z2 scan --repo <path|url> [options]   scan a git working tree, or a
-//!                                         shallow clone of a repository URL
-//!                                         (spec 009)
-//!   z2 scan --sbom <file> [options]       read packages from an existing
-//!                                         CycloneDX 1.4+ or SPDX 2.3 JSON
-//!                                         SBOM instead of scanning a target
-//!                                         (spec 009 US3)
-//!   z2 db update|status|verify|gc|rollback|keygen|pack [options]
-//!                                         manage the local vulnerability
-//!                                         database (spec 004) — see
-//!                                         `db/cli.zig`'s own `usage` string
-//!   z2 cache gc [--cache-dir <dir>] [--max-size-mb <n>]
-//!                                         reclaim the layer-metadata cache
-//!                                         down to a size budget, oldest
-//!                                         entries first (see `layercache.gc`)
+//!   swivy scan <image-ref> [options]        pull straight from a registry
+//!   swivy scan <image-ref> --from docker     export via `docker save`, then scan
+//!   swivy scan --tar <path> [options]        scan an existing `docker save` tarball
+//!   swivy scan --oci-layout <dir> [options]  scan an OCI image layout directory
+//!   swivy scan --fs <dir> [options]          scan a directory tree/extracted rootfs
+//!   swivy scan --repo <path|url> [options]   scan a git working tree, or a
+//!                                            shallow clone of a repository URL
+//!                                            (spec 009)
+//!   swivy scan --sbom <file> [options]       read packages from an existing
+//!                                            CycloneDX 1.4+ or SPDX 2.3 JSON
+//!                                            SBOM instead of scanning a target
+//!                                            (spec 009 US3)
+//!   swivy db update|status|verify|gc|rollback|keygen|pack [options]
+//!                                            manage the local vulnerability
+//!                                            database (spec 004) — see
+//!                                            `db/cli.zig`'s own `usage` string
+//!   swivy cache gc [--cache-dir <dir>] [--max-size-mb <n>]
+//!                                            reclaim the layer-metadata cache
+//!                                            down to a size budget, oldest
+//!                                            entries first (see `layercache.gc`)
 //!
 //! Exactly one of `<image-ref>`, `--tar <path>`, `--oci-layout <dir>`,
 //! `--fs <dir>`, `--repo <path|url>`, `--sbom <file>` may be given.
@@ -57,7 +57,7 @@
 //!   --skip-files <list>   comma-separated file paths/names
 //!                         language-ecosystem analyzers never look at
 //!   --db-dir <dir>        local vulnerability database directory (spec 004
-//!                         FR-010; default `$XDG_CACHE_HOME/z2/db`)
+//!                         FR-010; default `$XDG_CACHE_HOME/swivy/db`)
 //!   --db-max-age <secs>   how old the local database's generation may be
 //!                         and still count as "fresh" (default 7 days)
 //!   --db-only             require the local database; fail clearly (no
@@ -73,8 +73,8 @@
 //!   --ignore-unfixed      drop findings with no fixed version anywhere in
 //!                         them (spec 006 US2; see `policy.zig`'s doc
 //!                         comment for the exact per-finding semantics)
-//!   --ignorefile <path>   `.z2ignore`-style suppression list (default:
-//!                         `.z2ignore` in the current directory, if it
+//!   --ignorefile <path>   `.swivyignore`-style suppression list (default:
+//!                         `.swivyignore` in the current directory, if it
 //!                         exists; an explicitly-given path that can't be
 //!                         read is a usage error). Lines are
 //!                         "<id> [expiry=YYYY-MM-DD] [reason=...]"; `#`
@@ -95,7 +95,7 @@
 //!                         by --output is never affected by --quiet.
 //!   --no-progress         disable ANSI colour in the table's SEVERITY
 //!                         column, the same as when stdout isn't a real
-//!                         TTY (spec 006 US4 acceptance #2); z2 has no
+//!                         TTY (spec 006 US4 acceptance #2); swivy has no
 //!                         progress spinner today; this flag only ever
 //!                         affects colour
 //!   --sbom <file>         read a CycloneDX 1.4+ or SPDX 2.3 JSON document
@@ -106,15 +106,15 @@
 //!                         and logged as unsupported (spec 009 US3)
 //!
 //! Environment:
-//!   Z2_REGISTRY_TOKEN     bearer token for a registry pull, used as-is (no
+//!   SWIVY_REGISTRY_TOKEN  bearer token for a registry pull, used as-is (no
 //!                         `WWW-Authenticate` challenge round trip)
 //!   XDG_CACHE_HOME, HOME  locate the layer-metadata cache
-//!                         (`$XDG_CACHE_HOME/z2/layers`, else
-//!                         `~/.cache/z2/layers`); see `layercache.zig`
+//!                         (`$XDG_CACHE_HOME/swivy/layers`, else
+//!                         `~/.cache/swivy/layers`); see `layercache.zig`
 
 const std = @import("std");
 const Io = std.Io;
-const z2 = @import("z2");
+const swivy = @import("swivy");
 const zocker = @import("zocker");
 /// Generated by build.zig (spec 007 T008): `version` is `build.zig.zon`'s
 /// `.version`, `git_sha` is `-Dgit_sha` or `git rev-parse --short HEAD`
@@ -124,10 +124,10 @@ const build_options = @import("build_options");
 /// Default `--ignorefile` path (spec 006 US2 acceptance #3): read only
 /// when it exists — an absent default file is not an error, unlike an
 /// explicitly-given `--ignorefile` path that can't be read.
-const default_ignorefile_name = ".z2ignore";
+const default_ignorefile_name = ".swivyignore";
 
 /// SARIF `tool.driver.version` / CycloneDX `metadata.tools[0].version`
-/// (spec 006 T011) and the version half of `z2 --version` (spec 007
+/// (spec 006 T011) and the version half of `swivy --version` (spec 007
 /// T008): `build.zig.zon`'s `.version`, handed in by build.zig so there is
 /// exactly one source of truth — see `report/sarif.zig`/
 /// `report/cyclonedx.zig`'s doc comments, which take this as a plain
@@ -135,17 +135,17 @@ const default_ignorefile_name = ".z2ignore";
 const tool_version: []const u8 = build_options.version;
 
 const usage =
-    \\usage: z2 scan (<image-ref> | --tar <path> | --oci-layout <dir> | --fs <dir> |
-    \\                --repo <path|url> | --sbom <file>) [--from docker]
-    \\                [--platform os/arch] [--username <user> --password <pass>]
-    \\                [--format table|json|sarif|cyclonedx] [--chunk <n>] [--offline]
-    \\                [--timings] [--no-cache] [--parallel <n>] [--scanners os|<list>]
-    \\                [--skip-dirs <list>] [--skip-files <list>]
-    \\                [--db-dir <dir>] [--db-max-age <secs>] [--db-only] [--online]
-    \\                [--severity <list>] [--ignore-unfixed] [--ignorefile <path>]
-    \\                [--exit-code <n>] [--output <file>] [--quiet] [--no-progress]
-    \\       z2 db update|status|verify|gc|rollback|keygen|pack [options]
-    \\       z2 --version
+    \\usage: swivy scan (<image-ref> | --tar <path> | --oci-layout <dir> | --fs <dir> |
+    \\                   --repo <path|url> | --sbom <file>) [--from docker]
+    \\                   [--platform os/arch] [--username <user> --password <pass>]
+    \\                   [--format table|json|sarif|cyclonedx] [--chunk <n>] [--offline]
+    \\                   [--timings] [--no-cache] [--parallel <n>] [--scanners os|<list>]
+    \\                   [--skip-dirs <list>] [--skip-files <list>]
+    \\                   [--db-dir <dir>] [--db-max-age <secs>] [--db-only] [--online]
+    \\                   [--severity <list>] [--ignore-unfixed] [--ignorefile <path>]
+    \\                   [--exit-code <n>] [--output <file>] [--quiet] [--no-progress]
+    \\       swivy db update|status|verify|gc|rollback|keygen|pack [options]
+    \\       swivy --version
     \\
 ;
 
@@ -176,26 +176,26 @@ pub fn main(init: std.process.Init) !void {
     // reach zocker at all.
     zocker.image_store.init(init.environ_map);
 
-    // `z2 --version` (spec 007 T008, FR-005): `z2 <version> (<sha>)` on
+    // `swivy --version` (spec 007 T008, FR-005): `swivy <version> (<sha>)` on
     // stdout, exit 0. Checked before anything else so it needs no scan
     // arguments, no database and no network — the bench and parity
     // harnesses probe it to record the tool version in their reports.
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--version")) {
-        try stdout.print("z2 {s} ({s})\n", .{ tool_version, build_options.git_sha });
+        try stdout.print("swivy {s} ({s})\n", .{ tool_version, build_options.git_sha });
         try stdout.flush();
         return;
     }
 
-    // `z2 db <subcommand>` (spec 004 T026) is a separate command tree from
+    // `swivy db <subcommand>` (spec 004 T026) is a separate command tree from
     // `scan`, dispatched straight to `db/cli.zig` before `scan`'s own
     // argument loop below even looks at `args[1]`.
     if (args.len >= 2 and std.mem.eql(u8, args[1], "db")) {
-        const code = try z2.db_cli.run(arena, io, args, init.environ_map, stdout);
+        const code = try swivy.db_cli.run(arena, io, args, init.environ_map, stdout);
         try stdout.flush();
         std.process.exit(code);
     }
 
-    // `z2 cache gc` is a separate, tiny command tree, the same reason `db`
+    // `swivy cache gc` is a separate, tiny command tree, the same reason `db`
     // is dispatched before `scan`'s own argument loop below.
     if (args.len >= 2 and std.mem.eql(u8, args[1], "cache")) {
         const code = try runCacheCli(arena, io, args, init.environ_map, stdout);
@@ -228,7 +228,7 @@ fn exitCodeForError(err: anyerror) u8 {
     return if (err == error.Usage) 64 else 2;
 }
 
-/// Everything `z2 scan ...` does once `main` has ruled out the `db`
+/// Everything `swivy scan ...` does once `main` has ruled out the `db`
 /// subcommand: parse `scan`'s own flags, run the scan, apply spec 006's
 /// policy filters, write the report, and exit per FR-005 — see `main`'s
 /// doc comment on why this is split out rather than being `main`'s own
@@ -251,8 +251,8 @@ fn runScan(
     var platform_str: []const u8 = "linux/amd64";
     var username: ?[]const u8 = null;
     var password: ?[]const u8 = null;
-    var format: z2.report.Format = .table;
-    var options: z2.scanner.Options = .{};
+    var format: swivy.report.Format = .table;
+    var options: swivy.scanner.Options = .{};
     var no_cache = false;
     var parallel: ?usize = null;
     var db_dir_flag: ?[]const u8 = null;
@@ -290,7 +290,7 @@ fn runScan(
             password = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--format")) {
             const value = try nextArg(args, &i);
-            format = std.meta.stringToEnum(z2.report.Format, value) orelse
+            format = std.meta.stringToEnum(swivy.report.Format, value) orelse
                 return fail("unknown format: {s}\n", .{value});
         } else if (std.mem.eql(u8, arg, "--chunk")) {
             options.osv_chunk_size = try std.fmt.parseInt(usize, try nextArg(args, &i), 10);
@@ -364,8 +364,8 @@ fn runScan(
     // spec 006 US2: resolve `--severity`/`--ignorefile` before the (possibly
     // slow) scan even starts, matching `--scanners`/`--platform`/etc.'s
     // existing "validate every option up front" convention above.
-    const severity_allow: ?[]const z2.policy.SeverityClass = if (severity_flag) |value|
-        z2.policy.parseSeverityList(arena, value) catch |err| switch (err) {
+    const severity_allow: ?[]const swivy.policy.SeverityClass = if (severity_flag) |value|
+        swivy.policy.parseSeverityList(arena, value) catch |err| switch (err) {
             error.UnknownSeverity => return fail("unknown --severity value in: {s}\n", .{value}),
             else => return err,
         }
@@ -374,9 +374,9 @@ fn runScan(
 
     // `--ignorefile <path>` must exist when given explicitly (a typo'd
     // path is a usage error, exit 64, same as any other bad option value);
-    // the default `.z2ignore` is silently skipped when absent, since most
+    // the default `.swivyignore` is silently skipped when absent, since most
     // scans have no ignorefile at all and that's not an error.
-    const ignore_rules: []const z2.policy.IgnoreRule = blk: {
+    const ignore_rules: []const swivy.policy.IgnoreRule = blk: {
         const data: ?[]const u8 = if (ignorefile_flag) |path|
             Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited) catch |err|
                 return fail("failed to read --ignorefile {s}: {t}\n", .{ path, err })
@@ -385,16 +385,16 @@ fn runScan(
                 error.FileNotFound => null,
                 else => return fail("failed to read {s}: {t}\n", .{ default_ignorefile_name, err }),
             };
-        break :blk if (data) |d| try z2.policy.parseIgnoreFile(arena, d) else &.{};
+        break :blk if (data) |d| try swivy.policy.parseIgnoreFile(arena, d) else &.{};
     };
 
     // spec 004 FR-010: resolve the local database directory the same way
     // `cache_dir` above resolves the layer-metadata cache — an explicit
-    // `--db-dir` wins, otherwise `$XDG_CACHE_HOME/z2/db` (or `$HOME/.cache/
-    // z2/db`); a resolution failure just means Stage 3 always falls back
+    // `--db-dir` wins, otherwise `$XDG_CACHE_HOME/swivy/db` (or `$HOME/.cache/
+    // swivy/db`); a resolution failure just means Stage 3 always falls back
     // online (or, under `--db-only`, fails clearly there), never a scan
     // failure here.
-    options.db_dir = db_dir_flag orelse z2.db_cli.resolveDbDir(arena, init.environ_map) catch |err| blk: {
+    options.db_dir = db_dir_flag orelse swivy.db_cli.resolveDbDir(arena, init.environ_map) catch |err| blk: {
         std.log.warn("local database disabled: could not resolve a database directory: {t}", .{err});
         break :blk null;
     };
@@ -409,14 +409,14 @@ fn runScan(
         .{ .username = u, .password = password.? }
     else
         null;
-    const bearer_token = init.environ_map.get("Z2_REGISTRY_TOKEN");
+    const bearer_token = init.environ_map.get("SWIVY_REGISTRY_TOKEN");
 
     // spec 003 US3: resolve the layer-metadata cache directory once, here,
     // so every source (tarball, OCI layout, registry) shares one cache.
     // `--no-cache` disables it outright; failing to resolve a location
     // (no `$HOME`/`$XDG_CACHE_HOME`) is not fatal — the scan still runs, it
     // just always misses the cache.
-    options.cache_dir = if (no_cache) null else z2.layercache.resolveLayersDir(arena, init.environ_map) catch |err| blk: {
+    options.cache_dir = if (no_cache) null else swivy.layercache.resolveLayersDir(arena, init.environ_map) catch |err| blk: {
         std.log.warn("layer cache disabled: could not resolve a cache directory: {t}", .{err});
         break :blk null;
     };
@@ -434,16 +434,16 @@ fn runScan(
     // itself was also missing an `.sbom` variant, despite spec.md's
     // `TargetSource` key entity naming `image | fs | repo | sbom`. Both
     // are fixed: see the `--sbom` branch below and `report.TargetKind`.
-    var target_info: ?z2.report.Target = null;
+    var target_info: ?swivy.report.Target = null;
 
     const result = if (tar_path) |path| blk: {
         std.log.info("scanning {s}...", .{path});
         target_info = .{ .kind = .image, .path = path };
-        break :blk try z2.scanner.scanImageTar(arena, gpa, io, path, options);
+        break :blk try swivy.scanner.scanImageTar(arena, gpa, io, path, options);
     } else if (oci_layout_dir) |dir| blk: {
         std.log.info("scanning oci-layout {s}...", .{dir});
         target_info = .{ .kind = .image, .path = dir };
-        break :blk try z2.scanner.scanImageOciLayout(arena, gpa, io, dir, options);
+        break :blk try swivy.scanner.scanImageOciLayout(arena, gpa, io, dir, options);
     } else if (fs_dir) |dir| blk: {
         std.log.info("scanning fs {s}...", .{dir});
         target_info = .{ .kind = .fs, .path = dir };
@@ -458,22 +458,22 @@ fn runScan(
         target_info = .{ .kind = .sbom, .path = path };
         const data = Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited) catch |err|
             return fail("failed to read --sbom {s}: {t}\n", .{ path, err });
-        const parsed = z2.sbom.parse(arena, data, null) catch |err|
+        const parsed = swivy.sbom.parse(arena, data, null) catch |err|
             return fail("failed to parse --sbom {s}: {t}\n", .{ path, err });
         if (parsed.unsupported > 0) std.log.warn(
             "{d} SBOM component(s)/package(s) had no purl this scanner recognises and were not matched",
             .{parsed.unsupported},
         );
-        break :blk try z2.sbom.scan(arena, gpa, io, parsed.packages, options);
+        break :blk try swivy.sbom.scan(arena, gpa, io, parsed.packages, options);
     } else if (from_docker) blk: {
         const ref = image_ref.?;
-        const dest = try std.fmt.allocPrint(arena, "/tmp/z2-{s}.tar", .{sanitize(arena, ref) catch ref});
+        const dest = try std.fmt.allocPrint(arena, "/tmp/swivy-{s}.tar", .{sanitize(arena, ref) catch ref});
         std.log.info("exporting {s} with docker save...", .{ref});
-        try z2.image.save(arena, io, ref, dest);
+        try swivy.image.save(arena, io, ref, dest);
         defer Io.Dir.cwd().deleteFile(io, dest) catch {};
         std.log.info("scanning {s}...", .{dest});
         target_info = .{ .kind = .image, .path = ref };
-        break :blk try z2.scanner.scanImageTar(arena, gpa, io, dest, options);
+        break :blk try swivy.scanner.scanImageTar(arena, gpa, io, dest, options);
     } else blk: {
         const ref = image_ref.?;
         std.log.info("pulling {s}...", .{ref});
@@ -495,7 +495,7 @@ fn runScan(
     // result, only which one does slightly less work when the other has
     // already shrunk the list. Ignorefile last, since it is the only
     // stage that produces the `ignored` accounting the JSON report needs.
-    var findings: []const z2.types.Finding = result.findings;
+    var findings: []const swivy.types.Finding = result.findings;
     // spec 006 T015: `--timings` gains counts for each policy stage,
     // separate from the raw "found" count (`ScanResult.findings.len`
     // before any filter ran) — a copy of `result.timings` (itself only
@@ -505,17 +505,17 @@ fn runScan(
     if (timings) |*t| t.findings_found = findings.len;
     if (severity_allow) |allowed| {
         const before = findings.len;
-        findings = try z2.policy.filterBySeverity(arena, findings, allowed);
+        findings = try swivy.policy.filterBySeverity(arena, findings, allowed);
         if (timings) |*t| t.findings_severity_filtered = before - findings.len;
     }
     if (ignore_unfixed) {
         const before = findings.len;
-        findings = try z2.policy.filterIgnoreUnfixed(arena, findings);
+        findings = try swivy.policy.filterIgnoreUnfixed(arena, findings);
         if (timings) |*t| t.findings_ignore_unfixed_filtered = before - findings.len;
     }
-    var ignored: []const z2.policy.IgnoredFinding = &.{};
+    var ignored: []const swivy.policy.IgnoredFinding = &.{};
     if (ignore_rules.len > 0) {
-        const applied = try z2.policy.applyIgnoreFile(arena, findings, ignore_rules, try todayDate(arena, io));
+        const applied = try swivy.policy.applyIgnoreFile(arena, findings, ignore_rules, try todayDate(arena, io));
         if (timings) |*t| t.findings_ignorefile_filtered = findings.len - applied.kept.len;
         findings = applied.kept;
         ignored = applied.ignored;
@@ -538,13 +538,13 @@ fn runScan(
     filtered_result.timings = timings;
 
     // spec 006 T013/US4: colour the table's SEVERITY column only when
-    // stdout is really a terminal and `--no-progress` wasn't given (z2
+    // stdout is really a terminal and `--no-progress` wasn't given (swivy
     // has no progress spinner today — see that flag's doc comment above,
     // this is its only real effect). `isTty` failing (redirected to a
     // file or pipe, or a test's own `Io`) is "not a TTY", never a scan
     // failure.
     const is_tty = if (no_progress) false else (Io.File.stdout().isTty(io) catch false);
-    const write_opts: z2.report.WriteOptions = .{
+    const write_opts: swivy.report.WriteOptions = .{
         .color = is_tty,
         .tool_version = tool_version,
         .timestamp = try nowIso8601(arena, io),
@@ -572,18 +572,18 @@ fn runScan(
         if (format == .json and ignored.len > 0) {
             try writeJsonWithIgnored(arena, &file_writer.interface, filtered_result, ignored, target_info);
         } else {
-            try z2.report.write(arena, &file_writer.interface, filtered_result, format, write_opts);
+            try swivy.report.write(arena, &file_writer.interface, filtered_result, format, write_opts);
         }
         try file_writer.interface.flush();
         if (!quiet) {
-            try z2.report.write(arena, stdout, filtered_result, .table, write_opts);
+            try swivy.report.write(arena, stdout, filtered_result, .table, write_opts);
             try stdout.flush();
         }
     } else if (!quiet) {
         if (format == .json and ignored.len > 0) {
             try writeJsonWithIgnored(arena, stdout, filtered_result, ignored, target_info);
         } else {
-            try z2.report.write(arena, stdout, filtered_result, format, write_opts);
+            try swivy.report.write(arena, stdout, filtered_result, format, write_opts);
         }
         try stdout.flush();
     }
@@ -659,9 +659,9 @@ fn nowIso8601(arena: std.mem.Allocator, io: Io) ![]const u8 {
 /// exactly as that file produces it, additive-only per FR-002, and only
 /// runs at all when there's something to add (`ignored.len > 0`, checked
 /// by the caller) — an ordinary scan with no ignorefile pays nothing extra.
-fn writeJsonWithIgnored(arena: std.mem.Allocator, w: *Io.Writer, result: z2.scanner.ScanResult, ignored: []const z2.policy.IgnoredFinding, target: ?z2.report.Target) !void {
+fn writeJsonWithIgnored(arena: std.mem.Allocator, w: *Io.Writer, result: swivy.scanner.ScanResult, ignored: []const swivy.policy.IgnoredFinding, target: ?swivy.report.Target) !void {
     var buf: Io.Writer.Allocating = .init(arena);
-    try z2.report.write(arena, &buf.writer, result, .json, .{ .target = target });
+    try swivy.report.write(arena, &buf.writer, result, .json, .{ .target = target });
 
     var parsed = try std.json.parseFromSlice(std.json.Value, arena, buf.written(), .{});
     var ignored_arr: std.json.Array = .init(arena);
@@ -722,7 +722,7 @@ test "todayDate: well-formed YYYY-MM-DD" {
         if (idx == 4 or idx == 7) continue;
         try testing.expect(std.ascii.isDigit(c));
     }
-    // Sanity bound: this wave was written in 2026, and z2 has no way to
+    // Sanity bound: this wave was written in 2026, and swivy has no way to
     // travel back before its own epoch — a looser check than an exact
     // value, so the test doesn't need its own fixed clock.
     try testing.expect(std.mem.order(u8, date[0..4], "2020") == .gt);
@@ -730,13 +730,13 @@ test "todayDate: well-formed YYYY-MM-DD" {
 
 test "writeJsonWithIgnored: 'ignored' is a distinct top-level array, not silently dropped findings" {
     const a = testing.allocator;
-    const kept_findings = [_]z2.types.Finding{
+    const kept_findings = [_]swivy.types.Finding{
         .{
             .package = .{ .name = "kept-pkg", .version = "1.0.0", .ecosystem = .alpine },
             .vulns = &.{.{ .id = "CVE-KEPT" }},
         },
     };
-    const ignored_entries = [_]z2.policy.IgnoredFinding{
+    const ignored_entries = [_]swivy.policy.IgnoredFinding{
         .{
             .id = "CVE-IGNORED",
             .package = .{ .name = "ignored-pkg", .version = "2.0.0", .ecosystem = .npm },
@@ -759,7 +759,7 @@ test "writeJsonWithIgnored: 'ignored' is a distinct top-level array, not silentl
 
     // The suppressed vuln shows up under "ignored", not "findings".
     const Ignored = struct { id: []const u8, package: struct { name: []const u8, version: []const u8 }, reason: []const u8 };
-    const Parsed = struct { findings: []const z2.types.Finding, ignored: []const Ignored };
+    const Parsed = struct { findings: []const swivy.types.Finding, ignored: []const Ignored };
     const parsed = try std.json.parseFromSlice(Parsed, a, text, .{ .ignore_unknown_fields = true });
     defer parsed.deinit();
 
@@ -783,7 +783,7 @@ test "policy pipeline order (severity -> ignore-unfixed -> ignorefile) matches r
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
-    const findings = [_]z2.types.Finding{
+    const findings = [_]swivy.types.Finding{
         // Filtered out by --severity below (medium, not high/critical).
         .{ .package = .{ .name = "a", .version = "1", .ecosystem = .alpine }, .vulns = &.{.{ .id = "CVE-A", .severity_class = .medium }} },
         // Survives severity, then dropped by --ignore-unfixed (no fix).
@@ -794,14 +794,14 @@ test "policy pipeline order (severity -> ignore-unfixed -> ignorefile) matches r
         .{ .package = .{ .name = "d", .version = "1", .ecosystem = .alpine }, .vulns = &.{.{ .id = "CVE-D", .severity_class = .critical, .fixed_version = "2.0" }} },
     };
 
-    var current: []const z2.types.Finding = &findings;
-    const allowed = [_]z2.policy.SeverityClass{ .high, .critical };
-    current = try z2.policy.filterBySeverity(a, current, &allowed);
-    current = try z2.policy.filterIgnoreUnfixed(a, current);
+    var current: []const swivy.types.Finding = &findings;
+    const allowed = [_]swivy.policy.SeverityClass{ .high, .critical };
+    current = try swivy.policy.filterBySeverity(a, current, &allowed);
+    current = try swivy.policy.filterIgnoreUnfixed(a, current);
     defer a.free(current);
 
-    const rules = [_]z2.policy.IgnoreRule{.{ .id = "CVE-C" }};
-    const applied = try z2.policy.applyIgnoreFile(a, current, &rules, "2026-01-01");
+    const rules = [_]swivy.policy.IgnoreRule{.{ .id = "CVE-C" }};
+    const applied = try swivy.policy.applyIgnoreFile(a, current, &rules, "2026-01-01");
     defer {
         a.free(applied.kept);
         a.free(applied.ignored);
@@ -855,11 +855,11 @@ fn scanRegistry(
     credentials: ?zocker.registry.Credentials,
     bearer_token: ?[]const u8,
     parallel: ?usize,
-    options: z2.scanner.Options,
-) !z2.scanner.ScanResult {
-    var counter: z2.scanner.CountingAllocator = .{ .child = result_arena };
+    options: swivy.scanner.Options,
+) !swivy.scanner.ScanResult {
+    var counter: swivy.scanner.CountingAllocator = .{ .child = result_arena };
     const arena = if (options.timings) counter.allocator() else result_arena;
-    var timings: ?z2.scanner.Timings = if (options.timings) .{} else null;
+    var timings: ?swivy.scanner.Timings = if (options.timings) .{} else null;
     var last: Io.Timestamp = if (options.timings) Io.Clock.awake.now(io) else .zero;
 
     // zocker's connection policy (its NETWORK.md NP1, what `zocker pull`
@@ -884,7 +884,7 @@ fn scanRegistry(
 
     // Docker's own default: plain HTTP only for registries reachable
     // without any configuration (localhost/127.0.0.0/8/::1), TLS otherwise.
-    // There's no `--insecure` flag (yet) — every real registry z2 talks to
+    // There's no `--insecure` flag (yet) — every real registry swivy talks to
     // is TLS, and the loopback test registry needs exactly this.
     const insecure = zocker.registry.isLoopbackHost(ref.apiHost());
 
@@ -913,7 +913,7 @@ fn scanRegistry(
     // allocates on first use) and narrowed to `summary.layers.len` once
     // the pull has resolved the manifest; `RegistrySinkCtx.make` rejects a
     // layer index past the cap instead of ever growing the slice.
-    const all_slots = try arena.alloc(z2.scanner.LayerSlot, max_registry_layers);
+    const all_slots = try arena.alloc(swivy.scanner.LayerSlot, max_registry_layers);
     for (all_slots) |*slot| slot.* = .{ .arena = .init(gpa) };
     defer for (all_slots) |*slot| slot.arena.deinit();
     if (timings) |*t| t.manifest_ns = lap(io, &last);
@@ -980,17 +980,17 @@ fn scanRegistry(
             // spec 005: see `layercache.cacheKey`'s doc comment — must match
             // the key `RegistrySinkCtx.make`'s lookup used for this same
             // layer/options combination.
-            const cache_key = z2.layercache.cacheKey(scratch, lr.descriptor.digest, options.scanners, options.skip_dirs, options.skip_files) catch |err| {
+            const cache_key = swivy.layercache.cacheKey(scratch, lr.descriptor.digest, options.scanners, options.skip_dirs, options.skip_files) catch |err| {
                 std.log.warn("failed to write layer cache entry for layer {d} ({s}): {t}", .{ lr.index, lr.descriptor.digest, err });
                 continue;
             };
-            z2.layercache.write(io, dir, cache_key, &slot.md, scratch) catch |err| {
+            swivy.layercache.write(io, dir, cache_key, &slot.md, scratch) catch |err| {
                 std.log.warn("failed to write layer cache entry for layer {d} ({s}): {t}", .{ lr.index, lr.descriptor.digest, err });
             };
         }
     }
 
-    var result = try z2.scanner.mergeAndScan(arena, gpa, io, slots, options, timings, last);
+    var result = try swivy.scanner.mergeAndScan(arena, gpa, io, slots, options, timings, last);
     if (result.timings) |*t| t.alloc_bytes = counter.bytes;
     return result;
 }
@@ -1023,8 +1023,8 @@ fn pullWithRetry(
     client: *std.http.Client,
     ref: zocker.registry.Reference,
     opts: zocker.pull_stream.Options,
-    slots: []z2.scanner.LayerSlot,
-    scan_options: z2.scanner.Options,
+    slots: []swivy.scanner.LayerSlot,
+    scan_options: swivy.scanner.Options,
 ) !zocker.pull_stream.PullSummary {
     var attempt: usize = 0;
     while (true) : (attempt += 1) {
@@ -1101,14 +1101,14 @@ fn registryBackoffDelay(io: Io, attempt: usize) Io.Clock.Duration {
 /// backed by that layer's own arena in the pre-sized `slots` array `main.zig`
 /// built before the pull started (see `scanRegistry`'s doc comment for why).
 const RegistrySinkCtx = struct {
-    slots: []z2.scanner.LayerSlot,
+    slots: []swivy.scanner.LayerSlot,
     io: Io,
     /// spec 003 US3 (T014). `null` disables lookup entirely (`--no-cache`,
     /// or resolution failed — see `main`).
     cache_dir: ?[]const u8,
     /// spec 005 T003 (`--scanners`/`--skip-dirs`/`--skip-files`), copied
     /// onto every `MetadataSink` this factory constructs below.
-    scanners: z2.metadatasink.Scanners,
+    scanners: swivy.metadatasink.Scanners,
     skip_dirs: []const []const u8,
     skip_files: []const []const u8,
 
@@ -1144,8 +1144,8 @@ const RegistrySinkCtx = struct {
             // spec 005: see `layercache.cacheKey`'s doc comment for why the
             // digest alone is not a safe cache key once --scanners/
             // --skip-dirs/--skip-files can vary between scans.
-            const cache_key = try z2.layercache.cacheKey(layer_gpa, descriptor.digest, self.scanners, self.skip_dirs, self.skip_files);
-            if (try z2.layercache.load(layer_gpa, self.io, dir, cache_key, layer_index)) |cached| {
+            const cache_key = try swivy.layercache.cacheKey(layer_gpa, descriptor.digest, self.scanners, self.skip_dirs, self.skip_files);
+            if (try swivy.layercache.load(layer_gpa, self.io, dir, cache_key, layer_index)) |cached| {
                 slot.md = cached;
                 slot.from_cache = true;
                 return .skip;
@@ -1155,8 +1155,8 @@ const RegistrySinkCtx = struct {
         // `MetadataSink` must stay valid for the rest of the walk (its
         // `sink()` vtable points back at it), so it's arena-allocated
         // rather than kept on this function's stack.
-        const sink_ptr = try layer_gpa.create(z2.metadatasink.MetadataSink);
-        sink_ptr.* = z2.metadatasink.MetadataSink.init(layer_gpa, layer_index, &slot.md);
+        const sink_ptr = try layer_gpa.create(swivy.metadatasink.MetadataSink);
+        sink_ptr.* = swivy.metadatasink.MetadataSink.init(layer_gpa, layer_index, &slot.md);
         sink_ptr.scanners = self.scanners;
         sink_ptr.skip_dirs = self.skip_dirs;
         sink_ptr.skip_files = self.skip_files;
@@ -1166,7 +1166,7 @@ const RegistrySinkCtx = struct {
         // driven by `zocker.pull_stream` after `make` returns — the
         // dispatch context must outlive this function, hence arena-
         // allocated exactly like `sink_ptr` itself, for the same reason.
-        const lang_ctx = try layer_gpa.create(z2.lang_dispatch.Ctx);
+        const lang_ctx = try layer_gpa.create(swivy.lang_dispatch.Ctx);
         lang_ctx.* = .{};
         sink_ptr.lang_dispatch = lang_ctx.dispatch();
         return .{ .sink = sink_ptr.sink() };
@@ -1180,7 +1180,7 @@ const RegistrySinkCtx = struct {
 // --- spec 009: --fs / --repo scan targets (T004/T006) -------------------
 
 /// `--fs <dir>` (T004): walks a real directory tree with
-/// `z2.fswalk.walkTree` (one shard task per subtree, `--parallel`-capped
+/// `swivy.fswalk.walkTree` (one shard task per subtree, `--parallel`-capped
 /// exactly like the registry path's own worker count), then feeds the
 /// resulting slots into `scanner.mergeAndScan` — the same second half of
 /// the pipeline `scanImageTar`/`scanImageOciLayout`/`scanRegistry` already
@@ -1196,20 +1196,20 @@ fn scanFs(
     io: Io,
     dir_path: []const u8,
     parallel: ?usize,
-    options: z2.scanner.Options,
-) !z2.scanner.ScanResult {
-    var counter: z2.scanner.CountingAllocator = .{ .child = result_arena };
+    options: swivy.scanner.Options,
+) !swivy.scanner.ScanResult {
+    var counter: swivy.scanner.CountingAllocator = .{ .child = result_arena };
     const arena = if (options.timings) counter.allocator() else result_arena;
-    var timings: ?z2.scanner.Timings = if (options.timings) .{} else null;
+    var timings: ?swivy.scanner.Timings = if (options.timings) .{} else null;
     var last: Io.Timestamp = if (options.timings) Io.Clock.awake.now(io) else .zero;
 
-    const walk_options: z2.fswalk.Options = .{
+    const walk_options: swivy.fswalk.Options = .{
         .scanners = options.scanners,
         .skip_dirs = options.skip_dirs,
         .skip_files = options.skip_files,
         .parallel = parallel orelse 0,
     };
-    const slots = try z2.fswalk.walkTree(gpa, io, dir_path, walk_options);
+    const slots = try swivy.fswalk.walkTree(gpa, io, dir_path, walk_options);
     defer {
         for (slots) |*slot| slot.arena.deinit();
         gpa.free(slots);
@@ -1219,7 +1219,7 @@ fn scanFs(
         t.layers_ns = lap(io, &last);
     }
 
-    var result = try z2.scanner.mergeAndScan(arena, gpa, io, slots, options, timings, last);
+    var result = try swivy.scanner.mergeAndScan(arena, gpa, io, slots, options, timings, last);
     if (result.timings) |*t| t.alloc_bytes = counter.bytes;
     return result;
 }
@@ -1233,7 +1233,7 @@ fn scanFs(
 /// a scratch directory under `/tmp` — the same "hand-rolled scratch path
 /// under the system temp directory, cleaned up when done" idiom
 /// `runScan`'s own `--from docker` export already uses for its `docker
-/// save` destination (`/tmp/z2-<sanitized-ref>.tar`) — then walked and
+/// save` destination (`/tmp/swivy-<sanitized-ref>.tar`) — then walked and
 /// deleted the same way.
 fn scanRepo(
     result_arena: std.mem.Allocator,
@@ -1241,8 +1241,8 @@ fn scanRepo(
     io: Io,
     target: []const u8,
     parallel: ?usize,
-    options: z2.scanner.Options,
-) !struct { result: z2.scanner.ScanResult, commit: ?[]const u8 } {
+    options: swivy.scanner.Options,
+) !struct { result: swivy.scanner.ScanResult, commit: ?[]const u8 } {
     var scratch_dir: ?[]const u8 = null;
     defer if (scratch_dir) |dir| {
         Io.Dir.cwd().deleteTree(io, dir) catch |err| {
@@ -1251,7 +1251,7 @@ fn scanRepo(
     };
 
     const repo_path = if (looksLikeGitUrl(target)) blk: {
-        const dir = try std.fmt.allocPrint(result_arena, "/tmp/z2-repo-{d}-{d}", .{
+        const dir = try std.fmt.allocPrint(result_arena, "/tmp/swivy-repo-{d}-{d}", .{
             std.os.linux.getpid(),
             std.Thread.getCurrentId(),
         });
@@ -1354,18 +1354,18 @@ fn parsePlatform(s: []const u8) ?zocker.registry.Platform {
 }
 
 /// Parses `--scanners`' comma-separated value ("os", "npm,pypi", ...) into a
-/// `z2.metadatasink.Scanners` set (spec 005 T003). An empty value or an
+/// `swivy.metadatasink.Scanners` set (spec 005 T003). An empty value or an
 /// unrecognised token is `error.UnknownScanner`. `--scanners os` naming only
 /// `os` yields a set with no language scanner in it, which is exactly what
 /// `metadatasink.Scanner`'s doc comment says disables language-ecosystem
 /// classification entirely while leaving OS package detection untouched.
-fn parseScanners(value: []const u8) !z2.metadatasink.Scanners {
-    var set: z2.metadatasink.Scanners = .initEmpty();
+fn parseScanners(value: []const u8) !swivy.metadatasink.Scanners {
+    var set: swivy.metadatasink.Scanners = .initEmpty();
     var it = std.mem.splitScalar(u8, value, ',');
     var any = false;
     while (it.next()) |tok| {
         if (tok.len == 0) continue;
-        const scanner = std.meta.stringToEnum(z2.metadatasink.Scanner, tok) orelse return error.UnknownScanner;
+        const scanner = std.meta.stringToEnum(swivy.metadatasink.Scanner, tok) orelse return error.UnknownScanner;
         set.insert(scanner);
         any = true;
     }
@@ -1375,7 +1375,7 @@ fn parseScanners(value: []const u8) !z2.metadatasink.Scanners {
 
 /// Splits a comma-separated `--skip-dirs`/`--skip-files` value into an
 /// arena-owned slice of non-empty entries, in argument order, for
-/// `z2.scanner.Options.skip_dirs`/`.skip_files`.
+/// `swivy.scanner.Options.skip_dirs`/`.skip_files`.
 fn splitList(arena: std.mem.Allocator, value: []const u8) ![]const []const u8 {
     var list: std.ArrayList([]const u8) = .empty;
     var it = std.mem.splitScalar(u8, value, ',');
@@ -1402,7 +1402,7 @@ fn lap(io: Io, last: *Io.Timestamp) u64 {
 /// Prints the `--timings` breakdown to stderr: one line per stage with wall
 /// time in milliseconds (one decimal), the number of concurrent tasks the
 /// stage spawned ("-" for serial stages), and the bytes it processed.
-fn printTimings(t: z2.scanner.Timings, report_ns: u64) void {
+fn printTimings(t: swivy.scanner.Timings, report_ns: u64) void {
     const total_ns = t.manifest_ns + t.layers_ns + t.inventory_ns + t.match_ns + report_ns;
     std.debug.print("timings:\n  {s:<10} {s:>10} {s:>6} {s:>12}\n", .{ "stage", "ms", "tasks", "bytes" });
     printStage("manifest", t.manifest_ns, null, null);
@@ -1432,11 +1432,11 @@ fn printStage(name: []const u8, ns: u64, tasks: ?usize, bytes: ?u64) void {
 }
 
 const cache_usage =
-    \\usage: z2 cache gc [--cache-dir <dir>] [--max-size-mb <n>]
+    \\usage: swivy cache gc [--cache-dir <dir>] [--max-size-mb <n>]
     \\
 ;
 
-/// `z2 cache <subcommand> [args...]` — today just `gc`, kept as its own
+/// `swivy cache <subcommand> [args...]` — today just `gc`, kept as its own
 /// tiny command tree (like `db`) rather than a `scan` flag, since it needs
 /// no scan target. Returns the process exit code; `error.Usage` after
 /// printing a message is `main`'s cue to exit 64, same as `db`.
@@ -1470,10 +1470,10 @@ fn runCacheCli(
         }
     }
 
-    const cache_dir = cache_dir_flag orelse z2.layercache.resolveLayersDir(arena, environ_map) catch
+    const cache_dir = cache_dir_flag orelse swivy.layercache.resolveLayersDir(arena, environ_map) catch
         return fail("--cache-dir not given and no cache directory could be resolved (set XDG_CACHE_HOME or HOME)\n", .{});
 
-    const result = try z2.layercache.gc(arena, io, cache_dir, max_size_mb * 1024 * 1024);
+    const result = try swivy.layercache.gc(arena, io, cache_dir, max_size_mb * 1024 * 1024);
     try stdout.print(
         "removed {d} file(s) ({d:.1} MiB), {d} file(s) remain ({d:.1} MiB)\n",
         .{
@@ -1506,7 +1506,7 @@ fn sanitize(arena: std.mem.Allocator, ref: []const u8) ![]u8 {
 }
 
 test {
-    _ = z2;
+    _ = swivy;
 }
 
 test "runCacheCli gc: evicts down to --max-size-mb and reports the result on stdout" {
@@ -1523,12 +1523,12 @@ test "runCacheCli gc: evicts down to --max-size-mb and reports the result on std
     defer tmp.cleanup();
     const cache_dir = try tmp.dir.realPathFileAlloc(io, ".", arena);
 
-    var slot: z2.metadatasink.LayerSlot = .{};
+    var slot: swivy.metadatasink.LayerSlot = .{};
     slot.os_release_data = "ID=alpine\n";
     var scratch_state: std.heap.ArenaAllocator = .init(a);
     defer scratch_state.deinit();
-    try z2.layercache.write(io, cache_dir, "sha256:" ++ "01" ** 32, &slot, scratch_state.allocator());
-    try z2.layercache.write(io, cache_dir, "sha256:" ++ "02" ** 32, &slot, scratch_state.allocator());
+    try swivy.layercache.write(io, cache_dir, "sha256:" ++ "01" ** 32, &slot, scratch_state.allocator());
+    try swivy.layercache.write(io, cache_dir, "sha256:" ++ "02" ** 32, &slot, scratch_state.allocator());
 
     var env: std.process.Environ.Map = .init(a);
     defer env.deinit();
@@ -1536,7 +1536,7 @@ test "runCacheCli gc: evicts down to --max-size-mb and reports the result on std
     var out_buf: [512]u8 = undefined;
     var out: Io.Writer = .fixed(&out_buf);
     const args = [_][:0]const u8{
-        "z2", "cache", "gc", "--cache-dir", cache_dir, "--max-size-mb", "0",
+        "swivy", "cache", "gc", "--cache-dir", cache_dir, "--max-size-mb", "0",
     };
     const code = try runCacheCli(arena, io, &args, &env, &out);
     try testing.expectEqual(@as(u8, 0), code);
@@ -1558,7 +1558,7 @@ test "runCacheCli: unknown subcommand is error.Usage" {
 
     var out_buf: [64]u8 = undefined;
     var out: Io.Writer = .fixed(&out_buf);
-    const args = [_][:0]const u8{ "z2", "cache", "bogus" };
+    const args = [_][:0]const u8{ "swivy", "cache", "bogus" };
     try testing.expectError(error.Usage, runCacheCli(arena_state.allocator(), io, &args, &env, &out));
 }
 
@@ -1574,7 +1574,7 @@ test "runCacheCli: unknown subcommand is error.Usage" {
 const testing = std.testing;
 
 /// The image config blob every fixture below serves; its content never
-/// matters to a scan (z2 doesn't read it), only that a well-formed blob and
+/// matters to a scan (swivy doesn't read it), only that a well-formed blob and
 /// digest exist for the manifest to reference.
 const registry_config_json = "{\"architecture\":\"amd64\",\"os\":\"linux\",\"config\":{\"Cmd\":[\"/bin/sh\"]}}";
 
@@ -1653,7 +1653,7 @@ fn buildRegistryFixture(a: std.mem.Allocator, io: Io, served_layer_digest: ?[]co
     };
 }
 
-fn expectRegistryScanMatchesTarball(result: z2.scanner.ScanResult, tar_result: z2.scanner.ScanResult) !void {
+fn expectRegistryScanMatchesTarball(result: swivy.scanner.ScanResult, tar_result: swivy.scanner.ScanResult) !void {
     try testing.expectEqual(tar_result.layers_scanned, result.layers_scanned);
     try testing.expectEqual(tar_result.packages.len, result.packages.len);
     try testing.expect(result.os_release != null);
@@ -1707,7 +1707,7 @@ test "scanRegistry: anonymous pull matches the tarball scan" {
     var result_arena_state: std.heap.ArenaAllocator = .init(a);
     defer result_arena_state.deinit();
     const result = try scanRegistry(result_arena_state.allocator(), a, io, image, .{}, null, null, null, .{ .offline = true, .timings = true });
-    const tar_result = try z2.scanner.scanImageTar(result_arena_state.allocator(), a, io, "testdata/alpine/image.tar", .{ .offline = true, .timings = true });
+    const tar_result = try swivy.scanner.scanImageTar(result_arena_state.allocator(), a, io, "testdata/alpine/image.tar", .{ .offline = true, .timings = true });
 
     try expectRegistryScanMatchesTarball(result, tar_result);
     try testing.expect(reg.err == null);
@@ -1718,7 +1718,7 @@ test "scanRegistry: anonymous pull matches the tarball scan" {
     try testing.expectEqual(@as(?u64, null), tar_result.timings.?.bytes_downloaded);
 }
 
-test "scanRegistry: Z2_REGISTRY_TOKEN-style bearer pull succeeds" {
+test "scanRegistry: SWIVY_REGISTRY_TOKEN-style bearer pull succeeds" {
     const a = testing.allocator;
     var threaded: std.Io.Threaded = .init(a, .{});
     defer threaded.deinit();
@@ -1758,14 +1758,14 @@ test "scanRegistry: Z2_REGISTRY_TOKEN-style bearer pull succeeds" {
 
     var result_arena_state: std.heap.ArenaAllocator = .init(a);
     defer result_arena_state.deinit();
-    // `main()` reads Z2_REGISTRY_TOKEN into exactly this parameter before
+    // `main()` reads SWIVY_REGISTRY_TOKEN into exactly this parameter before
     // calling scanRegistry — passing the token straight in here exercises
     // the same `bearer_token` plumbing without needing a real process
     // environment. A pre-supplied bearer token skips the challenge flow
     // entirely (Session.init marks itself already-`challenged`), so this
     // also proves the very first request succeeds carrying it.
     const result = try scanRegistry(result_arena_state.allocator(), a, io, image, .{}, null, zocker.registry.TestRegistry.token, null, .{ .offline = true });
-    const tar_result = try z2.scanner.scanImageTar(result_arena_state.allocator(), a, io, "testdata/alpine/image.tar", .{ .offline = true });
+    const tar_result = try swivy.scanner.scanImageTar(result_arena_state.allocator(), a, io, "testdata/alpine/image.tar", .{ .offline = true });
 
     try expectRegistryScanMatchesTarball(result, tar_result);
     try testing.expect(reg.err == null);
@@ -1818,7 +1818,7 @@ test "scanRegistry: a digest-mismatched layer surfaces as a named scan error, no
     try testing.expect(reg.err == null);
 }
 
-test "scanRegistry: a schema1 manifest produces a clear, recognizable z2 error" {
+test "scanRegistry: a schema1 manifest produces a clear, recognizable swivy error" {
     const a = testing.allocator;
     var threaded: std.Io.Threaded = .init(a, .{});
     defer threaded.deinit();
@@ -1911,7 +1911,7 @@ test "scanRegistry: a second scan of a cached image downloads no layer bytes and
 
     var result_arena_state: std.heap.ArenaAllocator = .init(a);
     defer result_arena_state.deinit();
-    const options: z2.scanner.Options = .{ .offline = true, .timings = true, .cache_dir = cache_dir };
+    const options: swivy.scanner.Options = .{ .offline = true, .timings = true, .cache_dir = cache_dir };
 
     // Cold: the layer is fetched, walked, and written back to the cache.
     const first = try scanRegistry(result_arena_state.allocator(), a, io, image, .{}, null, null, null, options);
@@ -1981,7 +1981,7 @@ test "scanRegistry: a 429 on the layer blob is retried with backoff and the scan
     var result_arena_state: std.heap.ArenaAllocator = .init(a);
     defer result_arena_state.deinit();
     const result = try scanRegistry(result_arena_state.allocator(), a, io, image, .{}, null, null, null, .{ .offline = true, .timings = true });
-    const tar_result = try z2.scanner.scanImageTar(result_arena_state.allocator(), a, io, "testdata/alpine/image.tar", .{ .offline = true });
+    const tar_result = try swivy.scanner.scanImageTar(result_arena_state.allocator(), a, io, "testdata/alpine/image.tar", .{ .offline = true });
 
     try expectRegistryScanMatchesTarball(result, tar_result);
     // Exactly one 429 was handed out, and the successful attempt's bytes
@@ -2017,7 +2017,7 @@ test "scanRegistry: a 429 on the manifest is retried with backoff and the scan s
     var result_arena_state: std.heap.ArenaAllocator = .init(a);
     defer result_arena_state.deinit();
     const result = try scanRegistry(result_arena_state.allocator(), a, io, image, .{}, null, null, null, .{ .offline = true });
-    const tar_result = try z2.scanner.scanImageTar(result_arena_state.allocator(), a, io, "testdata/alpine/image.tar", .{ .offline = true });
+    const tar_result = try swivy.scanner.scanImageTar(result_arena_state.allocator(), a, io, "testdata/alpine/image.tar", .{ .offline = true });
 
     try expectRegistryScanMatchesTarball(result, tar_result);
     try testing.expectEqual(@as(usize, 1), reg.throttled.load(.monotonic));
@@ -2088,7 +2088,7 @@ test "parsePlatform" {
 test "parseScanners" {
     // Default-equivalent: every scanner named explicitly.
     const all = try parseScanners("os,npm,pypi,go,maven,rubygems,cargo");
-    try std.testing.expect(all.eql(z2.metadatasink.Scanners.initFull()));
+    try std.testing.expect(all.eql(swivy.metadatasink.Scanners.initFull()));
 
     // "os" alone disables every language scanner but keeps parsing valid.
     const os_only = try parseScanners("os");
@@ -2151,7 +2151,7 @@ test "looksLikeGitUrl recognises scheme prefixes, scp-like shorthand and .git, n
 /// comment) into a real temporary directory, returning its real absolute
 /// path — the fixture both parity tests below scan with `scanFs`.
 fn extractAlpineLayerToTmp(gpa: std.mem.Allocator, io: Io, tmp: *std.testing.TmpDir) ![]const u8 {
-    const layer_bytes = (try z2.image.readFileFromTar(gpa, io, "testdata/alpine/image.tar", "layer0/layer.tar")).?;
+    const layer_bytes = (try swivy.image.readFileFromTar(gpa, io, "testdata/alpine/image.tar", "layer0/layer.tar")).?;
     defer gpa.free(layer_bytes);
 
     var reader: Io.Reader = .fixed(layer_bytes);
@@ -2178,7 +2178,7 @@ test "scanFs on the extracted alpine fixture matches scanImageTar on the tarball
     defer a.free(root_path);
 
     const fs_result = try scanFs(arena, a, io, root_path, null, .{ .offline = true });
-    const tar_result = try z2.scanner.scanImageTar(arena, a, io, "testdata/alpine/image.tar", .{ .offline = true });
+    const tar_result = try swivy.scanner.scanImageTar(arena, a, io, "testdata/alpine/image.tar", .{ .offline = true });
 
     // Identical inventory and OS release — the literal SC-001 parity bar
     // (target-kind/path metadata is `main.zig`'s own concern, not
@@ -2258,8 +2258,8 @@ test "scanRepo on a local git working tree records the same commit git rev-parse
     // same assumption `image.zig`'s `docker save` tests make about
     // `docker`; it touches no network, only a fixture-local repo).
     try runGit(a, io, repo_path, &.{ "init", "-q" });
-    try runGit(a, io, repo_path, &.{ "config", "user.email", "z2@example.com" });
-    try runGit(a, io, repo_path, &.{ "config", "user.name", "z2 test" });
+    try runGit(a, io, repo_path, &.{ "config", "user.email", "swivy@example.com" });
+    try runGit(a, io, repo_path, &.{ "config", "user.name", "swivy test" });
     try runGit(a, io, repo_path, &.{ "add", "requirements.txt" });
     try runGit(a, io, repo_path, &.{ "commit", "-q", "-m", "initial" });
 
@@ -2283,11 +2283,11 @@ test "scanRepo on a file:// URL clones, records the right commit, and cleans up 
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    // A real source repo, one commit, outside z2's own working tree (same
+    // A real source repo, one commit, outside swivy's own working tree (same
     // `/tmp` scratch idiom as the sibling non-git test below, and for the
     // same reason: `git -C <dir> rev-parse HEAD` must not walk up into
-    // z2's own repository).
-    const src_path = try std.fmt.allocPrint(a, "/tmp/z2-test-repo-url-src-{d}-{d}", .{
+    // swivy's own repository).
+    const src_path = try std.fmt.allocPrint(a, "/tmp/swivy-test-repo-url-src-{d}-{d}", .{
         std.os.linux.getpid(),
         std.Thread.getCurrentId(),
     });
@@ -2300,8 +2300,8 @@ test "scanRepo on a file:// URL clones, records the right commit, and cleans up 
         try dir.writeFile(io, .{ .sub_path = "requirements.txt", .data = "flask==2.0.0\n" });
     }
     try runGit(a, io, src_path, &.{ "init", "-q" });
-    try runGit(a, io, src_path, &.{ "config", "user.email", "z2@example.com" });
-    try runGit(a, io, src_path, &.{ "config", "user.name", "z2 test" });
+    try runGit(a, io, src_path, &.{ "config", "user.email", "swivy@example.com" });
+    try runGit(a, io, src_path, &.{ "config", "user.name", "swivy test" });
     try runGit(a, io, src_path, &.{ "add", "requirements.txt" });
     try runGit(a, io, src_path, &.{ "commit", "-q", "-m", "initial" });
     const expected_commit = try gitRevParseHead(arena, io, src_path);
@@ -2325,7 +2325,7 @@ test "scanRepo on a file:// URL clones, records the right commit, and cleans up 
     // directly, not via a spawned task) must be gone once `scanRepo` has
     // returned: cleanup is a `defer` inside `scanRepo` itself, not
     // something the caller has to remember to do.
-    const scratch_dir = try std.fmt.allocPrint(arena, "/tmp/z2-repo-{d}-{d}", .{
+    const scratch_dir = try std.fmt.allocPrint(arena, "/tmp/swivy-repo-{d}-{d}", .{
         std.os.linux.getpid(),
         std.Thread.getCurrentId(),
     });
@@ -2343,12 +2343,12 @@ test "scanRepo on a plain (non-git) directory records no commit rather than fail
     const arena = arena_state.allocator();
 
     // Deliberately *not* `testing.tmpDir` (which lands under this repo's
-    // own `.zig-cache/tmp/`, itself inside z2's git working tree — `git -C
-    // <dir> rev-parse HEAD` would then walk up and find *z2's own* commit,
+    // own `.zig-cache/tmp/`, itself inside swivy's git working tree — `git -C
+    // <dir> rev-parse HEAD` would then walk up and find *swivy's own* commit,
     // defeating the point of this test): a scratch directory straight
     // under `/tmp`, the same "outside any repo" idiom this file's own
     // `--from docker`/`--repo <url>` scratch paths already rely on.
-    const repo_path = try std.fmt.allocPrint(a, "/tmp/z2-test-nogit-{d}-{d}", .{
+    const repo_path = try std.fmt.allocPrint(a, "/tmp/swivy-test-nogit-{d}-{d}", .{
         std.os.linux.getpid(),
         std.Thread.getCurrentId(),
     });

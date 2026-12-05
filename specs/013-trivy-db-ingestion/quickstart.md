@@ -18,17 +18,17 @@
 
 ## Real-artifact check (opt-in, network-gated, mirrors `bench-live`)
 ```sh
-zig build trivydb-live -Doptimize=ReleaseFast -- --db-dir /tmp/z2-trivydb-check
+zig build trivydb-live -Doptimize=ReleaseFast -- --db-dir /tmp/swivy-trivydb-check
 ```
 Fetches the real `ghcr.io/aquasecurity/trivy-db:2`, ingests it, and
-asserts: `z2 db verify` passes; `z2 db status --ecosystems` shows nonzero
+asserts: `swivy db verify` passes; `swivy db status --ecosystems` shows nonzero
 counts for at least `Red Hat` and `wolfi`; ingestion completes within the
 peak-RSS budget from plan.md's Constraints.
 
 ## End-to-end parity re-check
 ```sh
 just parity-db                                   # existing OSV.dev-only db, for comparison
-zig-out/bin/z2 db update --db-dir bench/parity/db --source both --ecosystems "Alpine,Debian,Ubuntu,Red Hat,npm,PyPI,Maven,RubyGems,Go,crates.io"
+zig-out/bin/swivy db update --db-dir bench/parity/db --source both --ecosystems "Alpine,Debian,Ubuntu,Red Hat,npm,PyPI,Maven,RubyGems,Go,crates.io"
 just parity-check
 ```
 Expected: 0 unexplained differences (SC-002/FR-008), and the wave-7

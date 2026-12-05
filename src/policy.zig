@@ -1,5 +1,5 @@
 //! Policy filters over reported findings (spec 006, User Story 2):
-//! `--severity`, `--ignore-unfixed` and `.z2ignore`-file suppression.
+//! `--severity`, `--ignore-unfixed` and `.swivyignore`-file suppression.
 //!
 //! Every function here is a pure transformation over `[]const
 //! types.Finding` (Constitution VI: a plain function over an
@@ -22,7 +22,7 @@ const types = @import("types.zig");
 /// exact type from another file.
 pub const SeverityClass = std.meta.fieldInfo(types.Vulnerability, .severity_class).type;
 
-/// One parsed `.z2ignore` line: `<id> [expiry=YYYY-MM-DD] [reason=...]`.
+/// One parsed `.swivyignore` line: `<id> [expiry=YYYY-MM-DD] [reason=...]`.
 pub const IgnoreRule = struct {
     id: []const u8,
     /// `"YYYY-MM-DD"`, or `null` for a rule that never expires.
@@ -170,7 +170,7 @@ pub fn filterIgnoreUnfixed(gpa: std.mem.Allocator, findings: []const types.Findi
     return out.toOwnedSlice(gpa);
 }
 
-/// Parses a `.z2ignore` file's bytes into rules, one per non-blank,
+/// Parses a `.swivyignore` file's bytes into rules, one per non-blank,
 /// non-comment line: `<id> [expiry=YYYY-MM-DD] [reason=...]` — the id is
 /// the first whitespace-delimited token; `expiry=` and `reason=` are
 /// optional, order-independent `key=value` tokens after it, except that
@@ -248,7 +248,7 @@ fn isExpired(rule: IgnoreRule, today: []const u8) bool {
     return std.mem.order(u8, expiry, today) == .lt;
 }
 
-/// Applies `.z2ignore` rules to `findings`. A `Finding` moves to
+/// Applies `.swivyignore` rules to `findings`. A `Finding` moves to
 /// `ignored` (one `IgnoredFinding` per vuln, see that type's doc comment)
 /// and out of `kept` only when *every one* of its vulnerabilities matches
 /// some rule (`matchRuleIndex`) that is not expired (`isExpired`) as of

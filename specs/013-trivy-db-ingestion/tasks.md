@@ -65,12 +65,12 @@ against the fixture before any ingestion-mapping work begins.
 
 ## Phase 3: User Story 1 - Ingest trivy-db into a local database (Priority: P1) 🎯 MVP
 
-**Goal**: `z2 db update --source trivy-db` produces a real, verifiable
+**Goal**: `swivy db update --source trivy-db` produces a real, verifiable
 local database from the real trivy-db artifact, closing the wave-7 UBI9
 unfixed-Red-Hat-CVE parity gap.
 
-**Independent Test**: `z2 db update --source trivy-db`, `z2 db verify`
-passes, `z2 db status` shows nonzero Red Hat/wolfi advisory counts, a
+**Independent Test**: `swivy db update --source trivy-db`, `swivy db verify`
+passes, `swivy db status` shows nonzero Red Hat/wolfi advisory counts, a
 UBI9 scan now surfaces the previously-unexplained findings.
 
 ### Tests for User Story 1
@@ -165,7 +165,7 @@ metadata carries `data-source` attribution.
   `format.zig`'s review finds otherwise) so a finding can be traced to
   its originating trivy-db feed.
 - [x] T019 [US3] Surface trivy-db's `metadata.json`
-  (`Version`/`UpdatedAt`/`NextUpdate`) in `z2 db status`'s output, per
+  (`Version`/`UpdatedAt`/`NextUpdate`) in `swivy db status`'s output, per
   contracts/cli.md's `trivy_db` object (present only when the current
   generation includes trivy-db data).
 

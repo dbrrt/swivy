@@ -21,8 +21,8 @@ const types = @import("../types.zig");
 /// The public SARIF 2.1.0 schema, as `$schema`.
 pub const schema_uri = "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json";
 pub const sarif_version = "2.1.0";
-pub const tool_name = "z2";
-pub const information_uri = "https://github.com/authdog-labs/z2";
+pub const tool_name = "swivy";
+pub const information_uri = "https://github.com/dbrrt/swivy";
 
 /// SARIF `result.level`, derived from `Vulnerability.severity_class`
 /// (spec 006 T009 instructions): critical/high map to "error" (fails a
@@ -51,7 +51,7 @@ fn lessThanId(_: void, a: []const u8, b: []const u8) bool {
 /// with `findings.len == 0` (empty `rules`/`results` arrays, still a
 /// structurally valid document).
 ///
-/// `tool_version` is the z2 build/release version string (there is no
+/// `tool_version` is the swivy build/release version string (there is no
 /// version constant in this module to avoid a second source of truth —
 /// the caller, e.g. `report.zig`/`main.zig`, already has one via
 /// `build.zig.zon`'s `.version` or the CLI's own `--version` plumbing).
@@ -230,7 +230,7 @@ test "write: required top-level SARIF fields are present with the right types" {
     const run0 = runs.items[0].object;
     const driver = run0.get("tool").?.object.get("driver").?.object;
     try std.testing.expect(driver.get("name").? == .string);
-    try std.testing.expectEqualStrings("z2", driver.get("name").?.string);
+    try std.testing.expectEqualStrings("swivy", driver.get("name").?.string);
     try std.testing.expect(driver.get("rules").? == .array);
     try std.testing.expect(run0.get("results").? == .array);
 }

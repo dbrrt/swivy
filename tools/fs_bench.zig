@@ -9,7 +9,7 @@
 //! path-check to skip, plus a sprinkling of real `package-lock.json`
 //! manifests so classification isn't trivially free, see `genSubtree`'s doc
 //! comment), then walks it with `src/fswalk.zig`'s real `walkTree` — the
-//! exact entry point `z2 scan --fs` drives, same `MetadataSink`
+//! exact entry point `swivy scan --fs` drives, same `MetadataSink`
 //! classifiers, no shortcut — in a freshly spawned **child process**, so
 //! its peak RSS (via the child's `rusage`, mirroring `bench/main.zig`'s and
 //! `tools/synth_corpus_bench.zig`'s own `runMeasured`/`rusageOf`/
@@ -30,8 +30,8 @@
 //!                   root's immediate children) and the walk itself
 //!                   (default 8, spec 009 SC-002's own figure)
 //!   --dir <path>    where to build the tree (default
-//!                   /tmp/z2-fs-bench-<pid>, matching `main.zig`'s own
-//!                   `/tmp/z2-repo-<pid>-<tid>` scratch-directory idiom;
+//!                   /tmp/swivy-fs-bench-<pid>, matching `main.zig`'s own
+//!                   `/tmp/swivy-repo-<pid>-<tid>` scratch-directory idiom;
 //!                   removed afterward)
 //!   --keep          don't delete --dir when done (inspect the tree)
 //!
@@ -42,7 +42,7 @@
 const std = @import("std");
 const Io = std.Io;
 const builtin = @import("builtin");
-const z2 = @import("z2");
+const swivy = @import("swivy");
 
 const usage =
     \\usage: fs-bench [--files <n>] [--parallel <n>] [--dir <path>] [--keep]
@@ -51,7 +51,7 @@ const usage =
     \\  --parallel <n>  concurrent shard tasks for generation and the walk
     \\                  (default 8)
     \\  --dir <path>    directory to build the synthetic tree in (default
-    \\                  /tmp/z2-fs-bench-<pid>, removed afterward)
+    \\                  /tmp/swivy-fs-bench-<pid>, removed afterward)
     \\  --keep          don't delete --dir when done
     \\  --help          this text
     \\
@@ -126,7 +126,7 @@ pub fn main(init: std.process.Init) !void {
 // ---------------------------------------------------------------------
 
 fn runParent(arena: std.mem.Allocator, io: Io, opts: Options) !u8 {
-    const dir_path = opts.dir orelse try std.fmt.allocPrint(arena, "/tmp/z2-fs-bench-{d}", .{std.os.linux.getpid()});
+    const dir_path = opts.dir orelse try std.fmt.allocPrint(arena, "/tmp/swivy-fs-bench-{d}", .{std.os.linux.getpid()});
 
     std.debug.print(
         "fs-bench: generating ~{d} files under {s} ({d}-way parallel, {d}-deep x{d}-branch inner tree per shard)...\n",
@@ -344,18 +344,18 @@ fn placeFiles(io: Io, dir: Io.Dir, count: usize, top_index: usize, local_counter
 // Walk child role: only this part is measured against SC-002.
 // ---------------------------------------------------------------------
 
-/// Runs the real `fswalk.walkTree` — the exact function `z2 scan --fs`
+/// Runs the real `fswalk.walkTree` — the exact function `swivy scan --fs`
 /// calls — against the pre-built tree and reports its own wall time
 /// (`walk_ns=`, parsed by the parent) on stdout. Uses
 /// `std.heap.smp_allocator`, not `std.process.Init.gpa`, because
 /// `walkTree` spawns concurrent shard tasks that each build their own
 /// arena from the allocator handed to it (Constitution II) — the same
 /// requirement `src/main.zig`'s own `main` documents for exactly this
-/// reason, and the same allocator a real `z2 scan --fs` invocation uses.
+/// reason, and the same allocator a real `swivy scan --fs` invocation uses.
 fn runWalkChild(io: Io, dir_path: []const u8, parallel: usize) u8 {
     const gpa = std.heap.smp_allocator;
     const start = Io.Clock.awake.now(io);
-    const slots = z2.fswalk.walkTree(gpa, io, dir_path, .{ .parallel = parallel }) catch |err| {
+    const slots = swivy.fswalk.walkTree(gpa, io, dir_path, .{ .parallel = parallel }) catch |err| {
         std.debug.print("walk: failed: {t}\n", .{err});
         return 1;
     };

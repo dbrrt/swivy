@@ -4,18 +4,18 @@
 //!
 //! `zig build trivydb-live` (never `zig build test`/`just ci` — mirrors
 //! `verify-online`'s own split in `build.zig`'s doc comment): drives the
-//! built `z2` binary through its own CLI exactly the way a human operator
+//! built `swivy` binary through its own CLI exactly the way a human operator
 //! would (same child-process-and-capture plumbing `verify_online.zig`
 //! already uses, copied here rather than shared, matching that file's own
 //! "so this tool always exercises exactly what a real ... CLI invocation
 //! would do" independence rationale):
 //!
-//!   1. `z2 db update --db-dir <dir> --source trivy-db` — a real fetch +
+//!   1. `swivy db update --db-dir <dir> --source trivy-db` — a real fetch +
 //!      full ingest of the real trivy-db artifact (~1.4 GB uncompressed,
 //!      plan.md's Constraints).
-//!   2. `z2 db verify --db-dir <dir>` — byte-level self-check of the
+//!   2. `swivy db verify --db-dir <dir>` — byte-level self-check of the
 //!      generation `db update` just published.
-//!   3. `z2 db status --db-dir <dir> --ecosystems` — asserts at least one
+//!   3. `swivy db status --db-dir <dir> --ecosystems` — asserts at least one
 //!      of `"Red Hat"`/`"wolfi"` (real distro bucket names this wave
 //!      confirmed against the real artifact, spec.md/research.md) shows a
 //!      nonzero advisory count.
@@ -25,12 +25,12 @@
 //! (Constitution IV).
 //!
 //! Usage:
-//!   zig build trivydb-live -- [--z2 <path>] [--db-dir <dir>]
+//!   zig build trivydb-live -- [--swivy <path>] [--db-dir <dir>]
 //!
 //! Exit codes: 0 `db update --source trivy-db` + `db verify` succeed and
 //! at least one of `"Red Hat"`/`"wolfi"` has a nonzero advisory count; 1
 //! both are present but zero (an unexpected real-artifact regression); 2
-//! an infrastructure failure (the `z2` binary is missing, `db
+//! an infrastructure failure (the `swivy` binary is missing, `db
 //! update`/`db verify` failed outright, or neither ecosystem name appears
 //! in `db status --ecosystems`'s output at all — a schema-drift signal
 //! distinct from "present but empty").
@@ -39,17 +39,17 @@ const std = @import("std");
 const Io = std.Io;
 
 const usage =
-    \\usage: trivydb-live [--z2 <path>] [--db-dir <dir>]
+    \\usage: trivydb-live [--swivy <path>] [--db-dir <dir>]
     \\
-    \\  --z2 <path>     z2 binary to drive (default: zig-out/bin/z2)
+    \\  --swivy <path>  swivy binary to drive (default: zig-out/bin/swivy)
     \\  --db-dir <dir>  database directory `db update` builds into
     \\                  (default: .zig-cache/tmp/trivydb-live-db — a fresh
-    \\                  directory, never the real $XDG_CACHE_HOME/z2/db)
+    \\                  directory, never the real $XDG_CACHE_HOME/swivy/db)
     \\  --help          this text
     \\
 ;
 
-const default_z2 = "zig-out/bin/z2";
+const default_swivy = "zig-out/bin/swivy";
 const default_db_dir = ".zig-cache/tmp/trivydb-live-db";
 
 /// Real trivy-db top-level bucket names this wave confirmed against the
@@ -61,7 +61,7 @@ const default_db_dir = ".zig-cache/tmp/trivydb-live-db";
 const expect_nonzero_one_of = [_][]const u8{ "Red Hat", "wolfi" };
 
 const Options = struct {
-    z2: []const u8 = default_z2,
+    swivy: []const u8 = default_swivy,
     db_dir: []const u8 = default_db_dir,
 };
 
@@ -86,19 +86,19 @@ pub fn main(init: std.process.Init) !void {
 
     // Fail fast, clearly, if the binary this tool is supposed to drive
     // was never built (same rationale as `verify_online.zig`: this tool
-    // never builds `z2` itself; `zig build trivydb-live` depends on the
+    // never builds `swivy` itself; `zig build trivydb-live` depends on the
     // install step for exactly that reason, see build.zig).
-    Io.Dir.cwd().access(io, opts.z2, .{}) catch {
-        std.debug.print("z2 binary not found: {s} (run `zig build` first, or pass --z2)\n", .{opts.z2});
+    Io.Dir.cwd().access(io, opts.swivy, .{}) catch {
+        std.debug.print("swivy binary not found: {s} (run `zig build` first, or pass --swivy)\n", .{opts.swivy});
         std.process.exit(2);
     };
 
-    try stdout.print("trivydb-live: db-dir={s} z2={s}\n", .{ opts.db_dir, opts.z2 });
+    try stdout.print("trivydb-live: db-dir={s} swivy={s}\n", .{ opts.db_dir, opts.swivy });
     try stdout.flush();
 
     // --- Step 1: a real `db update --source trivy-db` -------------------
     {
-        const argv = [_][]const u8{ opts.z2, "db", "update", "--db-dir", opts.db_dir, "--source", "trivy-db", "--timings" };
+        const argv = [_][]const u8{ opts.swivy, "db", "update", "--db-dir", opts.db_dir, "--source", "trivy-db", "--timings" };
         const out = try runCapture(gpa, io, &argv);
         defer gpa.free(out.stdout);
         defer gpa.free(out.stderr);
@@ -118,7 +118,7 @@ pub fn main(init: std.process.Init) !void {
 
     // --- Step 2: `db verify` --------------------------------------------
     {
-        const argv = [_][]const u8{ opts.z2, "db", "verify", "--db-dir", opts.db_dir };
+        const argv = [_][]const u8{ opts.swivy, "db", "verify", "--db-dir", opts.db_dir };
         const out = try runCapture(gpa, io, &argv);
         defer gpa.free(out.stdout);
         defer gpa.free(out.stderr);
@@ -138,7 +138,7 @@ pub fn main(init: std.process.Init) !void {
 
     // --- Step 3: `db status --ecosystems`, real-count assertion ---------
     {
-        const argv = [_][]const u8{ opts.z2, "db", "status", "--db-dir", opts.db_dir, "--ecosystems" };
+        const argv = [_][]const u8{ opts.swivy, "db", "status", "--db-dir", opts.db_dir, "--ecosystems" };
         const out = try runCapture(gpa, io, &argv);
         defer gpa.free(out.stdout);
         defer gpa.free(out.stderr);
@@ -221,8 +221,8 @@ fn parseArgs(args: []const [:0]const u8) !Options {
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
-        if (std.mem.eql(u8, arg, "--z2")) {
-            opts.z2 = try nextArg(args, &i);
+        if (std.mem.eql(u8, arg, "--swivy")) {
+            opts.swivy = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--db-dir")) {
             opts.db_dir = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {

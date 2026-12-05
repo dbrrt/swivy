@@ -1,6 +1,6 @@
 const std = @import("std");
 // Zig 0.16 lets build.zig `@import` its own manifest, so `build.zig.zon`'s
-// `.version` is the single source of truth for `z2 --version` (spec 007
+// `.version` is the single source of truth for `swivy --version` (spec 007
 // T008, FR-005) — no second copy of the version string anywhere.
 const manifest = @import("build.zig.zon");
 
@@ -20,13 +20,13 @@ pub fn build(b: *std.Build) void {
     // between Debug, ReleaseSafe, ReleaseFast, and ReleaseSmall. Here we do not
     // set a preferred release mode, allowing the user to decide how to optimize.
     const optimize = b.standardOptimizeOption(.{});
-    // `-Dprofile` builds z2 in ReleaseFast but keeps symbols and frame
-    // pointers so `perf record` resolves z2 frames (spec 002, US4).
-    const profile = b.option(bool, "profile", "ReleaseFast z2 with symbols and frame pointers kept for perf") orelse false;
+    // `-Dprofile` builds swivy in ReleaseFast but keeps symbols and frame
+    // pointers so `perf record` resolves swivy frames (spec 002, US4).
+    const profile = b.option(bool, "profile", "ReleaseFast swivy with symbols and frame pointers kept for perf") orelse false;
     const exe_optimize: std.builtin.OptimizeMode = if (profile) .ReleaseFast else optimize;
 
-    // Version metadata (spec 007 T008, FR-005): `z2 --version` prints
-    // `z2 <version> (<sha>)`. The version is `build.zig.zon`'s `.version`
+    // Version metadata (spec 007 T008, FR-005): `swivy --version` prints
+    // `swivy <version> (<sha>)`. The version is `build.zig.zon`'s `.version`
     // (see `manifest` above); the SHA is `-Dgit_sha=<sha>` or, by default,
     // `git rev-parse --short HEAD` run once at configure time, falling back
     // to "unknown" when git or the repository is unavailable (a source
@@ -37,7 +37,7 @@ pub fn build(b: *std.Build) void {
     const git_sha = b.option(
         []const u8,
         "git_sha",
-        "Git short SHA embedded in `z2 --version` (default: `git rev-parse --short HEAD` at configure time, else \"unknown\")",
+        "Git short SHA embedded in `swivy --version` (default: `git rev-parse --short HEAD` at configure time, else \"unknown\")",
     ) orelse gitShortSha(b);
     const build_options = b.addOptions();
     build_options.addOption([]const u8, "version", manifest.version);
@@ -55,7 +55,7 @@ pub fn build(b: *std.Build) void {
     // to our consumers. We must give it a name because a Zig package can expose
     // multiple modules and consumers will need to be able to specify which
     // module they want to access.
-    const mod = b.addModule("z2", .{
+    const mod = b.addModule("swivy", .{
         // The root source file is the "entry point" of this module. Users of
         // this module will only be able to access public declarations contained
         // in this file, which means that if you have declarations that you
@@ -71,7 +71,7 @@ pub fn build(b: *std.Build) void {
     // Streaming registry acquisition (spec 003): zocker (`.path = "../zocker"`
     // in build.zig.zon) supplies registry pulls and tar streaming. Its
     // build.zig exposes its library surface as a module named "zocker" via
-    // `b.addModule("zocker", ...)` (src/lib.zig re-exports the pieces z2
+    // `b.addModule("zocker", ...)` (src/lib.zig re-exports the pieces swivy
     // uses: `registry`, `tarwalk`, `layer`, `pull_stream`).
     const zocker_dep = b.dependency("zocker", .{ .target = target, .optimize = optimize });
     mod.addImport("zocker", zocker_dep.module("zocker"));
@@ -93,7 +93,7 @@ pub fn build(b: *std.Build) void {
     // If neither case applies to you, feel free to delete the declaration you
     // don't need and to put everything under a single module.
     const exe = b.addExecutable(.{
-        .name = "z2",
+        .name = "swivy",
         .root_module = b.createModule(.{
             // b.createModule defines a new module just like b.addModule but,
             // unlike b.addModule, it does not expose the module to consumers of
@@ -110,20 +110,20 @@ pub fn build(b: *std.Build) void {
             // List of modules available for import in source files part of the
             // root module.
             .imports = &.{
-                // Here "z2" is the name you will use in your source code to
-                // import this module (e.g. `@import("z2")`). The name is
+                // Here "swivy" is the name you will use in your source code to
+                // import this module (e.g. `@import("swivy")`). The name is
                 // repeated because you are allowed to rename your imports, which
                 // can be extremely useful in case of collisions (which can happen
                 // importing modules from different packages).
-                .{ .name = "z2", .module = mod },
+                .{ .name = "swivy", .module = mod },
                 // main.zig drives `zocker.registry`/`zocker.pull_stream`
                 // directly (parsing `--platform`, building the sink_factory
                 // over the scan's LayerSlot array, calling `pullStream`), so
                 // the executable's root module needs its own import too —
-                // not just the `z2` library module's transitive one.
+                // not just the `swivy` library module's transitive one.
                 .{ .name = "zocker", .module = zocker_dep.module("zocker") },
                 // Generated at configure time (see `build_options` above):
-                // `version` and `git_sha` for `z2 --version`.
+                // `version` and `git_sha` for `swivy --version`.
                 .{ .name = "build_options", .module = build_options_mod },
             },
         }),
@@ -188,9 +188,9 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_exe_tests.step);
 
-    // Benchmark harness (spec 002): a separate executable that drives the z2
+    // Benchmark harness (spec 002): a separate executable that drives the swivy
     // binary through its CLI and JSON output. It deliberately does not import
-    // the `z2` module so measurements never depend on z2 internals.
+    // the `swivy` module so measurements never depend on swivy internals.
     const bench_exe = b.addExecutable(.{
         .name = "bench",
         .root_module = b.createModule(.{
@@ -202,7 +202,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(bench_exe);
 
     // `zig build bench -- <args>` runs the harness from the install prefix so
-    // the default `--z2 zig-out/bin/z2` points at the freshly built binary.
+    // the default `--swivy zig-out/bin/swivy` points at the freshly built binary.
     const bench_step = b.step("bench", "Run the benchmark harness (args after --)");
     const bench_cmd = b.addRunArtifact(bench_exe);
     bench_cmd.step.dependOn(b.getInstallStep());
@@ -220,15 +220,15 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_bench_tests.step);
 
     // Opt-in online verification (spec 004 T030, design.md §11 item 10,
-    // SC-004): a real `z2 db update` against live OSV.dev, `z2 db
+    // SC-004): a real `swivy db update` against live OSV.dev, `swivy db
     // verify`, and a local-vs-online findings parity check on the wave-1
     // reference images. Deliberately its own top-level step, never added
     // to `test_step`/`bench_step`: Constitution IV requires `zig build
     // test` to stay offline, and this tool needs real network access to
     // `https://api.osv.dev`. See `tools/verify_online.zig`'s doc comment
     // for the full protocol. Like `bench_exe` above, it only drives the
-    // installed `z2` binary through its CLI and JSON output, never the
-    // `z2` module, so it does not import `mod`.
+    // installed `swivy` binary through its CLI and JSON output, never the
+    // `swivy` module, so it does not import `mod`.
     const verify_online_exe = b.addExecutable(.{
         .name = "verify-online",
         .root_module = b.createModule(.{
@@ -251,15 +251,15 @@ pub fn build(b: *std.Build) void {
 
     // Opt-in real-artifact check for trivy-db ingestion (spec 013 T015,
     // quickstart.md's "Real-artifact check"): a real fetch + full ingest
-    // of `ghcr.io/aquasecurity/trivy-db:2`, `z2 db verify`, and an
-    // assertion that `z2 db status --ecosystems` reports a nonzero
+    // of `ghcr.io/aquasecurity/trivy-db:2`, `swivy db verify`, and an
+    // assertion that `swivy db status --ecosystems` reports a nonzero
     // advisory count for at least one of the real distro bucket names
     // OSV.dev has no equivalent for (`"Red Hat"`/`"wolfi"`). Mirrors
     // `verify-online`'s split exactly: its own top-level step, never
     // added to `test_step`/`bench_step` (Constitution IV — this needs
     // real network access to `ghcr.io`, ~1.4 GB uncompressed, plan.md's
-    // Constraints), and drives the installed `z2` binary through its CLI
-    // only, never the `z2` module, so it does not import `mod` either.
+    // Constraints), and drives the installed `swivy` binary through its CLI
+    // only, never the `swivy` module, so it does not import `mod` either.
     const trivydb_live_exe = b.addExecutable(.{
         .name = "trivydb-live",
         .root_module = b.createModule(.{
@@ -303,7 +303,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .imports = &.{
-                .{ .name = "z2", .module = mod },
+                .{ .name = "swivy", .module = mod },
             },
         }),
     });
@@ -322,7 +322,7 @@ pub fn build(b: *std.Build) void {
     // Opt-in synthetic 100k-advisory corpus generator + SC-001/002/003/005
     // validation harness (spec 004 T032, design.md §11 item 9): generates a
     // large synthetic OSV-shaped corpus, serves it from a loopback HTTP
-    // server (no live network), drives real `z2 db update` child processes
+    // server (no live network), drives real `swivy db update` child processes
     // at 1 core and N cores via `taskset`, and validates a real `db/match.zig`
     // in-process against the resulting database. Deliberately its own
     // top-level step, never added to `test_step`: it is slow by design (a
@@ -341,7 +341,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .imports = &.{
-                .{ .name = "z2", .module = mod },
+                .{ .name = "swivy", .module = mod },
             },
         }),
     });
@@ -366,7 +366,7 @@ pub fn build(b: *std.Build) void {
     // above: a 500k-file tree generation and walk is squarely outside
     // Constitution IV's "well under a minute" budget for `zig build test`.
     // Imports `mod` because it calls `fswalk.walkTree` directly (in its
-    // measured child-process role) rather than driving the `z2` CLI binary
+    // measured child-process role) rather than driving the `swivy` CLI binary
     // — see `tools/fs_bench.zig`'s own doc comment for the full protocol.
     const fs_bench_exe = b.addExecutable(.{
         .name = "fs-bench",
@@ -375,7 +375,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .imports = &.{
-                .{ .name = "z2", .module = mod },
+                .{ .name = "swivy", .module = mod },
             },
         }),
     });
@@ -393,10 +393,10 @@ pub fn build(b: *std.Build) void {
 
     // Trivy parity harness (spec 007 US1, T002-T005): `zig build parity --
     // <args>` pulls the pinned reference images (`bench/parity/images.json`)
-    // with Docker, scans each with Trivy and z2, and diffs inventories and
+    // with Docker, scans each with Trivy and swivy, and diffs inventories and
     // finding ids against `bench/parity/explained.json`. Like `bench_exe`
-    // it drives the installed `z2` binary through its CLI and JSON output;
-    // the `z2` module import is offered (not required) so the diff logic
+    // it drives the installed `swivy` binary through its CLI and JSON output;
+    // the `swivy` module import is offered (not required) so the diff logic
     // may reuse the library's own JSON/version helpers. Needs Docker,
     // Trivy and network, so the run step is opt-in and NOT part of
     // `test`/`ci` — only its offline unit tests on the recorded fixtures
@@ -408,7 +408,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .imports = &.{
-                .{ .name = "z2", .module = mod },
+                .{ .name = "swivy", .module = mod },
             },
         }),
     });
@@ -430,21 +430,21 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_parity_tests.step);
 
     // Release binaries (spec 007 T009, FR-006, SC-005): `zig build release`
-    // cross-compiles z2 in ReleaseFast, stripped, for each shipping target
-    // into `dist/<target>/z2` (git-ignored, written straight into the source
+    // cross-compiles swivy in ReleaseFast, stripped, for each shipping target
+    // into `dist/<target>/swivy` (git-ignored, written straight into the source
     // tree via `addUpdateSourceFiles` so the layout does not depend on
     // `--prefix`) and then writes `dist/SHA256SUMS` in `sha256sum -c`
-    // format (`<hex>  <target>/z2`, one line per binary, paths relative to
+    // format (`<hex>  <target>/swivy`, one line per binary, paths relative to
     // `dist/`). The optimize mode is fixed here on purpose: `-Doptimize`
     // must never be able to ship a Debug binary. The linux-musl targets link
     // no libc and are fully static ELF executables; aarch64-macos gets
     // Zig's bundled libSystem stubs and is "static" in the macOS sense
     // (no dylibs beyond the system one). Each target needs its own
-    // `zocker` dependency instance and `z2` library module because a
+    // `zocker` dependency instance and `swivy` library module because a
     // module's target is fixed at creation.
     const release_step = b.step(
         "release",
-        "Cross-compile stripped ReleaseFast z2 for x86_64-linux-musl, aarch64-linux-musl and aarch64-macos into dist/<target>/z2 and write dist/SHA256SUMS (spec 007 T009)",
+        "Cross-compile stripped ReleaseFast swivy for x86_64-linux-musl, aarch64-linux-musl and aarch64-macos into dist/<target>/swivy and write dist/SHA256SUMS (spec 007 T009)",
     );
     const release_sums = ReleaseSums.create(b);
     for (release_targets) |spec| {
@@ -459,20 +459,20 @@ pub fn build(b: *std.Build) void {
             },
         });
         const rel_exe = b.addExecutable(.{
-            .name = "z2",
+            .name = "swivy",
             .root_module = b.createModule(.{
                 .root_source_file = b.path("src/main.zig"),
                 .target = rt,
                 .optimize = .ReleaseFast,
                 .strip = true,
                 .imports = &.{
-                    .{ .name = "z2", .module = rel_lib },
+                    .{ .name = "swivy", .module = rel_lib },
                     .{ .name = "zocker", .module = rel_zocker.module("zocker") },
                     .{ .name = "build_options", .module = build_options_mod },
                 },
             }),
         });
-        const rel_path = b.fmt("{s}/z2", .{spec.dir});
+        const rel_path = b.fmt("{s}/swivy", .{spec.dir});
         const copy = b.addUpdateSourceFiles();
         copy.addCopyFileToSource(rel_exe.getEmittedBin(), b.fmt("dist/{s}", .{rel_path}));
         release_sums.add(rel_path, &copy.step);

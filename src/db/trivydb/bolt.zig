@@ -33,7 +33,7 @@
 //!   never a silent partial read).
 //!
 //! All multi-byte fields are little-endian (bbolt only ever writes native
-//! byte order, and this reader only targets the x86_64/aarch64 hosts z2
+//! byte order, and this reader only targets the x86_64/aarch64 hosts swivy
 //! already supports). Every field access here is bounds-checked against
 //! the mmap's actual length and reads through `std.mem.readInt` rather
 //! than a pointer cast, since an inline bucket's embedded page starts at

@@ -1,6 +1,6 @@
 # OS package inventory
 
-z2 detects the operating system from `etc/os-release` (or `usr/lib/os-release`)
+swivy detects the operating system from `etc/os-release` (or `usr/lib/os-release`)
 after merging every layer, and inventories packages from whichever database
 format the distro uses.
 
@@ -36,7 +36,7 @@ All three on-disk formats rpm has used are supported, sharing one parser
 for the actual package header format underneath:
 
 - **SQLite** (`var/lib/rpm/rpmdb.sqlite`), the modern default — read via a
-  from-scratch b-tree walker, not `libsqlite3` (keeping z2 a single static
+  from-scratch b-tree walker, not `libsqlite3` (keeping swivy a single static
   binary with no C dependency).
 - **ndb** (`usr/lib/sysimage/rpm/Packages.db`), rpm 4.16+'s newer format.
 - **BerkeleyDB hash** (`var/lib/rpm/Packages`), the legacy format still

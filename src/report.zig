@@ -264,7 +264,7 @@ fn writeJson(w: *Io.Writer, result: scanner.ScanResult, target: ?Target) !void {
     try s.write(result.packages.len);
     // Spec 007 T005 (additive, `docs/report-schema.md`): the whole
     // inventory, one `Package` per entry in the same shape as
-    // `findings[].package`, so a consumer can diff what z2 *saw* — not
+    // `findings[].package`, so a consumer can diff what swivy *saw* — not
     // just what it flagged — against another scanner's package list.
     // Trivy's parity harness (`bench/parity`) needs exactly this to
     // classify `missing_package`; `package_count` stays for version-1

@@ -3,7 +3,7 @@
 All fixtures here are small, synthetic, and committed so `zig build test`
 runs fully offline (Constitution Principle IV). None are extracted from a
 real container registry or a real `docker save`; they're built to match the
-on-disk formats z2 parses.
+on-disk formats swivy parses.
 
 ## Image tarballs (`docker save`-shaped)
 
@@ -11,7 +11,7 @@ on-disk formats z2 parses.
 `distroless/image.tar`, `ubi9/image.tar`, `whiteout/image.tar`: each is an
 outer tar containing a `manifest.json` (one entry, `Layers` pointing at
 `layer<N>/layer.tar`) and one uncompressed tar per layer, holding only the
-files z2's classifiers look for (`etc/os-release`, the relevant package
+files swivy's classifiers look for (`etc/os-release`, the relevant package
 database). Built with a small Python `tarfile`-based helper (see git history
 of this directory / the wave 1 implementation notes) — not compressed, since
 `image.maybeGunzip` only kicks in for gzip-magic layers and either path is
@@ -39,7 +39,7 @@ exercised elsewhere.
   `sqlite3` module, with a `Packages(hnum INTEGER PRIMARY KEY, blob BLOB)`
   table matching rpm's schema, each row's `blob` a hand-built rpm header
   blob (see `src/pkgdb.zig`'s `parseHeaderBlob` doc comment for the format).
-  z2's SQLite b-tree reader (`parseRpmSqlite`) is validated against this
+  swivy's SQLite b-tree reader (`parseRpmSqlite`) is validated against this
   genuine SQLite file, not just a self-consistent one.
 - `rpm/bdb.db` — a **self-consistent, hand-built** fixture matching the
   BerkeleyDB hash-format layout documented in

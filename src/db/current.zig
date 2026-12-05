@@ -17,7 +17,7 @@ pub const current_path = "CURRENT";
 
 /// `error.NoDatabase`: no `CURRENT` file at all (fresh machine, or
 /// `--db-dir` pointing somewhere that was never built) — online fallback
-/// plus a `z2 db update` hint (FR-010), or fatal under `--db-only`.
+/// plus a `swivy db update` hint (FR-010), or fatal under `--db-only`.
 /// `error.CorruptDb`: `CURRENT` exists but fails its magic/major/CRC
 /// check (design.md §5.1 step 6) — online fallback unless `--db-only`.
 pub const ReadError = error{ NoDatabase, CorruptDb } || Io.File.OpenError || Io.File.ReadPositionalError;

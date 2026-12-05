@@ -10,7 +10,7 @@
 3. **Trivy invocation** — `trivy image --input <tar> --offline-scan
    --skip-db-update --format json`, DB pre-downloaded outside timing. Absent
    binary → columns "n/a".
-4. **Stage timings in z2** — stamps taken in `scanImageTar` at stage
+4. **Stage timings in swivy** — stamps taken in `scanImageTar` at stage
    boundaries (manifest read, layer scan, merge+inventory, OSV match) plus
    report writing in `main.zig`. `Timings` lives on `ScanResult`; `--timings`
    prints to stderr and adds a `timings` object to JSON.
@@ -18,4 +18,4 @@
    N, "max_rss_kb": N } } }`; check mode compares medians, exits 1 listing
    violations. Improvements update ceilings in the same commit.
 6. **Profiling** — `-Dprofile` sets ReleaseFast with frame pointers and
-   symbols kept so `perf record` resolves z2 frames.
+   symbols kept so `perf record` resolves swivy frames.

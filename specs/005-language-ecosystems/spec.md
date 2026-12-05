@@ -141,4 +141,4 @@ vulnerabilities.
 
 - Ecosystems beyond the six listed (PHP Composer, .NET, Conan, Dart, Swift)
   are follow-up work using the same analyzer interface.
-- License detection and secret scanning are out of scope for z2 for now.
+- License detection and secret scanning are out of scope for swivy for now.

@@ -17,7 +17,7 @@ it does not restate the design.
 Zig 0.16 stdlib only (`std.Io`, `std.crypto.hash.Blake3`, `std.hash.XxHash3`,
 `std.hash.crc.Crc32Iscsi`, `std.zip`, `std.http.Client`, `Io.File`
 memory-mapping/locking, `Io.Dir.createFileAtomic`/`hardLink`). Storage:
-`$XDG_CACHE_HOME/z2/db` (design.md §3.1). Tests: fully offline —
+`$XDG_CACHE_HOME/swivy/db` (design.md §3.1). Tests: fully offline —
 `testdata/osv-corpus/` holds small hand-built OSV JSON excerpts per
 ecosystem (real advisory shapes, trimmed), from which a miniature database
 is built in tests; a separate `zig build verify-online` step (not part of
@@ -69,7 +69,7 @@ src/scanner.zig           Stage 3 calls src/db/match.zig when a database is
                            present and fresh (FR-010); --db-only/--online
 src/types.zig             Package gains source_name/source_version (FR-012)
 src/pkgdb.zig             dpkg Source:, apk o: origin extraction (FR-012)
-src/main.zig              z2 db update|status|verify|gc|rollback subcommands;
+src/main.zig              swivy db update|status|verify|gc|rollback subcommands;
                            --db-only/--online/--db-dir/--db-max-age/--parallel/
                            --mem-budget/--shards/--shard-bytes/--ecosystems
 testdata/osv-corpus/      hand-built OSV JSON excerpts per ecosystem

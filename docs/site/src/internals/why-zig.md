@@ -1,12 +1,12 @@
 # Why Zig, why fast
 
-z2's constitution states its goal plainly: *be dramatically faster than
+swivy's constitution states its goal plainly: *be dramatically faster than
 Trivy at equal or better accuracy by parallelizing every stage of the scan
 and never doing work twice.* Zig was chosen for reasons that map directly
 onto that goal, not incidentally:
 
 - **A single static binary, no runtime.** No garbage collector to pause a
-  hot path, no dynamic linker resolution at startup, no VM to warm up. `z2
+  hot path, no dynamic linker resolution at startup, no VM to warm up. `swivy
   scan`'s own process floor is sub-millisecond.
 - **`std.Io` gives structured concurrency as a first-class primitive**, not
   a library bolted on top — see
@@ -24,16 +24,16 @@ onto that goal, not incidentally:
 
 ## The stdlib-first rule
 
-z2's constitution requires every new dependency to be justified in a
+swivy's constitution requires every new dependency to be justified in a
 design document, and the bar is high: as of this writing, the *only*
 non-stdlib dependency is [zocker](./zocker.md), imported as a source
-module (not a linked library) for the same reason z2 exists — it's
+module (not a linked library) for the same reason swivy exists — it's
 already a fast, parallel, Zig-native implementation of the same class of
 problem (container image handling), and re-implementing it would mean
 duplicating roughly 1,500 lines of already-tested, already-benchmarked
 code for no benefit.
 
-Where a real dependency would normally be reached for, z2 implements the
+Where a real dependency would normally be reached for, swivy implements the
 on-disk format directly against the standard library instead:
 
 - rpm's **SQLite**-format package database is read with a from-scratch

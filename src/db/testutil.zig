@@ -1,7 +1,7 @@
 //! Test-only fixture builder for Phase 3 (`reader.zig`/`match.zig`).
 //!
 //! design.md's byte format (§3.4/§3.5) is intricate enough that hand-coding
-//! a valid `MANIFEST.z2m` + shard file inline in every test would dwarf the
+//! a valid `MANIFEST.swivym` + shard file inline in every test would dwarf the
 //! tests themselves. This file is the "small Zig helper" the task
 //! description asked for: it builds a tiny, valid, on-disk Strata
 //! generation directly from `format.zig`'s structs (no JSON, no OSV corpus,
@@ -114,7 +114,7 @@ pub const BuildShardInput = struct {
 };
 
 pub const BuiltShard = struct {
-    /// The whole `sNNN.z2s` file, gpa-owned.
+    /// The whole `sNNN.swivys` file, gpa-owned.
     bytes: []u8,
     /// Ready to drop straight into the MANIFEST's SHARD table (design.md
     /// §3.4) — every field already matches what's inside `bytes`'s header.
@@ -551,7 +551,7 @@ pub fn dirSlug(gpa: std.mem.Allocator, name: []const u8) ![]u8 {
     return out;
 }
 
-/// Builds a whole fixture generation (`gen-%016x/MANIFEST.z2m` + one shard
+/// Builds a whole fixture generation (`gen-%016x/MANIFEST.swivym` + one shard
 /// per base ecosystem + `CURRENT`) directly under `dir`, ready for
 /// `reader.Db.open`. Returns the generation number written.
 pub fn buildFixtureDb(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, input: FixtureDbInput) !u64 {
@@ -666,13 +666,13 @@ pub fn buildFixtureDb(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, input: Fixtur
         try gen_dir.createDir(io, slug, .default_dir);
         var eco_dir = try gen_dir.openDir(io, slug, .{});
         defer eco_dir.close(io);
-        var file = try eco_dir.createFile(io, "s000.z2s", .{});
+        var file = try eco_dir.createFile(io, "s000.swivys", .{});
         defer file.close(io);
         try file.writePositionalAll(io, bytes, 0);
     }
 
     {
-        var mfile = try gen_dir.createFile(io, "MANIFEST.z2m", .{});
+        var mfile = try gen_dir.createFile(io, "MANIFEST.swivym", .{});
         defer mfile.close(io);
         try mfile.writePositionalAll(io, manifest_bytes, 0);
     }

@@ -294,14 +294,14 @@ pub fn buildManifestBytes(gpa: std.mem.Allocator, inputs: ManifestInputs) ![]u8 
 // `shard_writer.zig` before this is ever called)
 // ---------------------------------------------------------------------
 
-/// Writes `MANIFEST.z2m` (P2) then flips `CURRENT` (P3), fsyncing at each
+/// Writes `MANIFEST.swivym` (P2) then flips `CURRENT` (P3), fsyncing at each
 /// named point, and finally releases `.building` and prunes `tmp/<gen>/`
 /// (the first half of P4; GC itself is a separate call — see `gc` below,
 /// which `update.zig` invokes after this returns). `gen_dir` and
 /// `manifest_bytes` are the just-claimed generation and its fully
 /// assembled manifest (`buildManifestBytes`).
 pub fn publish(io: Io, db_dir: Io.Dir, claimed: Claimed, manifest_bytes: []const u8) !void {
-    var atomic_manifest = try claimed.dir.createFileAtomic(io, "MANIFEST.z2m", .{ .replace = false });
+    var atomic_manifest = try claimed.dir.createFileAtomic(io, "MANIFEST.swivym", .{ .replace = false });
     defer atomic_manifest.deinit(io);
     try atomic_manifest.file.writePositionalAll(io, manifest_bytes, 0);
     try atomic_manifest.file.sync(io);
@@ -363,7 +363,7 @@ fn readManifestBytes(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, generation:
     // (the read path's own way of getting these bytes) is always at
     // least page-aligned; this is this file's equivalent guarantee for a
     // plain heap read.
-    return gen_dir.readFileAllocOptions(io, "MANIFEST.z2m", gpa, .unlimited, .of(format.ManifestHeader), null);
+    return gen_dir.readFileAllocOptions(io, "MANIFEST.swivym", gpa, .unlimited, .of(format.ManifestHeader), null);
 }
 
 const BuildingState = enum { none, dead, alive };
@@ -373,7 +373,7 @@ const BuildingState = enum { none, dead, alive };
 /// generation — `.building` is removed at the end of `publish`'s P4),
 /// present but its lock is free (the owning process died — kernel-released
 /// lock, design.md §7.1), or present and locked (a live builder, possibly
-/// mid-publish with `MANIFEST.z2m` already linked but `CURRENT` not yet
+/// mid-publish with `MANIFEST.swivym` already linked but `CURRENT` not yet
 /// flipped — GC must never touch this one, complete-looking or not).
 fn buildingState(io: Io, gen_dir: Io.Dir) !BuildingState {
     const file = gen_dir.openFile(io, ".building", .{ .mode = .read_write }) catch |err| switch (err) {
@@ -409,7 +409,7 @@ fn supersededAt(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, g: u64, current_
 /// `previous_generation` once superseded for longer than `opts.grace_ns`
 /// (design.md §7.5's algorithm: rename-to-trash then delete, so no reader
 /// can start pinning a generation once its rename has happened), plus any
-/// dead orphan `gen-*` (no `MANIFEST.z2m`, `.building` lock free).
+/// dead orphan `gen-*` (no `MANIFEST.swivym`, `.building` lock free).
 /// `db_dir` must have been opened with `.{ .iterate = true }`.
 ///
 /// Deviation note: `cache/*.zip(.part)` and stray `*.trash-*` pruning
@@ -444,7 +444,7 @@ pub fn gc(gpa: std.mem.Allocator, io: Io, db_dir: Io.Dir, opts: GcOptions) !void
         if (bstate == .alive) continue; // live builder (or an in-flight publish): never touch
 
         const complete = blk: {
-            gen_dir.access(io, "MANIFEST.z2m", .{}) catch break :blk false;
+            gen_dir.access(io, "MANIFEST.swivym", .{}) catch break :blk false;
             break :blk true;
         };
         if (!complete) {
@@ -779,7 +779,7 @@ test "publish crash injection: a fault after the manifest link but before CURREN
     // `.building`'s lock is still held by `claimed` in this process (a real
     // crash would have the kernel release it instead): gc must treat this
     // generation as "live" and leave it alone, even though it already has a
-    // complete-looking `MANIFEST.z2m`.
+    // complete-looking `MANIFEST.swivym`.
     try gc(gpa, io, db_dir, .{ .grace_ns = 0 });
     var buf: [current_mod.gen_dir_name_len]u8 = undefined;
     var still = try db_dir.openDir(io, current_mod.formatGenDir(&buf, claimed.generation), .{});

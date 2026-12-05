@@ -10,9 +10,9 @@ Waves 1–6 were built and verified against synthetic fixtures, with two
 exceptions that already paid off: wave 4's opt-in online verification found a
 crash on real Go advisories and a broken download URL for multi-word
 ecosystems, bugs no fixture had ever exercised. Every remaining parity claim
-(Constitution III) rests on fixtures. This wave measures z2 against Trivy on
+(Constitution III) rests on fixtures. This wave measures swivy against Trivy on
 real images pulled from real registries, turns the result into a repeatable
-parity harness, and makes z2 shippable: versioned static binaries and CI that
+parity harness, and makes swivy shippable: versioned static binaries and CI that
 runs again.
 
 ## User Scenarios & Testing *(mandatory)*
@@ -21,7 +21,7 @@ runs again.
 
 A maintainer runs one command that pulls a reference set of real images
 (alpine, debian, ubuntu, ubi9, distroless, python, node, golang, eclipse-temurin,
-ruby, rust), scans each with z2 and Trivy, and gets a per-image diff of
+ruby, rust), scans each with swivy and Trivy, and gets a per-image diff of
 package inventories and vulnerability id sets with every difference
 classified (missing package, extra package, version mismatch, missing
 finding, extra finding, primary-id spelling).
@@ -43,13 +43,13 @@ every non-identical entry.
 
 ### User Story 2 - Live registry benchmark (Priority: P1)
 
-A maintainer measures z2's registry path (wave 3) against `docker save` +
+A maintainer measures swivy's registry path (wave 3) against `docker save` +
 scan and against Trivy on real images, with cold and warm layer cache.
 
 **Acceptance Scenarios**:
 1. **Given** network access, **When** `just bench --set live` runs, **Then**
-   wall, CPU, peak RSS and bytes downloaded are recorded for z2 registry,
-   z2 `--from docker`, and Trivy, cold and warm, and `bench/baseline.json`
+   wall, CPU, peak RSS and bytes downloaded are recorded for swivy registry,
+   swivy `--from docker`, and Trivy, cold and warm, and `bench/baseline.json`
    gains a `live` section.
 2. **Given** the wave 3 spec's SC-001 (3x over the wave 2 baseline), **When**
    the live results are compared, **Then** the report states pass or fail
@@ -57,15 +57,15 @@ scan and against Trivy on real images, with cold and warm layer cache.
 
 ### User Story 3 - Versioned release binaries (Priority: P2)
 
-A user downloads a static z2 binary for their platform and `z2 --version`
+A user downloads a static swivy binary for their platform and `swivy --version`
 prints the version and git commit.
 
 **Acceptance Scenarios**:
 1. **Given** `just release`, **When** it runs, **Then** static binaries for
    linux/x86_64, linux/aarch64 and macos/aarch64 are produced under
    `dist/` with SHA-256 sums, built with `-Doptimize=ReleaseFast`.
-2. **Given** any binary, **When** `z2 --version` runs, **Then** it prints
-   `z2 <semver> (<short sha>)` sourced from `build.zig.zon` and git.
+2. **Given** any binary, **When** `swivy --version` runs, **Then** it prints
+   `swivy <semver> (<short sha>)` sourced from `build.zig.zon` and git.
 
 ### User Story 4 - CI runs again (Priority: P2)
 
@@ -74,13 +74,13 @@ including the private zocker dependency.
 
 **Acceptance Scenarios**:
 1. **Given** a deploy key for `dbrrt/zocker` stored as a repository secret,
-   **When** CI runs, **Then** zocker is checked out beside z2 at the commit
+   **When** CI runs, **Then** zocker is checked out beside swivy at the commit
    pinned in `zocker.lock` and the build passes.
 2. **Given** zocker's pinned commit changes, **When** `zocker.lock` is not
    updated, **Then** CI fails with a message naming the mismatch.
 
 ### Edge Cases
-- Trivy DB and z2's OSV snapshot differ in date: pin both to a snapshot
+- Trivy DB and swivy's OSV snapshot differ in date: pin both to a snapshot
   recorded in the parity report and treat findings newer than the older
   snapshot as explained.
 - Images whose tags move: the parity set pins digests.
@@ -91,18 +91,18 @@ including the private zocker dependency.
 
 ## Requirements *(mandatory)*
 
-- **FR-001**: A `parity` tool MUST scan each pinned reference image with z2
+- **FR-001**: A `parity` tool MUST scan each pinned reference image with swivy
   and Trivy and diff inventories (name, version, ecosystem) and finding ids
   (after alias normalisation), classifying every difference.
 - **FR-002**: Differences MUST be matched against `bench/parity/explained.toml`
   entries (image glob, package glob, class, reason); unexplained ones fail
   `just parity-check`.
-- **FR-003**: The parity report MUST record z2 and Trivy versions, DB
+- **FR-003**: The parity report MUST record swivy and Trivy versions, DB
   snapshot dates, image digests and the host.
 - **FR-004**: `bench/images.json` MUST gain a `live` set of pinned digests and
-  the bench tool MUST support z2's registry path as a tool variant, cold and
+  the bench tool MUST support swivy's registry path as a tool variant, cold and
   warm cache.
-- **FR-005**: `z2 --version` MUST print the `build.zig.zon` version and the
+- **FR-005**: `swivy --version` MUST print the `build.zig.zon` version and the
   git short SHA embedded at build time via a build option.
 - **FR-006**: `just release` MUST cross-compile static ReleaseFast binaries
   for linux-x86_64, linux-aarch64 and macos-aarch64 into `dist/` with a
@@ -110,14 +110,14 @@ including the private zocker dependency.
 - **FR-007**: CI MUST check out zocker at the commit in `zocker.lock` using a
   read-only deploy key secret and run `just ci` and `just bench-check`.
 - **FR-008**: Bugs found by parity or live runs MUST be fixed in this wave
-  when they are in z2's inventory, matching or reporting code, or recorded
+  when they are in swivy's inventory, matching or reporting code, or recorded
   as explained divergences with a reason when they are Trivy-side.
 
 ### Key Entities
 - **ParityRun**: image digest, tool versions, snapshot dates, per-image
   inventory diff and finding diff, explained/unexplained counts.
 - **ExplainedDifference**: image glob, package glob, class, reason.
-- **LiveBenchRun**: tool variant (z2-registry, z2-docker, trivy), cold/warm,
+- **LiveBenchRun**: tool variant (swivy-registry, swivy-docker, trivy), cold/warm,
   wall, cpu, rss, bytes.
 
 ## Success Criteria *(mandatory)*
@@ -125,7 +125,7 @@ including the private zocker dependency.
   reference images; language images have zero unexplained differences.
 - **SC-002**: Finding id sets have zero unexplained differences on the
   reference set at the same snapshot date.
-- **SC-003**: z2's registry path is at least 3x faster than `--from docker`
+- **SC-003**: swivy's registry path is at least 3x faster than `--from docker`
   and at least 5x faster than Trivy on cold cache over the live set (median).
 - **SC-004**: CI is green on `main` with zocker checked out from the lock.
 - **SC-005**: `just release` produces three binaries under 8 MB each.

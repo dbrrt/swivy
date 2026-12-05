@@ -1,31 +1,31 @@
-//! bench — reproducible benchmark harness for z2 (and Trivy when installed).
+//! bench — reproducible benchmark harness for swivy (and Trivy when installed).
 //!
 //! Usage:
 //!   bench [--manifest bench/images.json] [--iterations 5] [--set ci|local|live]
-//!         [--z2 <path>] [--offline|--online] [--timings]
+//!         [--swivy <path>] [--offline|--online] [--timings]
 //!         [--json <out path>] [--check bench/budget.json]
 //!
-//! For every image in the chosen set the tool runs z2 N times as a child
-//! process (`<z2> scan --tar <path> --format json [--offline] [--timings]`),
+//! For every image in the chosen set the tool runs swivy N times as a child
+//! process (`<swivy> scan --tar <path> --format json [--offline] [--timings]`),
 //! measures wall time on the monotonic `Io.Clock`, user/sys CPU time and peak
 //! RSS from the child's rusage, and counts findings from the JSON on stdout.
 //! If `trivy` is on PATH it is measured the same way; otherwise its columns
 //! read "n/a". Medians are the gated statistic; min/max are reported for
-//! context. `--check` compares z2 medians against `bench/budget.json`.
+//! context. `--check` compares swivy medians against `bench/budget.json`.
 //!
 //! Live set (spec 007 T006, like-for-like since spec 008 T011): a manifest
 //! entry with a `ref` and a pinned `digest` (and no `path`) is a registry
 //! image. It is measured with five tool variants instead of the tarball
 //! pair, every one of them starting from "the image is not on this host":
-//!   `z2-registry-cold`      `z2 scan <repo>@<digest> --no-cache --timings`
+//!   `swivy-registry-cold`   `swivy scan <repo>@<digest> --no-cache --timings`
 //!                           with `XDG_CACHE_HOME`, `XDG_DATA_HOME` and
 //!                           `ZOCKER_ROOT` pointed at a directory wiped
-//!                           before every iteration (z2's layer cache and
+//!                           before every iteration (swivy's layer cache and
 //!                           zocker's blob/token/manifest caches are cold);
-//!   `z2-registry-warm`      the same without `--no-cache`, in a cache
+//!   `swivy-registry-warm`   the same without `--no-cache`, in a cache
 //!                           directory primed by one untimed run;
-//!   `docker-pull+z2-docker` `docker rmi` (untimed), then `docker pull` +
-//!                           `z2 scan <repo>@<digest> --from docker` timed
+//!   `docker-pull+swivy-docker` `docker rmi` (untimed), then `docker pull` +
+//!                           `swivy scan <repo>@<digest> --from docker` timed
 //!                           as one measurement (the pull alone is kept as
 //!                           `pull_ns`);
 //!   `docker-pull+trivy`     `docker rmi` and `trivy clean --scan-cache`
@@ -35,8 +35,8 @@
 //!                           `trivy clean --scan-cache` before every timed
 //!                           iteration (the old `trivy` row, minus its warm
 //!                           analysis cache).
-//! Every z2 row gets the same vulnerability source (`--db-only --db-dir` or
-//! `--offline`), so with `--db-dir` z2 matches like Trivy does. A failed
+//! Every swivy row gets the same vulnerability source (`--db-only --db-dir` or
+//! `--offline`), so with `--db-dir` swivy matches like Trivy does. A failed
 //! iteration (Docker Hub `RateLimited`, a crashed child, a pull error) marks
 //! the tool and the image failed, keeps the samples already taken and moves
 //! on: the report is always written, and the process exits 1 at the end
@@ -47,8 +47,8 @@
 //! their set explicitly and never under `--check`: `bench-check`/CI use the
 //! `ci` set and can never reach them.
 //!
-//! The bench tool is deliberately independent of the `z2` module: it only
-//! talks to the z2 binary through its CLI and JSON output, so a change in z2
+//! The bench tool is deliberately independent of the `swivy` module: it only
+//! talks to the swivy binary through its CLI and JSON output, so a change in swivy
 //! internals can never skew the harness.
 
 const std = @import("std");
@@ -63,23 +63,23 @@ const usage =
     \\                       registry images (`live`) need the network and
     \\                       run only when --set names them explicitly
     \\  --iterations <n>     runs per image and tool (default: 5)
-    \\  --z2 <path>          z2 binary to measure (default: zig-out/bin/z2)
-    \\  --offline            z2 --offline, trivy --offline-scan (default)
+    \\  --swivy <path>       swivy binary to measure (default: zig-out/bin/swivy)
+    \\  --offline            swivy --offline, trivy --offline-scan (default)
     \\  --online             let both tools reach their vulnerability sources
-    \\  --timings            pass --timings to z2 and record its stage timings
+    \\  --timings            pass --timings to swivy and record its stage timings
     \\  --json <path>        results file (default: bench/results/latest.json)
-    \\  --check <budget>     compare z2 medians to bench/budget.json ceilings;
+    \\  --check <budget>     compare swivy medians to bench/budget.json ceilings;
     \\                       exit 1 on any violation
-    \\  --db-dir <dir>       measure z2 against this local vulnerability
+    \\  --db-dir <dir>       measure swivy against this local vulnerability
     \\                       database instead: `--db-only --db-dir <dir>`
     \\                       replaces `--offline` (spec 004 T032); trivy is
     \\                       unaffected
     \\  --mirror <host>      live set: pull every registry image from this
     \\                       host instead of its own (docker.io/library/x ->
-    \\                       <host>/library/x, same digest) on both the z2
+    \\                       <host>/library/x, same digest) on both the swivy
     \\                       and the docker/trivy side, e.g. mirror.gcr.io
     \\                       when Docker Hub's anonymous pull limit is spent
-    \\  --persist-cache <dir> live set: keep each image's z2-registry-cold/
+    \\  --persist-cache <dir> live set: keep each image's swivy-registry-cold/
     \\                       warm cache under <dir>/<image> instead of a
     \\                       scratch dir deleted at the end of the run, so a
     \\                       second invocation with the same <dir> measures
@@ -91,7 +91,7 @@ const usage =
 ;
 
 const default_manifest = "bench/images.json";
-const default_z2 = "zig-out/bin/z2";
+const default_swivy = "zig-out/bin/swivy";
 const default_json = "bench/results/latest.json";
 
 // ---------------------------------------------------------------------------
@@ -177,7 +177,7 @@ const Budget = struct {
 // Measurements
 // ---------------------------------------------------------------------------
 
-/// Stage timings as emitted by `z2 scan --format json --timings`.
+/// Stage timings as emitted by `swivy scan --format json --timings`.
 const Timings = struct {
     manifest_ns: u64 = 0,
     layers_ns: u64 = 0,
@@ -187,7 +187,7 @@ const Timings = struct {
     osv_tasks: u64 = 0,
     bytes_extracted: u64 = 0,
     /// Compressed bytes pulled from the registry (spec 007 T006); only a
-    /// registry scan can report it, and only once z2 emits the key. `null`
+    /// registry scan can report it, and only once swivy emits the key. `null`
     /// when the JSON has no `bytes_downloaded`.
     bytes_downloaded: ?u64 = null,
 };
@@ -285,7 +285,7 @@ const Report = struct {
     set: []const u8,
     iterations: usize,
     offline: bool,
-    /// `--db-dir` every z2 row matched against, null for `--offline`/online.
+    /// `--db-dir` every swivy row matched against, null for `--offline`/online.
     db_dir: ?[]const u8 = null,
     /// `--mirror` host the live refs were rewritten to, null for none.
     mirror: ?[]const u8 = null,
@@ -298,17 +298,17 @@ const Report = struct {
 };
 
 /// Spec 008 T011: what `just bench-live` is for. Medians of wall time,
-/// ratios "other side / z2", so >= 1 means z2 is faster.
+/// ratios "other side / swivy", so >= 1 means swivy is faster.
 const LiveImageSummary = struct {
     image: []const u8,
     ref: []const u8,
     failed: bool,
-    z2_registry_cold_ms: ?f64,
-    z2_registry_warm_ms: ?f64,
-    /// `docker pull` + `z2 --from docker`, and its two halves.
-    docker_pull_z2_docker_ms: ?f64,
+    swivy_registry_cold_ms: ?f64,
+    swivy_registry_warm_ms: ?f64,
+    /// `docker pull` + `swivy --from docker`, and its two halves.
+    docker_pull_swivy_docker_ms: ?f64,
     docker_pull_ms: ?f64,
-    z2_docker_scan_ms: ?f64,
+    swivy_docker_scan_ms: ?f64,
     /// `docker pull` + `trivy image` (cold scan cache), and its two halves.
     docker_pull_trivy_ms: ?f64,
     docker_pull_trivy_pull_ms: ?f64,
@@ -325,7 +325,7 @@ const LiveImageSummary = struct {
     /// The same two ratios against the warm registry path.
     ratio_docker_over_warm: ?f64,
     ratio_trivy_over_warm: ?f64,
-    /// Trivy's cold-cache scan of the pulled image over z2's cold registry
+    /// Trivy's cold-cache scan of the pulled image over swivy's cold registry
     /// scan: the "image already on disk" comparison wave 7 printed, now
     /// with Trivy's analysis cache cleared.
     ratio_trivy_warm_pull_over_cold: ?f64,
@@ -349,7 +349,7 @@ const LiveSummary = struct {
     summary: LiveTotals,
 };
 
-/// Wave 3 SC-001: z2's registry path is at least 3x faster than pulling
+/// Wave 3 SC-001: swivy's registry path is at least 3x faster than pulling
 /// through the daemon and scanning with `--from docker`.
 const sc001_min_ratio: f64 = 3.0;
 /// Wave 7 SC-003: at least 5x faster than pulling through the daemon and
@@ -363,12 +363,12 @@ const Options = struct {
     /// registry images may run.
     set_explicit: bool = false,
     iterations: usize = 5,
-    z2: []const u8 = default_z2,
+    swivy: []const u8 = default_swivy,
     offline: bool = true,
     timings: bool = false,
     json_out: []const u8 = default_json,
     check: ?[]const u8 = null,
-    /// spec 004 T032: when set, z2 is measured against a local vulnerability
+    /// spec 004 T032: when set, swivy is measured against a local vulnerability
     /// database instead of `--offline` (which skips Stage 3 — both the
     /// local-db and online paths — entirely, `scanner.zig`'s `mergeAndScan`
     /// gates it on `!options.offline`). `--db-only` makes this a strict,
@@ -379,7 +379,7 @@ const Options = struct {
     db_dir: ?[]const u8 = null,
     /// Registry host substituted into every live ref (spec 008 T011).
     mirror: ?[]const u8 = null,
-    /// When set, the live set's `z2-registry-cold`/`z2-registry-warm`
+    /// When set, the live set's `swivy-registry-cold`/`swivy-registry-warm`
     /// per-image cache directory (`XDG_CACHE_HOME`/`XDG_DATA_HOME`/
     /// `ZOCKER_ROOT`, see `benchRegistryImage`) lives under this directory
     /// instead of a `bench/cache/live-cache/<image>` scratch dir that gets
@@ -420,9 +420,9 @@ pub fn main(init: std.process.Init) !void {
     const images = manifest.sets.map.get(opts.set) orelse
         return fail("manifest {s} has no set named {s}\n", .{ opts.manifest, opts.set });
 
-    // Tool discovery: z2 is required, trivy is optional.
-    const z2_version = toolVersion(arena, gpa, io, &.{ opts.z2, "--version" }) catch |err| switch (err) {
-        error.FileNotFound => return fail("z2 binary not found: {s} (build it first or pass --z2)\n", .{opts.z2}),
+    // Tool discovery: swivy is required, trivy is optional.
+    const swivy_version = toolVersion(arena, gpa, io, &.{ opts.swivy, "--version" }) catch |err| switch (err) {
+        error.FileNotFound => return fail("swivy binary not found: {s} (build it first or pass --swivy)\n", .{opts.swivy}),
         else => return err,
     };
     const trivy_version: ?[]const u8 = toolVersion(arena, gpa, io, &.{ "trivy", "--version" }) catch |err| switch (err) {
@@ -430,7 +430,7 @@ pub fn main(init: std.process.Init) !void {
         else => return err,
     };
     const tools = [_]ToolInfo{
-        .{ .name = "z2", .path = opts.z2, .available = true, .version = z2_version },
+        .{ .name = "swivy", .path = opts.swivy, .available = true, .version = swivy_version },
         .{ .name = "trivy", .path = "trivy", .available = trivy_version != null, .version = trivy_version orelse "n/a" },
     };
 
@@ -441,8 +441,8 @@ pub fn main(init: std.process.Init) !void {
         .git_sha = gitSha(arena, gpa, io),
     };
 
-    std.log.info("set={s} iterations={d} z2={s} ({s}) trivy={s} cpus={d} sha={s} db_dir={s} mirror={s}", .{
-        opts.set,                   opts.iterations, opts.z2,      z2_version,
+    std.log.info("set={s} iterations={d} swivy={s} ({s}) trivy={s} cpus={d} sha={s} db_dir={s} mirror={s}", .{
+        opts.set,                   opts.iterations, opts.swivy,   swivy_version,
         trivy_version orelse "n/a", host.cpu_count,  host.git_sha, opts.db_dir orelse "none",
         opts.mirror orelse "none",
     });
@@ -464,7 +464,7 @@ pub fn main(init: std.process.Init) !void {
             continue;
         };
         var tool_reports: std.ArrayList(ToolReport) = .empty;
-        try tool_reports.append(arena, try benchTool(arena, gpa, io, .z2, opts, image, null));
+        try tool_reports.append(arena, try benchTool(arena, gpa, io, .swivy, opts, image, null));
         if (trivy_version != null) {
             try tool_reports.append(arena, try benchTool(arena, gpa, io, .trivy, opts, image, null));
         } else {
@@ -501,7 +501,7 @@ pub fn main(init: std.process.Init) !void {
     if (any_failed) {
         // The partial report is on disk and printed; say so loudly. Under
         // --check the budget verdict is still printed first, but a failed
-        // z2 run can never pass a budget check.
+        // swivy run can never pass a budget check.
         std.debug.print("bench: some iterations failed, the report is partial (see FAILED rows)\n", .{});
     }
     defer if (any_failed) std.process.exit(1);
@@ -534,8 +534,8 @@ fn parseArgs(args: []const [:0]const u8) !Options {
             opts.iterations = std.fmt.parseInt(usize, value, 10) catch
                 return fail("invalid --iterations: {s}\n", .{value});
             if (opts.iterations == 0) return fail("--iterations must be at least 1\n", .{});
-        } else if (std.mem.eql(u8, arg, "--z2")) {
-            opts.z2 = try nextArg(args, &i);
+        } else if (std.mem.eql(u8, arg, "--swivy")) {
+            opts.swivy = try nextArg(args, &i);
         } else if (std.mem.eql(u8, arg, "--offline")) {
             opts.offline = true;
         } else if (std.mem.eql(u8, arg, "--online")) {
@@ -633,12 +633,12 @@ fn benchRegistryImage(
     };
 
     var tool_reports: std.ArrayList(ToolReport) = .empty;
-    for ([_]Tool{ .z2_registry_cold, .z2_registry_warm }) |tool| {
+    for ([_]Tool{ .swivy_registry_cold, .swivy_registry_warm }) |tool| {
         const sub = try std.fs.path.join(arena, &.{ cache_root_rel, tool.name() });
         var env = try parent_env.clone(gpa);
         defer env.deinit();
         const dir_abs = try std.fs.path.join(arena, &.{ cache_root_abs, tool.name() });
-        // z2's layer-metadata cache lives under $XDG_CACHE_HOME/z2/layers;
+        // swivy's layer-metadata cache lives under $XDG_CACHE_HOME/swivy/layers;
         // zocker's blob/token/manifest caches under $ZOCKER_ROOT, else
         // $XDG_DATA_HOME/zocker. Pointing all three at the same scratch
         // directory makes "cold" mean cold for every cache a scan can hit.
@@ -648,7 +648,7 @@ fn benchRegistryImage(
         try tool_reports.append(arena, try benchTool(arena, gpa, io, tool, opts, image, .{ .env = &env, .cache_dir = sub, .pinned = pinned }));
     }
 
-    try tool_reports.append(arena, try benchTool(arena, gpa, io, .docker_pull_z2_docker, opts, image, .{ .pinned = pinned }));
+    try tool_reports.append(arena, try benchTool(arena, gpa, io, .docker_pull_swivy_docker, opts, image, .{ .pinned = pinned }));
     if (have_trivy) {
         try tool_reports.append(arena, try benchTool(arena, gpa, io, .docker_pull_trivy, opts, image, .{ .pinned = pinned }));
         try tool_reports.append(arena, try benchTool(arena, gpa, io, .trivy_warm_pull, opts, image, .{ .pinned = pinned }));
@@ -770,22 +770,22 @@ fn trivyCleanScanCache(gpa: std.mem.Allocator, io: Io) !void {
 // ---------------------------------------------------------------------------
 
 const Tool = enum {
-    z2,
+    swivy,
     trivy,
-    z2_registry_cold,
-    z2_registry_warm,
-    docker_pull_z2_docker,
+    swivy_registry_cold,
+    swivy_registry_warm,
+    docker_pull_swivy_docker,
     docker_pull_trivy,
     trivy_warm_pull,
 
     /// Report/table name.
     fn name(tool: Tool) []const u8 {
         return switch (tool) {
-            .z2 => "z2",
+            .swivy => "swivy",
             .trivy => "trivy",
-            .z2_registry_cold => "z2-registry-cold",
-            .z2_registry_warm => "z2-registry-warm",
-            .docker_pull_z2_docker => "docker-pull+z2-docker",
+            .swivy_registry_cold => "swivy-registry-cold",
+            .swivy_registry_warm => "swivy-registry-warm",
+            .docker_pull_swivy_docker => "docker-pull+swivy-docker",
             .docker_pull_trivy => "docker-pull+trivy",
             .trivy_warm_pull => "trivy-warm-pull",
         };
@@ -793,9 +793,9 @@ const Tool = enum {
 
     /// The scanner the timed command runs (its exit-code contract and JSON
     /// shape).
-    fn isZ2(tool: Tool) bool {
+    fn isSwivy(tool: Tool) bool {
         return switch (tool) {
-            .z2, .z2_registry_cold, .z2_registry_warm, .docker_pull_z2_docker => true,
+            .swivy, .swivy_registry_cold, .swivy_registry_warm, .docker_pull_swivy_docker => true,
             .trivy, .docker_pull_trivy, .trivy_warm_pull => false,
         };
     }
@@ -803,7 +803,7 @@ const Tool = enum {
     /// The timed window starts with `docker rmi` (untimed) and `docker
     /// pull` (timed) of the pinned ref.
     fn pullsInsideTiming(tool: Tool) bool {
-        return tool == .docker_pull_z2_docker or tool == .docker_pull_trivy;
+        return tool == .docker_pull_swivy_docker or tool == .docker_pull_trivy;
     }
 
     /// Trivy's analysis cache is dropped before every timed iteration.
@@ -923,26 +923,26 @@ fn benchTool(
 ) !ToolReport {
     var argv: std.ArrayList([]const u8) = .empty;
     switch (tool) {
-        .z2 => {
+        .swivy => {
             // --no-cache: without it, the second and later iterations (and
             // every later `bench-check` invocation on a persistent machine)
             // hit the layer-metadata cache (wave 3) and skip decompress+
             // tar-walk+classify entirely, so the "layers" stage this
             // benchmark exists to guard would silently stop being measured.
-            try argv.appendSlice(arena, &.{ opts.z2, "scan", "--tar", image.path.?, "--format", "json", "--no-cache" });
-            try appendZ2Options(arena, &argv, opts);
+            try argv.appendSlice(arena, &.{ opts.swivy, "scan", "--tar", image.path.?, "--format", "json", "--no-cache" });
+            try appendSwivyOptions(arena, &argv, opts);
         },
-        .z2_registry_cold => {
-            try argv.appendSlice(arena, &.{ opts.z2, "scan", live.?.pinned, "--format", "json", "--no-cache", "--timings" });
-            try appendZ2Options(arena, &argv, opts);
+        .swivy_registry_cold => {
+            try argv.appendSlice(arena, &.{ opts.swivy, "scan", live.?.pinned, "--format", "json", "--no-cache", "--timings" });
+            try appendSwivyOptions(arena, &argv, opts);
         },
-        .z2_registry_warm => {
-            try argv.appendSlice(arena, &.{ opts.z2, "scan", live.?.pinned, "--format", "json", "--timings" });
-            try appendZ2Options(arena, &argv, opts);
+        .swivy_registry_warm => {
+            try argv.appendSlice(arena, &.{ opts.swivy, "scan", live.?.pinned, "--format", "json", "--timings" });
+            try appendSwivyOptions(arena, &argv, opts);
         },
-        .docker_pull_z2_docker => {
-            try argv.appendSlice(arena, &.{ opts.z2, "scan", live.?.pinned, "--from", "docker", "--format", "json", "--no-cache", "--timings" });
-            try appendZ2Options(arena, &argv, opts);
+        .docker_pull_swivy_docker => {
+            try argv.appendSlice(arena, &.{ opts.swivy, "scan", live.?.pinned, "--from", "docker", "--format", "json", "--no-cache", "--timings" });
+            try appendSwivyOptions(arena, &argv, opts);
         },
         .trivy, .docker_pull_trivy, .trivy_warm_pull => {
             try argv.appendSlice(arena, &.{ "trivy", "image" });
@@ -960,7 +960,7 @@ fn benchTool(
     var samples: std.ArrayList(Sample) = .empty;
     var failure: Failure = .{ .arena = arena, .tool = tool, .image = image };
 
-    if (tool == .z2_registry_warm and opts.persist_cache == null) {
+    if (tool == .swivy_registry_warm and opts.persist_cache == null) {
         // Prime the cache with one untimed run: the cold variant ran with
         // --no-cache and wrote nothing, so the first cached run is a miss.
         // Skipped under `--persist-cache`: there the point is to measure
@@ -1046,7 +1046,7 @@ fn benchIteration(
     iteration: usize,
     failure: *Failure,
 ) !Sample {
-    if (tool == .z2_registry_cold) {
+    if (tool == .swivy_registry_cold) {
         const dir = live.?.cache_dir.?;
         // deleteTree tolerates a missing path.
         try Io.Dir.cwd().deleteTree(io, dir);
@@ -1083,9 +1083,9 @@ fn benchIteration(
 
     const parsed = parseToolOutput(arena, tool, out.stdout) catch |err|
         return failure.set(iteration, "cannot parse JSON output: {s}", .{@errorName(err)});
-    // z2 also exits 1 on a usage error, which prints no JSON: a scan that
+    // swivy also exits 1 on a usage error, which prints no JSON: a scan that
     // produced no `findings` array did not happen.
-    if (tool.isZ2() and parsed.findings == null) {
+    if (tool.isSwivy() and parsed.findings == null) {
         return failure.set(iteration, "produced no JSON report: {s}", .{lastLine(out.stderr)});
     }
 
@@ -1120,7 +1120,7 @@ fn exitedZero(term: std.process.Child.Term) bool {
     };
 }
 
-/// Last non-empty line: where a tool's error message usually is (z2 logs
+/// Last non-empty line: where a tool's error message usually is (swivy logs
 /// `info:` progress lines above it).
 fn lastLine(bytes: []const u8) []const u8 {
     var it = std.mem.splitBackwardsScalar(u8, bytes, '\n');
@@ -1131,9 +1131,9 @@ fn lastLine(bytes: []const u8) []const u8 {
     return "";
 }
 
-/// The scan options every z2 variant shares: the vulnerability source
+/// The scan options every swivy variant shares: the vulnerability source
 /// (`--db-only --db-dir`, `--offline` or online) and `--timings`.
-fn appendZ2Options(arena: std.mem.Allocator, argv: *std.ArrayList([]const u8), opts: Options) !void {
+fn appendSwivyOptions(arena: std.mem.Allocator, argv: *std.ArrayList([]const u8), opts: Options) !void {
     if (opts.db_dir) |dir| {
         try argv.appendSlice(arena, &.{ "--db-only", "--db-dir", dir });
     } else if (opts.offline) {
@@ -1152,7 +1152,7 @@ fn hasArg(argv: []const []const u8, arg: []const u8) bool {
 }
 
 /// Exit code of a run that counts as a successful scan, or
-/// `error.ChildFailed` with the reason recorded in `failure`. z2 exits 1
+/// `error.ChildFailed` with the reason recorded in `failure`. swivy exits 1
 /// when findings exist; that is a successful scan. `iteration` 0 is the
 /// untimed priming run.
 fn expectExit(iteration: usize, out: RunOutcome, failure: *Failure) !u8 {
@@ -1160,7 +1160,7 @@ fn expectExit(iteration: usize, out: RunOutcome, failure: *Failure) !u8 {
         .exited => |c| c,
         else => return failure.set(iteration, "terminated abnormally: {s}", .{lastLine(out.stderr)}),
     };
-    const ok = if (failure.tool.isZ2()) code == 0 or code == 1 else code == 0;
+    const ok = if (failure.tool.isSwivy()) code == 0 or code == 1 else code == 0;
     if (!ok) return failure.set(iteration, "exited with {d}: {s}", .{ code, lastLine(out.stderr) });
     return code;
 }
@@ -1184,14 +1184,14 @@ const ParsedOutput = struct {
     timings: ?Timings,
 };
 
-/// z2: `findings` array length and, when present, the `timings` object.
+/// swivy: `findings` array length and, when present, the `timings` object.
 /// trivy: total number of `Vulnerabilities` across `Results`.
 fn parseToolOutput(arena: std.mem.Allocator, tool: Tool, stdout: []const u8) !ParsedOutput {
     const trimmed = std.mem.trim(u8, stdout, " \t\r\n");
     if (trimmed.len == 0) return .{ .findings = null, .timings = null };
     const root = try std.json.parseFromSliceLeaky(std.json.Value, arena, trimmed, .{});
     if (root != .object) return error.UnexpectedJson;
-    if (!tool.isZ2()) return .{ .findings = trivyFindings(root), .timings = null };
+    if (!tool.isSwivy()) return .{ .findings = trivyFindings(root), .timings = null };
     return .{
         .findings = if (root.object.get("findings")) |f| (if (f == .array) f.array.items.len else null) else null,
         .timings = if (root.object.get("timings")) |t| parseTimings(t) else null,
@@ -1366,14 +1366,14 @@ fn liveSummary(arena: std.mem.Allocator, images: []const ImageReport) !LiveSumma
     };
     for (images) |image| {
         const ref = image.ref orelse continue;
-        const cold = toolWallMedian(image, .z2_registry_cold);
-        const warm = toolWallMedian(image, .z2_registry_warm);
-        const docker = toolStats(image, .docker_pull_z2_docker);
+        const cold = toolWallMedian(image, .swivy_registry_cold);
+        const warm = toolWallMedian(image, .swivy_registry_warm);
+        const docker = toolStats(image, .docker_pull_swivy_docker);
         const trivy = toolStats(image, .docker_pull_trivy);
         const trivy_warm = toolWallMedian(image, .trivy_warm_pull);
         const docker_wall: ?f64 = if (docker) |s| s.wall_ms.median else null;
         const trivy_wall: ?f64 = if (trivy) |s| s.wall_ms.median else null;
-        const cold_stats = toolStats(image, .z2_registry_cold);
+        const cold_stats = toolStats(image, .swivy_registry_cold);
         const downloaded: ?u64 = if (cold_stats) |s| (if (s.timings) |t| (if (t.bytes_downloaded) |d| @as(u64, @intFromFloat(d.median)) else null) else null) else null;
 
         const r_docker = ratio(docker_wall, cold);
@@ -1382,11 +1382,11 @@ fn liveSummary(arena: std.mem.Allocator, images: []const ImageReport) !LiveSumma
             .image = image.name,
             .ref = ref,
             .failed = image.failed,
-            .z2_registry_cold_ms = cold,
-            .z2_registry_warm_ms = warm,
-            .docker_pull_z2_docker_ms = docker_wall,
+            .swivy_registry_cold_ms = cold,
+            .swivy_registry_warm_ms = warm,
+            .docker_pull_swivy_docker_ms = docker_wall,
             .docker_pull_ms = if (docker) |s| (if (s.pull_ms) |p| p.median else null) else null,
-            .z2_docker_scan_ms = if (docker) |s| (if (s.scan_ms) |p| p.median else null) else null,
+            .swivy_docker_scan_ms = if (docker) |s| (if (s.scan_ms) |p| p.median else null) else null,
             .docker_pull_trivy_ms = trivy_wall,
             .docker_pull_trivy_pull_ms = if (trivy) |s| (if (s.pull_ms) |p| p.median else null) else null,
             .trivy_scan_ms = if (trivy) |s| (if (s.scan_ms) |p| p.median else null) else null,
@@ -1420,22 +1420,22 @@ fn liveSummary(arena: std.mem.Allocator, images: []const ImageReport) !LiveSumma
 }
 
 fn writeLiveSummary(w: *Io.Writer, live: LiveSummary) !void {
-    try w.print("live summary (median wall ms; ratio = other side / z2, so >= 1 means z2 is faster)\n", .{});
-    try w.print("  SC-001 (wave 3): z2-registry-cold >= {d:.0}x faster than docker-pull+z2-docker\n", .{live.sc001_min_ratio});
-    try w.print("  SC-003 (wave 7): z2-registry-cold >= {d:.0}x faster than docker-pull+trivy (cold scan cache)\n\n", .{live.sc003_min_ratio});
-    try w.print("{s:<18} {s:>9} {s:>9} {s:>22} {s:>22} {s:>11} {s:>14} {s:>14} {s:>11} {s:>11}\n", .{
-        "IMAGE",      "COLD",        "WARM",       "PULL+Z2DOCKER (pull)", "PULL+TRIVY (pull)",
-        "TRIVY-WARM", "DOCKER/COLD", "TRIVY/COLD", "DOCKER/WARM",          "TRIVY/WARM",
+    try w.print("live summary (median wall ms; ratio = other side / swivy, so >= 1 means swivy is faster)\n", .{});
+    try w.print("  SC-001 (wave 3): swivy-registry-cold >= {d:.0}x faster than docker-pull+swivy-docker\n", .{live.sc001_min_ratio});
+    try w.print("  SC-003 (wave 7): swivy-registry-cold >= {d:.0}x faster than docker-pull+trivy (cold scan cache)\n\n", .{live.sc003_min_ratio});
+    try w.print("{s:<18} {s:>9} {s:>9} {s:>25} {s:>22} {s:>11} {s:>14} {s:>14} {s:>11} {s:>11}\n", .{
+        "IMAGE",      "COLD",        "WARM",       "PULL+SWIVYDOCKER (pull)", "PULL+TRIVY (pull)",
+        "TRIVY-WARM", "DOCKER/COLD", "TRIVY/COLD", "DOCKER/WARM",             "TRIVY/WARM",
     });
     for (live.per_image) |e| {
         var b1: [32]u8 = undefined;
         var b2: [32]u8 = undefined;
-        const pull_z2 = try fmtPair(&b1, e.docker_pull_z2_docker_ms, e.docker_pull_ms);
+        const pull_swivy = try fmtPair(&b1, e.docker_pull_swivy_docker_ms, e.docker_pull_ms);
         const pull_trivy = try fmtPair(&b2, e.docker_pull_trivy_ms, e.docker_pull_trivy_pull_ms);
         try w.print("{s:<18} ", .{e.image});
-        try printOptional(w, e.z2_registry_cold_ms, 9, 0);
-        try printOptional(w, e.z2_registry_warm_ms, 9, 0);
-        try w.print("{s:>22} {s:>22} ", .{ pull_z2, pull_trivy });
+        try printOptional(w, e.swivy_registry_cold_ms, 9, 0);
+        try printOptional(w, e.swivy_registry_warm_ms, 9, 0);
+        try w.print("{s:>25} {s:>22} ", .{ pull_swivy, pull_trivy });
         try printOptional(w, e.trivy_warm_pull_ms, 11, 0);
         try printVerdict(w, e.ratio_docker_over_cold, e.sc001_pass, 14);
         try printVerdict(w, e.ratio_trivy_over_cold, e.sc003_pass, 14);
@@ -1572,14 +1572,14 @@ const CheckOutcome = struct {
     warnings: []const []const u8,
 };
 
-/// Compares each image's z2 medians to `ceiling * (1 + tolerance)`. An image
+/// Compares each image's swivy medians to `ceiling * (1 + tolerance)`. An image
 /// without a budget, or a budget without a measured metric, is a warning.
 fn checkBudget(arena: std.mem.Allocator, budget: Budget, images: []const ImageReport) !CheckOutcome {
     var violations: std.ArrayList(Violation) = .empty;
     var warnings: std.ArrayList([]const u8) = .empty;
     for (images) |image| {
-        const stats = z2Stats(image) orelse {
-            try warnings.append(arena, try std.fmt.allocPrint(arena, "{s}: no z2 measurements", .{image.name}));
+        const stats = swivyStats(image) orelse {
+            try warnings.append(arena, try std.fmt.allocPrint(arena, "{s}: no swivy measurements", .{image.name}));
             continue;
         };
         const image_budget = budget.images.map.get(image.name) orelse {
@@ -1612,9 +1612,9 @@ fn checkBudget(arena: std.mem.Allocator, budget: Budget, images: []const ImageRe
     return .{ .violations = violations.items, .warnings = warnings.items };
 }
 
-fn z2Stats(image: ImageReport) ?ToolStats {
+fn swivyStats(image: ImageReport) ?ToolStats {
     for (image.tools) |tool| {
-        if (std.mem.eql(u8, tool.tool, "z2")) return tool.stats;
+        if (std.mem.eql(u8, tool.tool, "swivy")) return tool.stats;
     }
     return null;
 }
@@ -1670,18 +1670,18 @@ test "computeStats: optional metrics are null when no sample has them" {
     try testing.expect(stats.timings == null);
 }
 
-test "parseToolOutput: z2 findings and optional timings" {
+test "parseToolOutput: swivy findings and optional timings" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    const without = try parseToolOutput(arena, .z2,
+    const without = try parseToolOutput(arena, .swivy,
         \\{"layers_scanned": 1, "package_count": 2, "findings": [{"a":1},{"b":2}], "os": null}
     );
     try testing.expectEqual(@as(?u64, 2), without.findings);
     try testing.expect(without.timings == null);
 
-    const with = try parseToolOutput(arena, .z2,
+    const with = try parseToolOutput(arena, .swivy,
         \\{"findings": [], "timings": {"manifest_ns": 10, "layers_ns": 20, "inventory_ns": 30,
         \\ "match_ns": 40, "layer_tasks": 2, "osv_tasks": 0, "bytes_extracted": 4096}}
     );
@@ -1734,14 +1734,14 @@ test "checkBudget: violations use ceiling*(1+tolerance), missing budget warns" {
     };
     const images = [_]ImageReport{
         .{ .name = "alpine", .path = "", .tools = &.{
-            .{ .tool = "z2", .available = true, .samples = &.{}, .stats = mk.stats(120, 1400) },
+            .{ .tool = "swivy", .available = true, .samples = &.{}, .stats = mk.stats(120, 1400) },
             .{ .tool = "trivy", .available = false, .samples = &.{}, .stats = null },
         } },
         .{ .name = "debian", .path = "", .tools = &.{
-            .{ .tool = "z2", .available = true, .samples = &.{}, .stats = mk.stats(114, null) },
+            .{ .tool = "swivy", .available = true, .samples = &.{}, .stats = mk.stats(114, null) },
         } },
         .{ .name = "ubuntu", .path = "", .tools = &.{
-            .{ .tool = "z2", .available = true, .samples = &.{}, .stats = mk.stats(1, 1) },
+            .{ .tool = "swivy", .available = true, .samples = &.{}, .stats = mk.stats(1, 1) },
         } },
     };
     const outcome = try checkBudget(arena, budget, &images);
@@ -1775,7 +1775,7 @@ test "parseArgs: defaults and overrides" {
     try testing.expectEqualStrings("mirror.gcr.io", opts.mirror.?);
     try testing.expectEqualStrings("bench/parity/db", opts.db_dir.?);
     try testing.expect(defaults.mirror == null);
-    try testing.expectEqualStrings(default_z2, opts.z2);
+    try testing.expectEqualStrings(default_swivy, opts.swivy);
     try testing.expectEqualStrings(default_manifest, opts.manifest);
 }
 
@@ -1812,20 +1812,20 @@ test "withoutRegistry: host component is dropped, bare repositories kept" {
 }
 
 test "Tool.name: variant names, scanner and timed-window flags" {
-    try testing.expectEqualStrings("z2-registry-cold", Tool.z2_registry_cold.name());
-    try testing.expectEqualStrings("z2-registry-warm", Tool.z2_registry_warm.name());
-    try testing.expectEqualStrings("docker-pull+z2-docker", Tool.docker_pull_z2_docker.name());
+    try testing.expectEqualStrings("swivy-registry-cold", Tool.swivy_registry_cold.name());
+    try testing.expectEqualStrings("swivy-registry-warm", Tool.swivy_registry_warm.name());
+    try testing.expectEqualStrings("docker-pull+swivy-docker", Tool.docker_pull_swivy_docker.name());
     try testing.expectEqualStrings("docker-pull+trivy", Tool.docker_pull_trivy.name());
     try testing.expectEqualStrings("trivy-warm-pull", Tool.trivy_warm_pull.name());
-    try testing.expectEqualStrings("z2", Tool.z2.name());
+    try testing.expectEqualStrings("swivy", Tool.swivy.name());
     try testing.expectEqualStrings("trivy", Tool.trivy.name());
-    try testing.expect(Tool.docker_pull_z2_docker.isZ2());
-    try testing.expect(!Tool.docker_pull_trivy.isZ2());
-    try testing.expect(!Tool.trivy_warm_pull.isZ2());
-    try testing.expect(Tool.docker_pull_z2_docker.pullsInsideTiming());
+    try testing.expect(Tool.docker_pull_swivy_docker.isSwivy());
+    try testing.expect(!Tool.docker_pull_trivy.isSwivy());
+    try testing.expect(!Tool.trivy_warm_pull.isSwivy());
+    try testing.expect(Tool.docker_pull_swivy_docker.pullsInsideTiming());
     try testing.expect(Tool.docker_pull_trivy.pullsInsideTiming());
     try testing.expect(!Tool.trivy_warm_pull.pullsInsideTiming());
-    try testing.expect(!Tool.z2_registry_cold.pullsInsideTiming());
+    try testing.expect(!Tool.swivy_registry_cold.pullsInsideTiming());
     try testing.expect(Tool.docker_pull_trivy.clearsTrivyCache());
     try testing.expect(Tool.trivy_warm_pull.clearsTrivyCache());
     try testing.expect(!Tool.trivy.clearsTrivyCache());
@@ -1889,25 +1889,25 @@ test "liveSummary: ratios, verdicts, failed and missing variants" {
     const images = [_]ImageReport{
         // Passing image: 1000 ms cold vs 4000 (docker) and 6000 (trivy).
         .{ .name = "fast", .path = null, .ref = "r/fast@sha256:1", .tools = &.{
-            mk.tool(.z2_registry_cold, mk.stats(1000, null)),
-            mk.tool(.z2_registry_warm, mk.stats(500, null)),
-            mk.tool(.docker_pull_z2_docker, mk.stats(4000, 3500)),
+            mk.tool(.swivy_registry_cold, mk.stats(1000, null)),
+            mk.tool(.swivy_registry_warm, mk.stats(500, null)),
+            mk.tool(.docker_pull_swivy_docker, mk.stats(4000, 3500)),
             mk.tool(.docker_pull_trivy, mk.stats(6000, 3600)),
             mk.tool(.trivy_warm_pull, mk.stats(200, null)),
         } },
         // Failing image (2x, 2.5x) whose trivy-warm-pull failed.
         .{ .name = "slow", .path = null, .ref = "r/slow@sha256:2", .failed = true, .tools = &.{
-            mk.tool(.z2_registry_cold, mk.stats(2000, null)),
-            mk.tool(.z2_registry_warm, mk.stats(2000, null)),
-            mk.tool(.docker_pull_z2_docker, mk.stats(4000, 1000)),
+            mk.tool(.swivy_registry_cold, mk.stats(2000, null)),
+            mk.tool(.swivy_registry_warm, mk.stats(2000, null)),
+            mk.tool(.docker_pull_swivy_docker, mk.stats(4000, 1000)),
             mk.tool(.docker_pull_trivy, mk.stats(5000, 1000)),
             mk.tool(.trivy_warm_pull, null),
         } },
         // Cold failed before any sample: no ratio at all.
         .{ .name = "gone", .path = null, .ref = "r/gone@sha256:3", .failed = true, .tools = &.{
-            mk.tool(.z2_registry_cold, null),
-            mk.tool(.z2_registry_warm, null),
-            mk.tool(.docker_pull_z2_docker, mk.stats(4000, 1000)),
+            mk.tool(.swivy_registry_cold, null),
+            mk.tool(.swivy_registry_warm, null),
+            mk.tool(.docker_pull_swivy_docker, mk.stats(4000, 1000)),
             mk.tool(.docker_pull_trivy, mk.stats(5000, 1000)),
             mk.tool(.trivy_warm_pull, mk.stats(100, null)),
         } },
@@ -1926,7 +1926,7 @@ test "liveSummary: ratios, verdicts, failed and missing variants" {
     try testing.expectApproxEqAbs(@as(f64, 12.0), fast.ratio_trivy_over_warm.?, 1e-9);
     try testing.expectApproxEqAbs(@as(f64, 0.2), fast.ratio_trivy_warm_pull_over_cold.?, 1e-9);
     try testing.expectEqual(@as(?f64, 3500), fast.docker_pull_ms);
-    try testing.expectEqual(@as(?f64, 500), fast.z2_docker_scan_ms);
+    try testing.expectEqual(@as(?f64, 500), fast.swivy_docker_scan_ms);
     try testing.expectEqual(@as(?f64, 2400), fast.trivy_scan_ms);
     try testing.expect(!fast.failed);
 
@@ -1973,13 +1973,13 @@ test "parseTimings: bytes_downloaded is optional and survives into the stats" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    const without = try parseToolOutput(arena, .z2_registry_cold,
+    const without = try parseToolOutput(arena, .swivy_registry_cold,
         \\{"findings": [], "timings": {"manifest_ns": 1, "layers_ns": 2, "inventory_ns": 3,
         \\ "match_ns": 4, "layer_tasks": 1, "osv_tasks": 0, "bytes_extracted": 10}}
     );
     try testing.expect(without.timings.?.bytes_downloaded == null);
 
-    const with = try parseToolOutput(arena, .z2_registry_warm,
+    const with = try parseToolOutput(arena, .swivy_registry_warm,
         \\{"findings": [], "timings": {"manifest_ns": 1, "layers_ns": 2, "inventory_ns": 3,
         \\ "match_ns": 4, "layer_tasks": 1, "osv_tasks": 0, "bytes_extracted": 10, "bytes_downloaded": 3456}}
     );

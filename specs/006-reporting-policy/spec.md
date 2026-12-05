@@ -56,7 +56,7 @@ A CI job fails only on what the team cares about.
    findings are reported and counted for the exit code.
 2. **Given** `--ignore-unfixed`, **When** scanned, **Then** findings with no
    fixed version are omitted.
-3. **Given** a `.z2ignore` file (or `--ignorefile`) listing ids with optional
+3. **Given** a `.swivyignore` file (or `--ignorefile`) listing ids with optional
    expiry dates and reasons, **When** scanned, **Then** listed ids are omitted
    and reported as "ignored" in JSON.
 4. **Given** `--exit-code 3`, **When** filtered findings remain, **Then** the

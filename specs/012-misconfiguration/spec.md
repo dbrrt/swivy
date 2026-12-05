@@ -6,7 +6,7 @@
 
 ## Context
 
-Trivy's `config` scanner evaluates IaC against built-in policies. z2 scopes
+Trivy's `config` scanner evaluates IaC against built-in policies. swivy scopes
 this to the two inputs every image scan already has or commonly ships with:
 the image's own build history (equivalent to its Dockerfile) and Kubernetes
 manifests found in the target. Checks are declarative Zig tables, not a
@@ -25,7 +25,7 @@ missing resource limits, `hostNetwork`, `runAsNonRoot` unset, `latest`
 images, writable root filesystem, missing probes.
 
 ### User Story 3 - Policy control (Priority: P2)
-`--misconfig-severity`, per-check ignore via `.z2ignore` (check id), and
+`--misconfig-severity`, per-check ignore via `.swivyignore` (check id), and
 SARIF output with one rule per check.
 
 ### Edge Cases
@@ -46,7 +46,7 @@ SARIF output with one rule per check.
 
 ## Success Criteria *(mandatory)*
 - **SC-001**: Every check has a positive and negative fixture.
-- **SC-002**: On the reference images, z2's image-config results agree with
+- **SC-002**: On the reference images, swivy's image-config results agree with
   Trivy's Dockerfile checks for the overlapping check set.
 - **SC-003**: Kubernetes manifest scanning of 1 000 files completes in
   under 1 second.

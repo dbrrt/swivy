@@ -1,6 +1,6 @@
 # The wave workflow
 
-z2's work is organized as a sequence of **waves**, each a
+swivy's work is organized as a sequence of **waves**, each a
 [Spec Kit](https://github.com/github/spec-kit) feature under
 `specs/NNN-<name>/`, moving through the same four artifacts every time:
 

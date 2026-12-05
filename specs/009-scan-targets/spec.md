@@ -6,7 +6,7 @@
 
 ## Context
 
-z2 scans images only. Trivy users also scan a directory (`trivy fs`), a
+swivy scans images only. Trivy users also scan a directory (`trivy fs`), a
 mounted rootfs, a source repository, and existing SBOMs. The inventory and
 matching stages are target-agnostic already (they consume a merged set of
 package databases, language manifests and os-release); this wave adds
@@ -17,7 +17,7 @@ directory walk or an SBOM document.
 
 ### User Story 1 - Scan a directory or rootfs (Priority: P1)
 
-`z2 scan --fs <dir>` walks the directory in parallel, classifies the same
+`swivy scan --fs <dir>` walks the directory in parallel, classifies the same
 paths as the image path does, and reports findings with file paths.
 
 **Acceptance Scenarios**:
@@ -32,16 +32,16 @@ paths as the image path does, and reports findings with file paths.
 
 ### User Story 2 - Scan a git repository (Priority: P2)
 
-`z2 scan --repo <path|url>` scans the working tree (or a shallow clone of a
+`swivy scan --repo <path|url>` scans the working tree (or a shallow clone of a
 URL) and reports the commit.
 
 ### User Story 3 - Scan an SBOM (Priority: P2)
 
-`z2 scan --sbom bom.json` reads a CycloneDX 1.4+ or SPDX 2.3 JSON document,
+`swivy scan --sbom bom.json` reads a CycloneDX 1.4+ or SPDX 2.3 JSON document,
 extracts components as packages and matches them.
 
 **Acceptance Scenarios**:
-1. **Given** a CycloneDX BOM produced by z2 itself, **When** rescanned,
+1. **Given** a CycloneDX BOM produced by swivy itself, **When** rescanned,
    **Then** findings equal the original scan's.
 2. **Given** an SPDX document with purls, **When** scanned, **Then** every
    component with a supported purl type is matched; others are counted as
@@ -63,7 +63,7 @@ extracts components as packages and matches them.
 - **FR-003**: `--fs` and `--repo` MUST honour `--scanners`, `--skip-dirs`,
   `--skip-files`.
 - **FR-004**: SBOM input MUST parse CycloneDX JSON and SPDX JSON, mapping
-  purl types to z2 ecosystems.
+  purl types to swivy ecosystems.
 - **FR-005**: Reports MUST name the target kind and path (or commit) in
   table, JSON, SARIF and CycloneDX outputs.
 
@@ -75,7 +75,7 @@ extracts components as packages and matches them.
 - **SC-001**: `--fs` on an extracted reference image equals the image scan.
 - **SC-002**: A 500k-file tree walks in under 2 seconds on 8 cores with
   peak RSS under 200 MB.
-- **SC-003**: Round-trip through z2's own CycloneDX output loses no
+- **SC-003**: Round-trip through swivy's own CycloneDX output loses no
   findings.
 
 ## Assumptions

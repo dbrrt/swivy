@@ -210,7 +210,7 @@ fn isNodeModulesPackageJson(p: []const u8) bool {
 /// depth) or its `default/` subdirectory, not further nested. `default/`
 /// holds the gems Ruby itself ships (`json`, `psych`, `resolv`, `uri`, ...,
 /// 60-odd on ruby:3.3), which get CVEs like any other gem and which Trivy
-/// inventories too; spec 007 T005 found z2 skipping all of them.
+/// inventories too; spec 007 T005 found swivy skipping all of them.
 fn isSpecificationsGemspec(p: []const u8) bool {
     if (!std.mem.endsWith(u8, p, ".gemspec")) return false;
     const marker = "specifications/";

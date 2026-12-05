@@ -52,7 +52,7 @@ src/
     │                                  GC, crash-fault injection points
     ├── mirror.zig                       signed, content-addressed
     │                                  distribution (db pack / --mirror)
-    └── cli.zig                          z2 db <subcommand> dispatch
+    └── cli.zig                          swivy db <subcommand> dispatch
 
 tools/                  opt-in benchmarks and stress tests, never part of
                         `zig build test`/`just ci`: db_mp_stress.zig,
@@ -68,7 +68,7 @@ testdata/                every fixture zig build test runs against —
 
 `src/db/` is deliberately split into two halves that never share a code
 path touching mutable state: `reader.zig`/`match.zig` (used by every
-`z2 scan`) and everything else (used only by `z2 db update`/`pack`). This
+`swivy scan`) and everything else (used only by `swivy db update`/`pack`). This
 mirrors [Strata](./strata.md)'s own design: the only lock in the whole
 database is a writer-only advisory lock no reader ever opens.
 

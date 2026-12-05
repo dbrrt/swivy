@@ -1,4 +1,4 @@
-//! `MANIFEST.z2m` read/validate/write (design.md §3.4).
+//! `MANIFEST.swivym` read/validate/write (design.md §3.4).
 //!
 //! `parse` operates on a plain `[]const u8` — in production that slice is
 //! `reader.zig`'s `mmap.memory` (the whole manifest file, mapped read-only
@@ -18,7 +18,7 @@
 const std = @import("std");
 const format = @import("format.zig");
 
-/// Parsed, bounds-checked view over one `MANIFEST.z2m`'s bytes. Every slice
+/// Parsed, bounds-checked view over one `MANIFEST.swivym`'s bytes. Every slice
 /// here aliases `bytes` (the caller's buffer/mapping) — nothing is copied.
 pub const Manifest = struct {
     header: format.ManifestHeader,
@@ -36,7 +36,7 @@ pub const Manifest = struct {
     }
 };
 
-/// Parses and validates `bytes` as a complete `MANIFEST.z2m`: header magic/
+/// Parses and validates `bytes` as a complete `MANIFEST.swivym`: header magic/
 /// major/`header_len`/`byte_order`, `header_crc32c` over `[0, 124)`, every
 /// table in bounds, and the trailing 32-byte BLAKE3-256 self-check over
 /// `[0, len-32)` (design.md §3.4's "Trailer"). This trailer is a
@@ -90,7 +90,7 @@ pub const EncodeInput = struct {
     hash_algo: u32 = format.hash_algo_xxhash3_64,
     name_norm_version: u32,
     encoders_version: u32,
-    z2_version: u32 = 0,
+    swivy_version: u32 = 0,
     sub_bucket_bits: u16 = format.sub_bucket_bits,
     total_advisories: u64 = 0,
     total_packages: u64 = 0,
@@ -101,7 +101,7 @@ pub const EncodeInput = struct {
     strings: []const u8,
 };
 
-/// Serialises `input` into a complete `MANIFEST.z2m` byte buffer (header +
+/// Serialises `input` into a complete `MANIFEST.swivym` byte buffer (header +
 /// BASE_ECO + ECO + SHARD + STRINGS + 32-byte trailer), `gpa`-owned. The
 /// table order and offsets are exactly design.md §3.4's.
 pub fn encode(gpa: std.mem.Allocator, input: EncodeInput) ![]u8 {
@@ -125,7 +125,7 @@ pub fn encode(gpa: std.mem.Allocator, input: EncodeInput) ![]u8 {
         .hash_algo = input.hash_algo,
         .name_norm_version = input.name_norm_version,
         .encoders_version = input.encoders_version,
-        .z2_version = input.z2_version,
+        .swivy_version = input.swivy_version,
         .base_eco_count = base_eco_count,
         .eco_count = eco_count,
         .shard_count = shard_count,
@@ -173,7 +173,7 @@ pub fn reencode(gpa: std.mem.Allocator, m: Manifest, base_ecos: []const format.B
         .hash_algo = m.header.hash_algo,
         .name_norm_version = m.header.name_norm_version,
         .encoders_version = m.header.encoders_version,
-        .z2_version = m.header.z2_version,
+        .swivy_version = m.header.swivy_version,
         .sub_bucket_bits = m.header.sub_bucket_bits,
         .total_advisories = m.header.total_advisories,
         .total_packages = m.header.total_packages,

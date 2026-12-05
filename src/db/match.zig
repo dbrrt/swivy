@@ -995,7 +995,7 @@ test "match: a corrupted page CRC is caught and reported CorruptShard (FR-014)" 
         defer gen_dir.close(io);
         var eco_dir = try gen_dir.openDir(io, "Alpine", .{});
         defer eco_dir.close(io);
-        const file = try eco_dir.openFile(io, "s000.z2s", .{ .mode = .read_write });
+        const file = try eco_dir.openFile(io, "s000.swivys", .{ .mode = .read_write });
         defer file.close(io);
         var byte: [1]u8 = undefined;
         const off = format.shard_body_off + 40;

@@ -4,7 +4,7 @@
 
 # Getting Started
 
-- [Building z2](./getting-started/building.md)
+- [Building swivy](./getting-started/building.md)
 - [Your first scan](./getting-started/first-scan.md)
 - [Choosing a scan target](./getting-started/targets.md)
 - [Reading the output](./getting-started/output.md)
