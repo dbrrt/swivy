@@ -6,14 +6,14 @@ name: Release
 #
 # The binary build checks out private coraild-labs/corail and runs only
 # when CORAIL_DEPLOY_KEY is set. Without that secret the workflow still
-# opens the release and skips the archives. `moon run release`
+# opens the release and skips the packages. `moon run release`
 # cross-compiles Linux x86_64, Linux aarch64, and aarch64-macos via Zig's
-# bundled libSystem stubs. The archives are packed on Linux so the
-# executable bit is inside the tarball (artifact upload drops file modes).
-# A macOS runner extracts the Apple Silicon archive and runs it before
-# anything is published. workflow_dispatch on a branch builds and
-# smoke-tests without publishing. The Tag release workflow tags a commit
-# and dispatches this workflow on that tag so the publish job runs.
+# bundled libSystem stubs. Linux binaries are packed as .deb on Ubuntu.
+# A macOS runner strips the Apple Silicon binary, runs it, and packs the
+# .pkg. SHA256SUMS covers the packages. workflow_dispatch on a branch
+# builds and smoke-tests without publishing. The Tag release workflow
+# tags a commit and dispatches this workflow on that tag so the publish
+# job runs.
 
 on:
   push:
@@ -127,7 +127,7 @@ jobs:
       - name: Cross-compile release binaries
         run: moon run release
 
-      - name: Check each binary and pack archives
+      - name: Check each binary and pack deb packages
         run: |
           set -eu
           file dist/x86_64-linux-musl/swivy
@@ -137,7 +137,6 @@ jobs:
           file dist/aarch64-linux-musl/swivy | grep -q 'statically linked'
           file dist/aarch64-macos/swivy | grep -q 'Mach-O'
           limit=$((8 * 1024 * 1024))
-          mkdir -p release
           for target in x86_64-linux-musl aarch64-linux-musl aarch64-macos; do
             bin="dist/${target}/swivy"
             size=$(stat -c%s "$bin")
@@ -146,14 +145,16 @@ jobs:
               echo "$bin is larger than 8 MB" >&2
               exit 1
             fi
-            tar -C "dist/${target}" -czf "release/swivy-${target}.tar.gz" swivy
           done
-          cd release
-          sha256sum swivy-*.tar.gz > SHA256SUMS
-          # The archive that ships must still run.
-          mkdir -p "$RUNNER_TEMP/linux-smoke"
-          tar -C "$RUNNER_TEMP/linux-smoke" -xzf swivy-x86_64-linux-musl.tar.gz
-          "$RUNNER_TEMP/linux-smoke/swivy" --version
+          version=$(awk -F'"' '/^[[:space:]]*\.version[[:space:]]*=/ { print $2; exit }' build.zig.zon)
+          chmod +x tools/pack-deb.sh
+          tools/pack-deb.sh dist/x86_64-linux-musl/swivy amd64 "$version" release/swivy_amd64.deb
+          tools/pack-deb.sh dist/aarch64-linux-musl/swivy arm64 "$version" release/swivy_arm64.deb
+          mkdir -p release/macos
+          cp dist/aarch64-macos/swivy release/macos/swivy
+          dpkg-deb --fsys-tarfile release/swivy_amd64.deb | tar -xO ./usr/bin/swivy > "$RUNNER_TEMP/swivy"
+          chmod +x "$RUNNER_TEMP/swivy"
+          "$RUNNER_TEMP/swivy" --version
 
       - uses: actions/upload-artifact@v4
         with:
@@ -175,25 +176,32 @@ jobs:
           name: release-archives
           path: release
 
-      - name: Run the macOS binary from its archive
+      - name: Run the macOS binary and pack the pkg
         run: |
           set -eu
-          sums=$(find release -name SHA256SUMS -type f)
-          count=$(printf '%s\n' "$sums" | grep -c .)
+          bin=$(find release -path '*/macos/swivy' -type f)
+          count=$(printf '%s\n' "$bin" | grep -c .)
           test "$count" -eq 1
-          cd "$(dirname "$sums")"
-          shasum -a 256 -c SHA256SUMS
-          mkdir -p "$RUNNER_TEMP/macos-smoke"
-          tar -C "$RUNNER_TEMP/macos-smoke" -xzf swivy-aarch64-macos.tar.gz
-          chmod +x "$RUNNER_TEMP/macos-smoke/swivy"
+          stage=$(dirname "$(dirname "$bin")")
+          chmod +x "$bin"
           # Zig's own Mach-O strip is killed with SIGSYS on macOS 26.
           # The system strip leaves a binary that runs.
-          strip "$RUNNER_TEMP/macos-smoke/swivy"
-          "$RUNNER_TEMP/macos-smoke/swivy" --version
-          tar -C "$RUNNER_TEMP/macos-smoke" -czf swivy-aarch64-macos.tar.gz swivy
-          shasum -a 256 swivy-*.tar.gz > SHA256SUMS
+          strip "$bin"
+          "$bin" --version
+          version=$("$bin" --version | awk '{ print $2 }')
+          root=$(mktemp -d)
+          install -m 755 "$bin" "$root/swivy"
+          pkgbuild \
+            --root "$root" \
+            --identifier io.github.dbrrt.swivy \
+            --version "$version" \
+            --install-location /usr/local/bin \
+            "$stage/swivy.pkg"
+          cd "$stage"
+          shasum -a 256 swivy_amd64.deb swivy_arm64.deb swivy.pkg > SHA256SUMS
+          shasum -a 256 -c SHA256SUMS
           mkdir -p "$GITHUB_WORKSPACE/publish"
-          cp swivy-*.tar.gz SHA256SUMS "$GITHUB_WORKSPACE/publish/"
+          cp swivy_amd64.deb swivy_arm64.deb swivy.pkg SHA256SUMS "$GITHUB_WORKSPACE/publish/"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -231,18 +239,27 @@ jobs:
             test "$count" -eq 1
             cd "$(dirname "$sums")"
             sha256sum -c SHA256SUMS
-            assets=(swivy-*.tar.gz SHA256SUMS)
+            assets=(swivy_amd64.deb swivy_arm64.deb swivy.pkg SHA256SUMS)
           fi
           args=(--title "$tag" --generate-notes --verify-tag --target "$GITHUB_SHA")
           if [ "${#assets[@]}" -gt 0 ]; then
             notes=$(cat <<'EOF'
-          Static binaries for Linux x86_64, Linux aarch64, and macOS Apple Silicon (15 or newer). Each archive contains the executable.
+          Linux x86_64, Linux aarch64, and macOS Apple Silicon (15 or newer). Check the package against SHA256SUMS.
 
           ```bash
-          swivy --version
+          curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/swivy_amd64.deb -O https://github.com/dbrrt/swivy/releases/latest/download/SHA256SUMS
+          sha256sum -c --ignore-missing SHA256SUMS && sudo dpkg -i swivy_amd64.deb
           ```
 
-          prints the version from build.zig.zon and the git commit.
+          ```bash
+          curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/swivy_arm64.deb -O https://github.com/dbrrt/swivy/releases/latest/download/SHA256SUMS
+          sha256sum -c --ignore-missing SHA256SUMS && sudo dpkg -i swivy_arm64.deb
+          ```
+
+          ```bash
+          curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/swivy.pkg -O https://github.com/dbrrt/swivy/releases/latest/download/SHA256SUMS
+          grep swivy.pkg SHA256SUMS | shasum -a 256 -c && sudo installer -pkg swivy.pkg -target /
+          ```
           EOF
             )
             args+=(--notes "$notes")

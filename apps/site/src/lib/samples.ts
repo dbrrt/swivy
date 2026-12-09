@@ -1,19 +1,13 @@
 export const fetchCommand = "zig fetch --save git+https://github.com/dbrrt/swivy.git";
 
-export const releaseDownload = `curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/swivy-x86_64-linux-musl.tar.gz
-curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/SHA256SUMS
-grep swivy-x86_64-linux-musl.tar.gz SHA256SUMS | sha256sum -c
-tar -xzf swivy-x86_64-linux-musl.tar.gz`;
+export const releaseDownload = `curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/swivy_amd64.deb -O https://github.com/dbrrt/swivy/releases/latest/download/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS && sudo dpkg -i swivy_amd64.deb`;
 
-export const releaseLinuxArm = `curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/swivy-aarch64-linux-musl.tar.gz
-grep swivy-aarch64-linux-musl.tar.gz SHA256SUMS | sha256sum -c
-tar -xzf swivy-aarch64-linux-musl.tar.gz`;
+export const releaseLinuxArm = `curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/swivy_arm64.deb -O https://github.com/dbrrt/swivy/releases/latest/download/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS && sudo dpkg -i swivy_arm64.deb`;
 
-export const releaseMac = `curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/swivy-aarch64-macos.tar.gz
-grep swivy-aarch64-macos.tar.gz SHA256SUMS | shasum -a 256 -c
-tar -xzf swivy-aarch64-macos.tar.gz`;
-
-export const releaseQuarantine = "xattr -d com.apple.quarantine swivy";
+export const releaseMac = `curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/swivy.pkg -O https://github.com/dbrrt/swivy/releases/latest/download/SHA256SUMS
+grep swivy.pkg SHA256SUMS | shasum -a 256 -c && sudo installer -pkg swivy.pkg -target /`;
 
 export const binaryPath = "zig-out/bin/swivy";
 

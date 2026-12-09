@@ -21,7 +21,6 @@ import {
   releaseDownload,
   releaseLinuxArm,
   releaseMac,
-  releaseQuarantine,
   scanCommand,
   scanFs,
   scanJson,
@@ -44,18 +43,16 @@ import {
     <h1 class="sr-only">Guide</h1>
 
     <h2 id="install">Install</h2>
-    <p>Download a binary, or fetch the package with Zig 0.16.0 and import the module.</p>
+    <p>Install a package, or fetch the module with Zig 0.16.0.</p>
 
-    <h3 id="download">Download a binary</h3>
-    <p>Each <a href="https://github.com/dbrrt/swivy/releases">GitHub release</a> has a static binary for Linux x86_64, Linux aarch64, and macOS Apple Silicon. The archive contains the executable.</p>
+    <h3 id="download">Install a package</h3>
+    <p>Each <a href="https://github.com/dbrrt/swivy/releases">GitHub release</a> has a <code>.deb</code> for Linux and a <code>.pkg</code> for macOS Apple Silicon (15 or newer). Check it against <code>SHA256SUMS</code>.</p>
     <p>Linux x86_64.</p>
     <CodeBlock label="Shell" copy={releaseDownload} code={highlight(releaseDownload, "shell")} />
     <p>Linux aarch64.</p>
     <CodeBlock label="Shell" copy={releaseLinuxArm} code={highlight(releaseLinuxArm, "shell")} />
-    <p>macOS Apple Silicon, version 15 or newer.</p>
+    <p>macOS.</p>
     <CodeBlock label="Shell" copy={releaseMac} code={highlight(releaseMac, "shell")} />
-    <p>Clear the quarantine flag when Gatekeeper blocks the unsigned binary.</p>
-    <CodeBlock label="Shell" copy={releaseQuarantine} code={highlight(releaseQuarantine, "shell")} />
 
     <h3 id="fetch">Fetch the package</h3>
     <CodeBlock label="Shell" copy={fetchCommand} code={highlight(fetchCommand, "shell")} />
