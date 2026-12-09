@@ -160,3 +160,58 @@ export function highlight(source: string, lang: "zig" | "shell"): string {
   if (lang === "shell") return highlightShell(source);
   return highlightZig(source);
 }
+
+const severities: Record<string, string> = {
+  CRITICAL: "sev-critical",
+  HIGH: "sev-high",
+  MEDIUM: "sev-medium",
+  LOW: "sev-low",
+  UNKNOWN: "sev-unknown",
+};
+
+export function highlightReport(source: string): string {
+  return source
+    .split("\n")
+    .map((line) => {
+      if (line === "no known vulnerabilities found") return span("report-clear", line);
+      if (line.startsWith("== ") && line.endsWith(" ==")) return span("report-section", line);
+      if (line.includes(" vulnerable package")) return span("report-count", line);
+      return esc(line).replace(/\b(CRITICAL|HIGH|MEDIUM|LOW|UNKNOWN)\b/g, (word) => span(severities[word], word));
+    })
+    .join("\n");
+}
+
+export function highlightJson(source: string): string {
+  let out = "";
+  let i = 0;
+  while (i < source.length) {
+    const char = source[i];
+    if (char === '"') {
+      let end = i + 1;
+      while (end < source.length && source[end] !== '"') {
+        end += source[end] === "\\" ? 2 : 1;
+      }
+      if (end < source.length) end += 1;
+      const token = source.slice(i, end);
+      const isKey = /^\s*:/.test(source.slice(end));
+      out += span(isKey ? "report-key" : "st", token);
+      i = end;
+      continue;
+    }
+    if (char === "-" || /[0-9]/.test(char)) {
+      const end = readWhile(source, i, (c) => /[0-9.eE+-]/.test(c));
+      out += span("nu", source.slice(i, end === i ? i + 1 : end));
+      i = end === i ? i + 1 : end;
+      continue;
+    }
+    const word = source.startsWith("true", i) ? "true" : source.startsWith("false", i) ? "false" : source.startsWith("null", i) ? "null" : "";
+    if (word && !isIdent(source[i + word.length] ?? "")) {
+      out += span("kw", word);
+      i += word.length;
+      continue;
+    }
+    out += esc(char);
+    i += 1;
+  }
+  return out;
+}

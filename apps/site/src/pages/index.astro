@@ -1,13 +1,59 @@
 ---
 import CodeBlock from "../components/CodeBlock.astro";
 import Base from "../layouts/Base.astro";
-import { highlight } from "../lib/highlight";
-import { fetchCommand, scanCommand, scanReport } from "../lib/samples";
+import { highlight, highlightJson, highlightReport } from "../lib/highlight";
+import {
+  fetchCommand,
+  scanCommand,
+  scanJsonCommand,
+  scanJsonReport,
+  scanOsCommand,
+  scanOsReport,
+  scanRepoCommand,
+  scanRepoReport,
+  scanReport,
+} from "../lib/samples";
 import { url } from "../lib/url";
 
 const fetchUrl = fetchCommand.replace(/^zig fetch --save\s+/, "");
-const scanHtml = highlight(scanCommand, "shell");
-const reportHtml = scanReport.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+const scans = [
+  {
+    id: "image",
+    label: "Image",
+    command: scanCommand,
+    report: scanReport,
+    reportHtml: highlightReport(scanReport),
+    findings: false,
+  },
+  {
+    id: "os",
+    label: "OS",
+    command: scanOsCommand,
+    report: scanOsReport,
+    reportHtml: highlightReport(scanOsReport),
+    findings: true,
+    severity: "critical",
+  },
+  {
+    id: "repo",
+    label: "Repo",
+    command: scanRepoCommand,
+    report: scanRepoReport,
+    reportHtml: highlightReport(scanRepoReport),
+    findings: true,
+    severity: "high",
+  },
+  {
+    id: "json",
+    label: "JSON",
+    command: scanJsonCommand,
+    report: scanJsonReport,
+    reportHtml: highlightJson(scanJsonReport),
+    findings: true,
+    severity: "critical",
+  },
+];
 
 const caption =
   "Offline ReleaseFast scans of the fixture tarballs: each cell is the median wall time, and this run is not a ranking.";
