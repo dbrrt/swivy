@@ -86,6 +86,119 @@ export const dbUpdate = "swivy db update";
 
 export const scanJson = "swivy scan alpine:3.20 --format json";
 
+export const scanTarCommand = "swivy scan --tar debian.tar";
+
+export const scanTarReport = `target: image debian.tar
+scanned 4 layer(s), 92 package(s)
+
+1 vulnerable package(s):
+
+== OS packages ==
+${tableHead}
+${tableRow("openssl", "3.0.11", "HIGH", "3.0.15", "CVE-2024-0001")}
+
+`;
+
+export const scanOciCommand = "swivy scan --oci-layout oci/";
+
+export const scanOciReport = `target: image oci/
+scanned 1 layer(s), 5 package(s)
+
+no known vulnerabilities found
+`;
+
+export const scanFsCommand = "swivy scan --fs rootfs/";
+
+export const scanFsReport = `target: fs rootfs/
+scanned 1 layer(s), 14 package(s)
+
+1 vulnerable package(s):
+
+== OS packages ==
+${tableHead}
+${tableRow("busybox", "1.36.1", "MEDIUM", "not fixed", "CVE-2024-0003")}
+
+`;
+
+export const scanSbomCommand = "swivy scan --sbom bom.json";
+
+export const scanSbomReport = `target: sbom bom.json
+scanned 1 layer(s), 1 package(s)
+
+1 vulnerable package(s):
+
+== OS packages ==
+${tableHead}
+${tableRow("openssl", "3.0.11", "CRITICAL", "3.0.15", "CVE-2024-0002")}
+
+`;
+
+export const scanSarifCommand = "swivy scan debian:12 --format sarif";
+
+export const scanSarifReport = `{
+  "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "swivy",
+          "informationUri": "https://github.com/dbrrt/swivy",
+          "version": "0.0.0",
+          "rules": [
+            {
+              "id": "CVE-2024-0002",
+              "shortDescription": { "text": "CVE-2024-0002" }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "CVE-2024-0002",
+          "ruleIndex": 0,
+          "level": "error",
+          "message": { "text": "CVE-2024-0002 affects openssl 3.0.11" }
+        }
+      ]
+    }
+  ]
+}
+`;
+
+export const scanCyclonedxCommand = "swivy scan debian:12 --format cyclonedx";
+
+export const scanCyclonedxReport = `{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-09-25T00:00:00Z",
+    "tools": {
+      "components": [
+        { "type": "application", "name": "swivy", "version": "0.0.0" }
+      ]
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "pkg:deb/openssl@3.0.11",
+      "name": "openssl",
+      "version": "3.0.11"
+    }
+  ],
+  "vulnerabilities": [
+    {
+      "id": "CVE-2024-0002",
+      "source": { "name": "OSV" },
+      "ratings": [ { "severity": "critical" } ],
+      "affects": [ { "ref": "pkg:deb/openssl@3.0.11" } ]
+    }
+  ]
+}
+`;
+
 export const scanTar = "swivy scan --tar alpine.tar";
 
 export const scanOci = "swivy scan --oci-layout <dir>";
