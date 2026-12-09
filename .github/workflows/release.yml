@@ -198,7 +198,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          sums=$(find release -name SHA256SUMS -type f)
+          sums=$(find publish -name SHA256SUMS -type f)
           count=$(printf '%s\n' "$sums" | grep -c .)
           test "$count" -eq 1
           dir=$(dirname "$sums")
@@ -206,9 +206,13 @@ jobs:
           sha256sum -c SHA256SUMS
           tag="$GITHUB_REF_NAME"
           notes=$(cat <<'EOF'
-          Static binaries for Linux x86_64, Linux aarch64, and macOS Apple Silicon. Each archive contains `swivy`. `SHA256SUMS` is GNU `sha256sum -c` format.
+          Static binaries for Linux x86_64, Linux aarch64, and macOS Apple Silicon (15 or newer). Each archive contains the executable.
 
-          `swivy --version` prints the version from `build.zig.zon` and the git commit.
+          ```bash
+          swivy --version
+          ```
+
+          prints the version from build.zig.zon and the git commit.
           EOF
           )
           args=(--title "$tag" --generate-notes --notes "$notes" --verify-tag --target "$GITHUB_SHA")

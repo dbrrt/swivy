@@ -25,14 +25,38 @@ swivy scan alpine:3.20
 
 ## Install
 
-[GitHub releases](https://github.com/dbrrt/swivy/releases) attach a static `swivy` binary for Linux x86_64, Linux aarch64, and macOS Apple Silicon, plus `SHA256SUMS`.
+[GitHub releases](https://github.com/dbrrt/swivy/releases) attach a static binary for Linux x86_64, Linux aarch64, and macOS Apple Silicon (15 or newer). The [install guide](https://dbrrt.github.io/swivy/guide/#download) checks the download.
+
+Linux x86_64:
 
 ```bash
 curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/swivy-x86_64-linux-musl.tar.gz
+curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/SHA256SUMS
+grep swivy-x86_64-linux-musl.tar.gz SHA256SUMS | sha256sum -c
 tar -xzf swivy-x86_64-linux-musl.tar.gz
 ```
 
-Linux aarch64 is `swivy-aarch64-linux-musl.tar.gz`. macOS Apple Silicon (15 or newer) is `swivy-aarch64-macos.tar.gz`. The [install guide](https://dbrrt.github.io/swivy/guide/#download) checks `SHA256SUMS` before unpacking. On macOS, clear the quarantine flag with `xattr -d com.apple.quarantine swivy` when Gatekeeper blocks the unsigned binary.
+Linux aarch64:
+
+```bash
+curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/swivy-aarch64-linux-musl.tar.gz
+grep swivy-aarch64-linux-musl.tar.gz SHA256SUMS | sha256sum -c
+tar -xzf swivy-aarch64-linux-musl.tar.gz
+```
+
+macOS Apple Silicon:
+
+```bash
+curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/swivy-aarch64-macos.tar.gz
+grep swivy-aarch64-macos.tar.gz SHA256SUMS | shasum -a 256 -c
+tar -xzf swivy-aarch64-macos.tar.gz
+```
+
+Clear the quarantine flag when Gatekeeper blocks the unsigned binary.
+
+```bash
+xattr -d com.apple.quarantine swivy
+```
 
 Zig 0.16.0. The [library install](https://dbrrt.github.io/swivy/guide/#fetch) uses this fetch.
 
@@ -48,7 +72,11 @@ const swivy_dep = b.dependency("swivy", .{
 exe.root_module.addImport("swivy", swivy_dep.module("swivy"));
 ```
 
-A checkout can use `.swivy = .{ .path = "../swivy" }` instead of a fetch.
+A checkout can use a path instead of a fetch.
+
+```zig
+.swivy = .{ .path = "../swivy" },
+```
 
 ## Features
 
@@ -72,7 +100,12 @@ swivy db update
 
 ## Build from source
 
-Clone https://github.com/dbrrt/swivy and https://github.com/coraild-labs/corail as `../corail`. Tasks use Zig 0.16.0 and moon 2.6.8.
+Clone both repositories. Tasks use Zig 0.16.0 and moon 2.6.8.
+
+```bash
+git clone https://github.com/dbrrt/swivy
+git clone https://github.com/coraild-labs/corail ../corail
+```
 
 | Task | Description |
 | --- | --- |
@@ -97,4 +130,14 @@ Offline ReleaseFast scans of the fixture tarballs: each cell is the median wall 
 
 ## Security
 
-`swivy db update --mirror` with `--insecure-mirror` accepts an unsigned database. Pass `--mirror-key` or set `SWIVY_MIRROR_KEY`.
+This accepts an unsigned database.
+
+```bash
+swivy db update --mirror --insecure-mirror
+```
+
+Pass the key instead.
+
+```bash
+swivy db update --mirror --mirror-key "$SWIVY_MIRROR_KEY"
+```

@@ -8,9 +8,20 @@ import {
   buildBinary,
   buildZig,
   dbUpdate,
+  binaryPath,
+  corailPath,
+  dbDir,
+  dbInspect,
+  exitCodeFlag,
   fetchCommand,
+  formatFlag,
+  ignoreFile,
+  offlineScan,
   pathDep,
   releaseDownload,
+  releaseLinuxArm,
+  releaseMac,
+  releaseQuarantine,
   scanCommand,
   scanFs,
   scanJson,
@@ -33,12 +44,18 @@ import {
     <h1 class="sr-only">Guide</h1>
 
     <h2 id="install">Install</h2>
-    <p>Download a binary, or fetch the package with Zig 0.16.0 and import the <code>swivy</code> module.</p>
+    <p>Download a binary, or fetch the package with Zig 0.16.0 and import the module.</p>
 
     <h3 id="download">Download a binary</h3>
-    <p>Each <a href="https://github.com/dbrrt/swivy/releases">GitHub release</a> has a static binary for Linux x86_64, Linux aarch64, and macOS Apple Silicon, plus <code>SHA256SUMS</code>. The archive contains <code>swivy</code>.</p>
+    <p>Each <a href="https://github.com/dbrrt/swivy/releases">GitHub release</a> has a static binary for Linux x86_64, Linux aarch64, and macOS Apple Silicon. The archive contains the executable.</p>
+    <p>Linux x86_64.</p>
     <CodeBlock label="Shell" copy={releaseDownload} code={highlight(releaseDownload, "shell")} />
-    <p>Linux aarch64 uses <code>swivy-aarch64-linux-musl.tar.gz</code>. macOS Apple Silicon, version 15 or newer, uses <code>swivy-aarch64-macos.tar.gz</code> and <code>shasum -a 256 -c</code> in place of <code>sha256sum -c</code>. On macOS, clear the quarantine flag with <code>xattr -d com.apple.quarantine swivy</code> when Gatekeeper blocks the unsigned binary.</p>
+    <p>Linux aarch64.</p>
+    <CodeBlock label="Shell" copy={releaseLinuxArm} code={highlight(releaseLinuxArm, "shell")} />
+    <p>macOS Apple Silicon, version 15 or newer.</p>
+    <CodeBlock label="Shell" copy={releaseMac} code={highlight(releaseMac, "shell")} />
+    <p>Clear the quarantine flag when Gatekeeper blocks the unsigned binary.</p>
+    <CodeBlock label="Shell" copy={releaseQuarantine} code={highlight(releaseQuarantine, "shell")} />
 
     <h3 id="fetch">Fetch the package</h3>
     <CodeBlock label="Shell" copy={fetchCommand} code={highlight(fetchCommand, "shell")} />
@@ -51,9 +68,11 @@ import {
     <CodeBlock label="build.zig.zon" copy={pathDep} code={highlight(pathDep, "zig")} />
 
     <h3 id="binary">Build the binary</h3>
-    <p>The <code>swivy</code> command is the binary from this repo. Clone it beside corail at <code>../corail</code>, then build.</p>
+    <p>Clone this repository beside corail, then build.</p>
+    <CodeBlock label="Path" copy={corailPath} code={highlight(corailPath, "shell")} />
     <CodeBlock label="Shell" copy={buildBinary} code={highlight(buildBinary, "shell")} />
-    <p>The binary is <code>zig-out/bin/swivy</code>.</p>
+    <p>The built file:</p>
+    <CodeBlock label="Path" copy={binaryPath} code={highlight(binaryPath, "shell")} />
 
     <h2 id="scan">Scan</h2>
     <h3 id="registry">Registry image</h3>
@@ -71,18 +90,26 @@ import {
     <h2 id="database">Database</h2>
     <p>Build the local database once. A later scan uses it when it is younger than 7 days.</p>
     <CodeBlock label="Shell" copy={dbUpdate} code={highlight(dbUpdate, "shell")} />
-    <p>The files land in <code>$XDG_CACHE_HOME/swivy/db</code>. <code>db status</code>, <code>db verify</code>, <code>db gc</code>, and <code>db rollback</code> inspect that database. <code>cache gc</code> bounds the layer cache.</p>
+    <p>The files land in this directory.</p>
+    <CodeBlock label="Path" copy={dbDir} code={highlight(dbDir, "shell")} />
+    <p>Inspect the database. The last command bounds the layer cache.</p>
+    <CodeBlock label="Shell" copy={dbInspect} code={highlight(dbInspect, "shell")} />
 
     <h2 id="report">Report</h2>
-    <p><code>--format</code> selects <code>table</code>, <code>json</code>, <code>sarif</code>, or <code>cyclonedx</code>.</p>
+    <p>Select the report.</p>
+    <CodeBlock label="Shell" copy={formatFlag} code={highlight(formatFlag, "shell")} />
     <CodeBlock label="Shell" copy={scanJson} code={highlight(scanJson, "shell")} />
 
     <h2 id="rules">Rules</h2>
     <ul>
       <li>Pass exactly one target.</li>
-      <li><code>--offline</code> inventories packages and skips matching.</li>
-      <li>A finding exits 1. <code>--exit-code</code> chooses another code.</li>
-      <li><code>.swivyignore</code> drops the vulnerability ids it lists, when that file is present.</li>
+      <li>A finding exits 1.</li>
     </ul>
+    <p>Inventories packages and skips matching.</p>
+    <CodeBlock label="Shell" copy={offlineScan} code={highlight(offlineScan, "shell")} />
+    <p>Choose another exit code.</p>
+    <CodeBlock label="Shell" copy={exitCodeFlag} code={highlight(exitCodeFlag, "shell")} />
+    <p>This file drops the vulnerability ids it lists, when it is present.</p>
+    <CodeBlock label="Path" copy={ignoreFile} code={highlight(ignoreFile, "shell")} />
   </article>
 </Base>

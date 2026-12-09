@@ -5,6 +5,18 @@ curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/SHA256SUMS
 grep swivy-x86_64-linux-musl.tar.gz SHA256SUMS | sha256sum -c
 tar -xzf swivy-x86_64-linux-musl.tar.gz`;
 
+export const releaseLinuxArm = `curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/swivy-aarch64-linux-musl.tar.gz
+grep swivy-aarch64-linux-musl.tar.gz SHA256SUMS | sha256sum -c
+tar -xzf swivy-aarch64-linux-musl.tar.gz`;
+
+export const releaseMac = `curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/swivy-aarch64-macos.tar.gz
+grep swivy-aarch64-macos.tar.gz SHA256SUMS | shasum -a 256 -c
+tar -xzf swivy-aarch64-macos.tar.gz`;
+
+export const releaseQuarantine = "xattr -d com.apple.quarantine swivy";
+
+export const binaryPath = "zig-out/bin/swivy";
+
 export const buildZig = `const swivy_dep = b.dependency("swivy", .{
     .target = target,
     .optimize = optimize,
@@ -88,6 +100,24 @@ export const scanJsonReport = `{
 `;
 
 export const dbUpdate = "swivy db update";
+
+export const dbDir = "$XDG_CACHE_HOME/swivy/db";
+
+export const dbInspect = `swivy db status
+swivy db verify
+swivy db gc
+swivy db rollback
+swivy cache gc`;
+
+export const formatFlag = "--format table|json|sarif|cyclonedx";
+
+export const offlineScan = "swivy scan alpine:3.20 --offline";
+
+export const exitCodeFlag = "--exit-code";
+
+export const ignoreFile = ".swivyignore";
+
+export const corailPath = "../corail";
 
 export const scanJson = "swivy scan alpine:3.20 --format json";
 
