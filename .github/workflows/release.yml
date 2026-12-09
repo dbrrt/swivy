@@ -190,11 +190,24 @@ jobs:
           "$bin" --version
           version=$("$bin" --version | awk '{ print $2 }')
           root=$(mktemp -d)
-          install -m 755 "$bin" "$root/swivy"
-          pkgbuild \
+          # mktemp is mode 700. pkgbuild applies that mode to
+          # --install-location, which would make /usr/local/bin private.
+          chmod 755 "$root"
+          COPYFILE_DISABLE=1 install -m 755 "$bin" "$root/swivy"
+          scripts=$(mktemp -d)
+          cat > "$scripts/postinstall" <<'EOF'
+          #!/bin/sh
+          chmod 755 /usr/local /usr/local/bin /usr/local/bin/swivy
+          rm -f /usr/local/bin/._swivy
+          exit 0
+          EOF
+          chmod 755 "$scripts/postinstall"
+          COPYFILE_DISABLE=1 pkgbuild \
             --root "$root" \
+            --scripts "$scripts" \
             --identifier io.github.dbrrt.swivy \
             --version "$version" \
+            --ownership recommended \
             --install-location /usr/local/bin \
             "$stage/swivy.pkg"
           cd "$stage"
