@@ -38,7 +38,7 @@ scanned 4 layer(s), 92 package(s)
 ${tableHead}
 ${tableRow("openssl", "3.0.11", "CRITICAL", "3.0.15", "CVE-2024-0002")}
 ${tableRow("libssl3", "3.0.11", "HIGH", "3.0.15", "CVE-2024-0001")}
-${tableRow("musl", "1.2.5-r0", "MEDIUM", "not fixed", "CVE-2024-0003")}
+${tableRow("libc6", "2.36-9", "MEDIUM", "not fixed", "CVE-2024-0003")}
 
 `;
 
