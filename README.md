@@ -6,75 +6,86 @@
 
 <p align="center">
   <a href="https://ziglang.org/download/"><img alt="Zig 0.16.0" src="https://img.shields.io/badge/zig-0.16.0-f7a41d.svg" /></a>
+  <a href="https://github.com/dbrrt/swivy/actions/workflows/ci.yml"><img alt="tests" src="https://img.shields.io/github/actions/workflow/status/dbrrt/swivy/ci.yml?branch=main&label=tests" /></a>
 </p>
 
-Pulls an image, streams each layer, and matches OS packages and language dependencies against a local memory-mapped database. Also accepts a `docker save` tarball, an OCI layout, a directory, a git repo, or a CycloneDX or SPDX SBOM.
-
-Status and the next waves are in the [roadmap](specs/ROADMAP.md). Flags are in the [CLI reference](docs/site/src/reference/cli.md). JSON fields are in the [report schema](docs/site/src/reference/report-schema.md).
-
-## Install
-
-Zig 0.16.0 on `PATH`, a sibling checkout of [corail](https://github.com/coraild-labs/corail), and [moon](https://moonrepo.dev) 2.6.9 (pinned in `.prototools`). `corail.lock` is the commit `moon run corail-check` verifies.
-
-```bash
-git clone https://github.com/dbrrt/swivy
-git clone https://github.com/coraild-labs/corail ../corail
-cd swivy
-moon run build
-```
-
-Binary: `zig-out/bin/swivy`. `moon run release` writes stripped static binaries for `x86_64-linux-musl`, `aarch64-linux-musl`, and `aarch64-macos` under `dist/`, plus `dist/SHA256SUMS`.
-
-## Scan
+<p align="center">
+<a href="https://dbrrt.github.io/swivy/">Docs</a> ·
+<a href="#install">Install</a> ·
+<a href="#features">Features</a> ·
+<a href="#quick-start">Quick start</a> ·
+<a href="#build-from-source">Build from source</a> ·
+<a href="#benchmarks">Benchmarks</a> ·
+<a href="#security">Security</a>
+</p>
 
 ```bash
-swivy db update
 swivy scan alpine:3.20
 ```
 
-`db update` builds a database under `$XDG_CACHE_HOME/swivy/db` (or `~/.cache/swivy/db`). From a checkout, `moon run scan -- alpine:3.20` is the same scan.
+## Install
 
-| Target | Command |
-| --- | --- |
-| Registry reference | `swivy scan alpine:3.20` |
-| `docker save` tarball | `swivy scan --tar <path>` |
-| OCI layout | `swivy scan --oci-layout <dir>` |
-| Directory or rootfs | `swivy scan --fs <dir>` |
-| Git repository | `swivy scan --repo <path-or-url>` |
-| CycloneDX or SPDX JSON | `swivy scan --sbom <file>` |
+Zig 0.16.0. The [install guide](https://dbrrt.github.io/swivy/guide/#install) uses this fetch.
 
-`db update`, `db status`, `db verify`, `db gc`, `db rollback`, and `cache gc` manage the database and the layer cache. Reports: table, JSON, SARIF, or CycloneDX (`--format`).
+```bash
+zig fetch --save git+https://github.com/dbrrt/swivy.git
+```
 
-## Tasks
+```zig
+const swivy_dep = b.dependency("swivy", .{
+    .target = target,
+    .optimize = optimize,
+});
+exe.root_module.addImport("swivy", swivy_dep.module("swivy"));
+```
+
+A checkout can use `.swivy = .{ .path = "../swivy" }` instead of a fetch.
+
+## Features
+
+- Pulls a registry image and streams each layer. No Docker daemon.
+- Also scans a tarball, an OCI layout, a directory, a git repo, or a CycloneDX or SPDX SBOM.
+- Matches OS packages and language dependencies against a local database, and falls back to OSV.dev.
+- Writes a table, JSON, SARIF, or CycloneDX.
+- Findings on the 11 pinned images match Trivy, with no unexplained differences.
+
+## Docs
+
+[https://dbrrt.github.io/swivy/](https://dbrrt.github.io/swivy/)
+
+## Quick start
+
+A scan matches against the local database after one update.
+
+```bash
+swivy db update
+```
+
+## Build from source
+
+Clone https://github.com/dbrrt/swivy and https://github.com/coraild-labs/corail as `../corail`. Tasks use Zig 0.16.0 and moon 2.6.8.
 
 | Task | Description |
 | --- | --- |
-| `moon run build` | Debug build |
-| `moon run test` | Offline fixture tests |
-| `moon run ci` | Format check and tests |
-| `moon run release` | Static binaries under `dist/` |
-| `moon run bench` | swivy vs Trivy on the fixture set |
-| `moon run bench-check` | Fail when a median exceeds `bench/budget.json` |
-| `moon run parity` | Diff findings against Trivy on 11 pinned images |
-| `moon run docs-serve` | Docs at http://localhost:3000 |
-
-`zig build`, `zig build -Doptimize=ReleaseFast`, and `zig build test` are the same steps without moon.
+| `moon run swivy:build` | Debug build |
+| `moon run swivy:test` | Offline fixture tests |
+| `moon run swivy:ci` | Format check and tests |
+| `moon run swivy:release` | Static binaries under `dist/` |
+| `moon run swivy:bench` | Time the fixture set |
+| `moon run swivy:bench-check` | Fail when a median exceeds `bench/budget.json` |
+| `moon run swivy:parity` | Diff findings against Trivy on 11 pinned images |
+| `moon run site:build` | Build the documentation site |
+| `moon run site:dev` | Start the documentation site |
 
 ## Benchmarks
 
-Offline ReleaseFast medians from [`bench/baseline.json`](bench/baseline.json), Linux x86_64, Trivy 0.67.0. Peak RSS on these images is about 2 MB.
+Offline ReleaseFast scans of the fixture tarballs: each cell is the median wall time, and this run is not a ranking ([method](bench/README.md)).
 
-| Image | swivy | Trivy 0.67.0 |
-| --- | ---: | ---: |
-| alpine | **1.32 ms** | 51.26 ms |
-| debian | **1.25 ms** | 52.91 ms |
-| ubuntu | **1.32 ms** | 54.74 ms |
-| ubi9 | **1.36 ms** | 46.77 ms |
-| distroless | **1.33 ms** | 49.11 ms |
-| whiteout | **1.81 ms** | 45.87 ms |
+| Library | alpine | debian | ubuntu | ubi9 | distroless | whiteout |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **swivy** | **1.32 ms** | **1.25 ms** | **1.32 ms** | **1.36 ms** | **1.33 ms** | **1.81 ms** |
+| Trivy 0.67.0 | 51.26 ms | 52.91 ms | 54.74 ms | 46.77 ms | 49.11 ms | 45.87 ms |
 
-`moon run parity` on 11 real images has zero unexplained differences ([`bench/parity/explained.json`](bench/parity/explained.json)).
+## Security
 
-## License
-
-TBD.
+`swivy db update --mirror` with `--insecure-mirror` accepts an unsigned database. Pass `--mirror-key` or set `SWIVY_MIRROR_KEY`.

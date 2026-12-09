@@ -6,12 +6,19 @@ name: CI
 # `.path = "../corail"` in build.zig.zon, so both repositories are checked
 # out side by side under the workspace (swivy/ and corail/) and every step runs
 # from swivy/, where `../corail` resolves. corail is pinned to the commit in
-# corail.lock; `moon run corail-check` fails when the checkout drifts from it.
+# corail.lock; `moon ci` runs corail-check, which fails when the checkout drifts.
 
 on:
   push:
     branches: [main]
   pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 defaults:
   run:
@@ -21,72 +28,57 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: swivy
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Read the pinned corail commit
         id: corail
         run: echo "ref=$(tr -d '[:space:]' < corail.lock)" >> "$GITHUB_OUTPUT"
 
       - name: Check out corail at the locked commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: coraild-labs/corail
           ref: ${{ steps.corail.outputs.ref }}
           ssh-key: ${{ secrets.CORAIL_DEPLOY_KEY }}
           path: corail
 
-      - name: Install Zig
-        uses: mlugg/setup-zig@v2
-        with:
-          version: 0.16.0
-
-      - name: Install moon
-        uses: moonrepo/setup-toolchain@v0
+      - uses: moonrepo/setup-toolchain@v0
         with:
           workspace-root: swivy
           auto-install: true
 
-      - name: Verify the corail checkout matches corail.lock
-        run: moon run corail-check
-
-      - name: Formatting check and tests
-        run: moon run ci
+      - run: moon ci
 
   bench:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: swivy
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Read the pinned corail commit
         id: corail
         run: echo "ref=$(tr -d '[:space:]' < corail.lock)" >> "$GITHUB_OUTPUT"
 
       - name: Check out corail at the locked commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: coraild-labs/corail
           ref: ${{ steps.corail.outputs.ref }}
           ssh-key: ${{ secrets.CORAIL_DEPLOY_KEY }}
           path: corail
 
-      - name: Install Zig
-        uses: mlugg/setup-zig@v2
-        with:
-          version: 0.16.0
-
-      - name: Install moon
-        uses: moonrepo/setup-toolchain@v0
+      - uses: moonrepo/setup-toolchain@v0
         with:
           workspace-root: swivy
           auto-install: true
-
-      - name: Verify the corail checkout matches corail.lock
-        run: moon run corail-check
 
       - name: Benchmark fixtures against budget
         run: moon run bench-check
@@ -107,29 +99,25 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: swivy
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Read the pinned corail commit
         id: corail
         run: echo "ref=$(tr -d '[:space:]' < corail.lock)" >> "$GITHUB_OUTPUT"
 
       - name: Check out corail at the locked commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: coraild-labs/corail
           ref: ${{ steps.corail.outputs.ref }}
           ssh-key: ${{ secrets.CORAIL_DEPLOY_KEY }}
           path: corail
 
-      - name: Install Zig
-        uses: mlugg/setup-zig@v2
-        with:
-          version: 0.16.0
-
-      - name: Install moon
-        uses: moonrepo/setup-toolchain@v0
+      - uses: moonrepo/setup-toolchain@v0
         with:
           workspace-root: swivy
           auto-install: true
@@ -141,9 +129,6 @@ jobs:
 
       - name: Download the Trivy database
         run: trivy image --download-db-only
-
-      - name: Verify the corail checkout matches corail.lock
-        run: moon run corail-check
 
       - name: Build the swivy database the parity run scans against
         run: moon run parity-db

@@ -1,0 +1,168 @@
+---
+import Breadcrumbs from "../components/Breadcrumbs.astro";
+import DocsNav from "../components/DocsNav.astro";
+import Base from "../layouts/Base.astro";
+---
+
+<Base
+  title="Reference — swivy"
+  description="Scan targets, database commands, exit codes, and environment variables."
+  mainClass="wrap guide"
+>
+  <DocsNav page="reference" />
+
+  <article class="prose">
+    <Breadcrumbs page="Reference" initial="scan" />
+    <h1 class="sr-only">Reference</h1>
+
+    <h2 id="scan">scan</h2>
+    <p>One target per invocation. The default report is a table on stdout.</p>
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col">What it does</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>swivy scan &lt;image&gt;</code></td>
+          <td>Pulls a registry image and scans it.</td>
+        </tr>
+        <tr>
+          <td><code>--tar &lt;path&gt;</code></td>
+          <td>Scans a <code>docker save</code> tarball.</td>
+        </tr>
+        <tr>
+          <td><code>--oci-layout &lt;dir&gt;</code></td>
+          <td>Scans an OCI layout directory.</td>
+        </tr>
+        <tr>
+          <td><code>--fs &lt;dir&gt;</code></td>
+          <td>Scans a directory or rootfs.</td>
+        </tr>
+        <tr>
+          <td><code>--repo &lt;path-or-url&gt;</code></td>
+          <td>Scans a git repository.</td>
+        </tr>
+        <tr>
+          <td><code>--sbom &lt;file&gt;</code></td>
+          <td>Matches a CycloneDX or SPDX JSON file.</td>
+        </tr>
+        <tr>
+          <td><code>--format table|json|sarif|cyclonedx</code></td>
+          <td>Selects the report. Default <code>table</code>.</td>
+        </tr>
+        <tr>
+          <td><code>--offline</code></td>
+          <td>Inventories packages and skips matching.</td>
+        </tr>
+        <tr>
+          <td><code>--exit-code &lt;n&gt;</code></td>
+          <td>Exit code when findings remain. Default 1.</td>
+        </tr>
+        <tr>
+          <td><code>--output &lt;file&gt;</code></td>
+          <td>Writes the report to a file.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2 id="db">db</h2>
+    <p>The database directory defaults to <code>$XDG_CACHE_HOME/swivy/db</code>. A scan treats a database older than 7 days as stale.</p>
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col">What it does</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>db update</code></td>
+          <td>Builds a new database generation.</td>
+        </tr>
+        <tr>
+          <td><code>db status</code></td>
+          <td>Prints the current generation.</td>
+        </tr>
+        <tr>
+          <td><code>db verify</code></td>
+          <td>Checks the generation on disk.</td>
+        </tr>
+        <tr>
+          <td><code>db gc</code></td>
+          <td>Deletes generations past the grace period.</td>
+        </tr>
+        <tr>
+          <td><code>db rollback</code></td>
+          <td>Returns to the previous generation.</td>
+        </tr>
+        <tr>
+          <td><code>cache gc</code></td>
+          <td>Shrinks the layer cache. Default cap is 1024 MB.</td>
+        </tr>
+        <tr>
+          <td><code>--insecure-mirror</code></td>
+          <td>Accepts an unsigned mirror. Use <code>--mirror-key</code> instead.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2 id="exit-codes">Exit codes</h2>
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Code</th>
+          <th scope="col">What it does</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>0</code></td>
+          <td>No findings survived filtering, or a database command succeeded.</td>
+        </tr>
+        <tr>
+          <td><code>1</code></td>
+          <td>Findings survived filtering. <code>--exit-code</code> replaces this value.</td>
+        </tr>
+        <tr>
+          <td><code>2</code></td>
+          <td>The scan failed.</td>
+        </tr>
+        <tr>
+          <td><code>64</code></td>
+          <td>The command line was invalid.</td>
+        </tr>
+        <tr>
+          <td><code>75</code></td>
+          <td><code>db update</code> could not take its lock, and <code>--wait</code> was not set.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2 id="environment">Environment</h2>
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col">What it does</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>SWIVY_REGISTRY_TOKEN</code></td>
+          <td>Bearer token for a registry pull.</td>
+        </tr>
+        <tr>
+          <td><code>SWIVY_MIRROR_KEY</code></td>
+          <td>Fallback for <code>db update --mirror-key</code>.</td>
+        </tr>
+        <tr>
+          <td><code>XDG_CACHE_HOME</code></td>
+          <td>Base directory for the database and the layer cache. <code>~/.cache</code> when unset.</td>
+        </tr>
+      </tbody>
+    </table>
+  </article>
+</Base>

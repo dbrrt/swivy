@@ -2,6 +2,9 @@
 zig-out/
 .moon/cache/
 .moon/docker/
+apps/site/node_modules/
+apps/site/dist/
+apps/site/.astro/
 bench/cache/
 bench/results/
 # Local vuln database built ad hoc from testdata/osv-corpus/ for

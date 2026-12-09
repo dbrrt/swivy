@@ -1,125 +1,137 @@
-$schema: https://moonrepo.dev/schemas/project.json
+$schema: "https://moonrepo.dev/schemas/project.json"
 
-language: unknown
+language: zig
+layer: library
 stack: systems
-layer: application
 
-# Zig stays on PATH (0.16.0). moon does not ship a Zig toolchain, and every
-# task shells out to `zig` or a binary `zig build` just installed. Caching is
-# off: Zig has its own cache, and the corail checkout lives outside this
-# workspace (`../corail`), so a moon hash would miss it.
+project:
+  title: swivy
+  description: Container image vulnerability scanner in Zig. Stays at the workspace root so zig fetch resolves build.zig.zon.
+
+# Zig stays on PATH. moon does not ship a Zig toolchain. Caching stays off
+# because the corail checkout lives outside this workspace (`../corail`).
 #
 # Extra arguments go after `--`: `moon run scan -- alpine:3.20`.
 
+toolchains:
+  javascript: false
+  node: false
+
+fileGroups:
+  library:
+    - src/**/*
+    - build.zig
+    - build.zig.zon
+    - testdata/**/*
+    - bench/**/*
+    - tools/**/*
+    - corail.lock
+
 tasks:
   build:
-    command: zig
-    args:
-      - build
-    description: Build the project
+    description: Debug build.
+    command: zig build
+    inputs:
+      - group://library
     options:
       cache: false
       runInCI: false
+      outputStyle: stream
 
   run:
-    command: zig
-    args:
-      - build
-      - run
-      - --
-    description: Run the app (pass args after --)
+    description: Run the binary. Pass args after --.
+    command: zig build run --
+    inputs:
+      - group://library
     options:
       cache: false
       runInCI: false
 
   scan:
-    command: zig
-    args:
-      - build
-      - run
-      - --
-      - scan
-    description: Scan an image (registry reference). Extra swivy flags after --
+    description: Scan an image. Extra swivy flags after --.
+    command: zig build run -- scan
+    inputs:
+      - group://library
     options:
       cache: false
       runInCI: false
 
   db-status:
-    command: zig
-    args:
-      - build
-      - run
-      - --
-      - db
-      - status
-    description: Show the local vulnerability database status
+    description: Show the local vulnerability database status.
+    command: zig build run -- db status
+    inputs:
+      - group://library
     options:
       cache: false
       runInCI: false
 
   test:
-    command: zig
-    args:
-      - build
-      - test
-    description: Run all tests
+    description: Offline fixture tests.
+    command: zig build test
+    inputs:
+      - group://library
     options:
       cache: false
+      outputStyle: stream
 
   fmt-check:
-    command: zig
-    args:
-      - fmt
-      - --check
-      - .
-    description: Check formatting
+    description: Check formatting.
+    command: zig fmt --check .
+    inputs:
+      - group://library
     options:
       cache: false
+      outputStyle: stream
 
   fmt:
-    command: zig
-    args:
-      - fmt
-      - .
-    description: Format sources in place
+    description: Format sources in place.
+    command: zig fmt .
+    inputs:
+      - group://library
     options:
       cache: false
       runInCI: false
 
   ci:
+    description: Format check and tests.
     command: noop
-    description: Run formatting check and tests
     deps:
       - fmt-check
       - test
     options:
       cache: false
-      # `moon ci` already runs fmt-check and test on their own.
       runInCI: false
 
   build-releasefast:
+    description: ReleaseFast build of swivy and the bench harness.
     command: zig
     args:
       - build
       - -Doptimize=ReleaseFast
-    description: ReleaseFast build (swivy and the bench harness)
+    inputs:
+      - group://library
     options:
       cache: false
       runInCI: false
+      outputStyle: stream
 
   bench:
+    description: Benchmark swivy and Trivy on a ReleaseFast build.
     command: zig
     args:
       - build
       - bench
       - -Doptimize=ReleaseFast
       - --
-    description: Benchmark swivy (and trivy if installed) on a ReleaseFast build
+    inputs:
+      - group://library
     options:
       cache: false
       runInCI: false
+      outputStyle: stream
 
   bench-check:
+    description: Fail if a swivy median exceeds bench/budget.json.
     command: zig-out/bin/bench
     args:
       - --set
@@ -127,27 +139,32 @@ tasks:
       - --check
       - bench/budget.json
       - --iterations
-      - '3'
+      - "3"
       - --swivy
       - zig-out/bin/swivy
-    description: Fail if a swivy median exceeds bench/budget.json
     deps:
       - build-releasefast
+    inputs:
+      - group://library
     options:
       cache: false
       runInCI: false
+      outputStyle: stream
 
   build-profile:
+    description: ReleaseFast build with symbols and frame pointers for perf record.
     command: zig
     args:
       - build
       - -Dprofile
-    description: ReleaseFast build with symbols and frame pointers for perf record
+    inputs:
+      - group://library
     options:
       cache: false
       runInCI: false
 
   bench-live:
+    description: Live registry benchmark. Needs network, docker, trivy, and bench/parity/db.
     command: zig
     args:
       - build
@@ -157,15 +174,17 @@ tasks:
       - --set
       - live
       - --iterations
-      - '3'
+      - "3"
       - --db-dir
       - bench/parity/db
-    description: Live registry benchmark (needs network, docker, trivy, and bench/parity/db). Never run by CI
+    inputs:
+      - group://library
     options:
       cache: false
       runInCI: false
 
   parity-db:
+    description: Build the swivy database the parity run scans against.
     command: zig-out/bin/swivy
     args:
       - db
@@ -173,15 +192,17 @@ tasks:
       - --db-dir
       - bench/parity/db
       - --ecosystems
-      - Alpine,Debian,Ubuntu,Red Hat,npm,PyPI,Maven,RubyGems,Go,crates.io
-    description: Build the swivy database the parity run scans against
+      - "Alpine,Debian,Ubuntu,Red Hat,npm,PyPI,Maven,RubyGems,Go,crates.io"
     deps:
       - build-releasefast
+    inputs:
+      - group://library
     options:
       cache: false
       runInCI: false
 
   parity:
+    description: Trivy parity on the pinned reference images.
     command: zig
     args:
       - build
@@ -190,12 +211,14 @@ tasks:
       - --
       - --db-dir
       - bench/parity/db
-    description: Trivy parity on the pinned reference images
+    inputs:
+      - group://library
     options:
       cache: false
       runInCI: false
 
   parity-check:
+    description: Fail on any unexplained swivy/Trivy difference.
     command: zig
     args:
       - build
@@ -205,23 +228,28 @@ tasks:
       - --db-dir
       - bench/parity/db
       - --check
-    description: Fail on any unexplained swivy/Trivy difference
+    inputs:
+      - group://library
     options:
       cache: false
       runInCI: false
 
   release:
+    description: Cross-compile stripped ReleaseFast binaries and smoke-test the host binary and SHA256SUMS.
     script: |
       set -eu
       zig build release
       dist/x86_64-linux-musl/swivy --version
       cd dist && sha256sum -c SHA256SUMS
-    description: Cross-compile stripped ReleaseFast binaries and smoke-test the host binary and SHA256SUMS
+    inputs:
+      - group://library
     options:
       cache: false
       runInCI: false
+      outputStyle: stream
 
   corail-check:
+    description: Fail when ../corail HEAD differs from the commit pinned in corail.lock.
     script: |
       set -eu
       locked=$(tr -d '[:space:]' < corail.lock)
@@ -241,33 +269,36 @@ tasks:
           exit 1
       fi
       echo "corail-check: ../corail is at the locked commit $head"
-    description: Fail when ../corail HEAD differs from the commit pinned in corail.lock
+    inputs:
+      - corail.lock
     options:
       cache: false
 
   docs-build:
-    command: mdbook
-    args:
-      - build
-      - docs/site
-    description: Build the documentation site to docs/site/book/
+    description: Build the mdBook site to docs/site/book/.
+    command: mdbook build docs/site
+    inputs:
+      - docs/site/**/*
     options:
       cache: false
       runInCI: false
 
   docs-serve:
-    command: mdbook
-    args:
-      - serve
-      - docs/site
-    description: Serve the documentation site at http://localhost:3000 with live reload
+    description: Serve the mdBook site at http://localhost:3000.
+    command: mdbook serve docs/site
     preset: server
+    inputs:
+      - docs/site/**/*
+    options:
+      cache: false
+      runInCI: false
 
   doc:
-    command: mdbook
-    args:
-      - serve
-      - --open
-      - docs/site
-    description: Serve the documentation site and open it in the default browser
+    description: Serve the mdBook site and open it in the default browser.
+    command: mdbook serve --open docs/site
     preset: server
+    inputs:
+      - docs/site/**/*
+    options:
+      cache: false
+      runInCI: false

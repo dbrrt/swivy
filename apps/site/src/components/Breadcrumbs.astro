@@ -1,0 +1,17 @@
+---
+import { url } from "../lib/url";
+
+interface Props {
+  page: string;
+  initial: string;
+}
+const { page, initial } = Astro.props;
+---
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href={url("guide/")}>Docs</a></li>
+    <li><span>{page}</span></li>
+    <li aria-current="location"><span data-crumb-current>{initial}</span></li>
+  </ol>
+</nav>

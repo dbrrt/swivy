@@ -1,0 +1,14 @@
+$schema: "https://moonrepo.dev/schemas/project.json"
+
+language: javascript
+layer: application
+stack: frontend
+
+project:
+  title: swivy site
+  description: Documentation site for swivy.
+
+toolchains:
+  default:
+    - javascript
+    - node

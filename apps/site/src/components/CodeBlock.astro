@@ -1,0 +1,27 @@
+---
+interface Props {
+  label?: string;
+  copy?: string;
+  code: string;
+  night?: boolean;
+}
+
+const { label, copy, code, night = false } = Astro.props;
+---
+
+<div class:list={["block", { night }]}>
+  {
+    (label || copy) && (
+      <div class="block-head">
+        {label && <p class="pane-label">{label}</p>}
+        <slot name="label" />
+        {copy && (
+          <button class="copy" type="button" data-copy={copy}>
+            Copy
+          </button>
+        )}
+      </div>
+    )
+  }
+  <pre><code set:html={code} /></pre>
+</div>

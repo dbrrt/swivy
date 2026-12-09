@@ -1,0 +1,171 @@
+---
+import CodeBlock from "../components/CodeBlock.astro";
+import Base from "../layouts/Base.astro";
+import { highlight } from "../lib/highlight";
+import { fetchCommand, scanCommand, scanReport } from "../lib/samples";
+import { url } from "../lib/url";
+
+const fetchUrl = fetchCommand.replace(/^zig fetch --save\s+/, "");
+const scanHtml = highlight(scanCommand, "shell");
+const reportHtml = scanReport.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+const caption =
+  "Offline ReleaseFast scans of the fixture tarballs: each cell is the median wall time, and this run is not a ranking.";
+
+const heads = ["alpine", "debian", "ubuntu", "ubi9", "distroless", "whiteout"] as const;
+
+const rows: { name: string; ours: boolean; times: string[] }[] = [
+  { name: "swivy", ours: true, times: ["1.32 ms", "1.25 ms", "1.32 ms", "1.36 ms", "1.33 ms", "1.81 ms"] },
+  { name: "Trivy 0.67.0", ours: false, times: ["51.26 ms", "52.91 ms", "54.74 ms", "46.77 ms", "49.11 ms", "45.87 ms"] },
+];
+
+function parseMs(value: string): number {
+  return Number(value.replace(/[^\d]/g, ""));
+}
+
+const fastest = parseMs(rows[0].times[0]);
+
+function barWidth(value: string): string {
+  return `${Math.max(3, Math.round((fastest / parseMs(value)) * 100))}%`;
+}
+
+const pairs = [
+  [0, 1],
+  [2, 3],
+  [4, 5],
+] as const;
+---
+
+<Base
+  title="swivy — container image vulnerability scanner"
+  description="swivy scan reads an image and reports the vulnerabilities that match its packages."
+>
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div>
+        <h1>Container image<br class="h1-break" /> vulnerability scanner in Zig.</h1>
+        <div class="actions">
+          <a class="button" href="https://github.com/dbrrt/swivy">View on GitHub</a>
+          <a class="button button-quiet" href={url("guide/")}>Read the guide</a>
+        </div>
+      </div>
+      <div class="proof-wrap">
+        <figure class="proof">
+          <CodeBlock label="scan" copy={scanCommand} code={scanHtml} />
+          <div class="pane night">
+            <div class="block-head">
+              <p class="pane-label">output</p>
+              <button class="copy" type="button" data-copy={scanReport}>Copy</button>
+            </div>
+            <pre><code set:html={reportHtml} /></pre>
+          </div>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <div class="install-section" id="install">
+    <div class="wrap">
+      <div class="install-block">
+        <h2 class="install-title">Install</h2>
+        <div class="terminal">
+          <span class="term-label">Shell</span>
+          <code><span class="kw">zig</span> <span class="fn">fetch</span> <span class="fl">--save</span> <span class="st">{fetchUrl}</span></code>
+          <button class="copy" type="button" data-copy={fetchCommand}>Copy</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <section class="section" id="benchmarks">
+    <div class="wrap">
+      <p class="label">Benchmarks</p>
+      <h2>Median wall time on the fixture set.</h2>
+      <p class="section-lead">{caption}</p>
+      <div class="table-scroll">
+        <table class="bench">
+          <caption class="sr-only">{caption}</caption>
+          <thead>
+            <tr>
+              <th scope="col">Library</th>
+              {heads.map((name) => <th class="num-col desk" scope="col">{name}</th>)}
+              {pairs.map(([a, b]) => (
+                <th class="num-col mob" scope="col"><span class="stack"><span>{heads[a]}</span><span>{heads[b]}</span></span></th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr class={row.ours ? "ours" : undefined}>
+                <th scope="row"><span class="target">{row.name}</span></th>
+                <td class="num-col desk">
+                  <span class="filter">
+                    <span class="track" aria-hidden="true"><i style={`width: ${barWidth(row.times[0])}`} /></span>
+                    <span class="time">{row.times[0]}</span>
+                  </span>
+                </td>
+                {row.times.slice(1).map((value) => (
+                  <td class="num-col desk"><span class="time">{value}</span></td>
+                ))}
+                {pairs.map(([a, b], index) => (
+                  <td class="num-col mob">
+                    {index === 0 ? (
+                      <span class="stack pair">
+                        <span class="track" aria-hidden="true"><i style={`width: ${barWidth(row.times[a])}`} /></span>
+                        <span class="time">{row.times[a]}</span>
+                        <span class="time">{row.times[b]}</span>
+                      </span>
+                    ) : (
+                      <span class="stack">
+                        <span class="time">{row.times[a]}</span>
+                        <span class="time">{row.times[b]}</span>
+                      </span>
+                    )}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p class="note"><a href="https://github.com/dbrrt/swivy/blob/main/bench/README.md">How this was measured</a></p>
+    </div>
+  </section>
+
+  <section class="section" id="how-it-works">
+    <div class="wrap">
+      <p class="label">How it works</p>
+      <h2>Scan an image and get a report.</h2>
+      <ul class="facts">
+        <li>
+          <div class="fact-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M5 21h14" /></svg>
+          </div>
+          <strong>Registry image</strong>
+          <span>Pulls the image and streams each layer. The scan reports the packages it finds.</span>
+        </li>
+        <li>
+          <div class="fact-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 7l8 4 8-4-8-4z" /><path d="m4 12 8 4 8-4" /><path d="m4 17 8 4 8-4" /></svg>
+          </div>
+          <strong>Saved images and trees</strong>
+          <span>Point it at a tarball, an OCI layout, a directory, a git repo, or a CycloneDX or SPDX SBOM.</span>
+        </li>
+        <li>
+          <div class="fact-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="8" ry="3" /><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6" /><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" /></svg>
+          </div>
+          <strong>Local database</strong>
+          <span>Matches those packages against the database on disk. A missing or stale database sends the query over the network.</span>
+        </li>
+        <li>
+          <div class="fact-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z" /><path d="M14 3v4h4" /><path d="M8 13h8M8 17h5" /></svg>
+          </div>
+          <strong>Four reports</strong>
+          <span>Writes a table, JSON, SARIF, or CycloneDX from the same scan.</span>
+        </li>
+      </ul>
+    </div>
+  </section>
+</Base>

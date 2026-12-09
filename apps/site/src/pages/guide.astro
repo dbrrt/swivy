@@ -1,0 +1,82 @@
+---
+import Breadcrumbs from "../components/Breadcrumbs.astro";
+import CodeBlock from "../components/CodeBlock.astro";
+import DocsNav from "../components/DocsNav.astro";
+import Base from "../layouts/Base.astro";
+import { highlight } from "../lib/highlight";
+import {
+  buildBinary,
+  buildZig,
+  dbUpdate,
+  fetchCommand,
+  pathDep,
+  scanCommand,
+  scanFs,
+  scanJson,
+  scanOci,
+  scanRepo,
+  scanSbom,
+  scanTar,
+} from "../lib/samples";
+---
+
+<Base
+  title="Guide — swivy"
+  description="Install swivy, scan an image, update the local database, and write a report."
+  mainClass="wrap guide"
+>
+  <DocsNav page="guide" />
+
+  <article class="prose">
+    <Breadcrumbs page="Guide" initial="Install" />
+    <h1 class="sr-only">Guide</h1>
+
+    <h2 id="install">Install</h2>
+    <p>Zig 0.16.0. Fetch the package, then import the <code>swivy</code> module.</p>
+
+    <h3 id="fetch">Fetch the package</h3>
+    <CodeBlock label="Shell" copy={fetchCommand} code={highlight(fetchCommand, "shell")} />
+
+    <h3 id="build-zig">Add it to build.zig</h3>
+    <CodeBlock label="build.zig" copy={buildZig} code={highlight(buildZig, "zig")} />
+
+    <h3 id="path-dependency">Use a local path</h3>
+    <p>A checkout can use a path instead of a fetch.</p>
+    <CodeBlock label="build.zig.zon" copy={pathDep} code={highlight(pathDep, "zig")} />
+
+    <h3 id="binary">Build the binary</h3>
+    <p>The <code>swivy</code> command is the binary from this repo. Clone it beside corail at <code>../corail</code>, then build.</p>
+    <CodeBlock label="Shell" copy={buildBinary} code={highlight(buildBinary, "shell")} />
+    <p>The binary is <code>zig-out/bin/swivy</code>.</p>
+
+    <h2 id="scan">Scan</h2>
+    <h3 id="registry">Registry image</h3>
+    <p>Pulls the image from the registry and prints a table.</p>
+    <CodeBlock label="Shell" copy={scanCommand} code={highlight(scanCommand, "shell")} />
+
+    <h3 id="targets">Other targets</h3>
+    <p>Pass exactly one of these.</p>
+    <CodeBlock label="Shell" copy={scanTar} code={highlight(scanTar, "shell")} />
+    <CodeBlock label="Shell" copy={scanOci} code={highlight(scanOci, "shell")} />
+    <CodeBlock label="Shell" copy={scanFs} code={highlight(scanFs, "shell")} />
+    <CodeBlock label="Shell" copy={scanRepo} code={highlight(scanRepo, "shell")} />
+    <CodeBlock label="Shell" copy={scanSbom} code={highlight(scanSbom, "shell")} />
+
+    <h2 id="database">Database</h2>
+    <p>Build the local database once. A later scan uses it when it is younger than 7 days.</p>
+    <CodeBlock label="Shell" copy={dbUpdate} code={highlight(dbUpdate, "shell")} />
+    <p>The files land in <code>$XDG_CACHE_HOME/swivy/db</code>. <code>db status</code>, <code>db verify</code>, <code>db gc</code>, and <code>db rollback</code> inspect that database. <code>cache gc</code> bounds the layer cache.</p>
+
+    <h2 id="report">Report</h2>
+    <p><code>--format</code> selects <code>table</code>, <code>json</code>, <code>sarif</code>, or <code>cyclonedx</code>.</p>
+    <CodeBlock label="Shell" copy={scanJson} code={highlight(scanJson, "shell")} />
+
+    <h2 id="rules">Rules</h2>
+    <ul>
+      <li>Pass exactly one target.</li>
+      <li><code>--offline</code> inventories packages and skips matching.</li>
+      <li>A finding exits 1. <code>--exit-code</code> chooses another code.</li>
+      <li><code>.swivyignore</code> drops the vulnerability ids it lists, when that file is present.</li>
+    </ul>
+  </article>
+</Base>

@@ -1,15 +1,20 @@
-$schema: https://moonrepo.dev/schemas/workspace.json
+$schema: "https://moonrepo.dev/schemas/workspace.json"
 
-projects:
-  swivy: '.'
-
-# Single project: `moon run ci` means `moon run swivy:ci`.
 defaultProject: swivy
+versionConstraint: ">=2.6.8"
+
+# The Zig package is the workspace root so `zig fetch` resolves build.zig.zon.
+# Applications and tools live in their own projects.
+projects:
+  globs:
+    - "apps/*/moon.yml"
+  sources:
+    swivy: "."
+
+constraints:
+  enforceLayerRelationships: true
 
 vcs:
   client: git
-  defaultBranch: main
   provider: github
-
-# Config below is written for moon 2.6 (pinned in .prototools).
-versionConstraint: '>=2.6.9'
+  defaultBranch: main

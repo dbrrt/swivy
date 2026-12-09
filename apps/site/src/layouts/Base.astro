@@ -1,0 +1,116 @@
+---
+import "../styles/site.css";
+import Footer from "../components/Footer.astro";
+import Header from "../components/Header.astro";
+import { absolutePage, homeUrl, sitemapUrl, structuredData } from "../lib/seo";
+import { url } from "../lib/url";
+
+interface Props {
+  title: string;
+  description: string;
+  mainClass?: string;
+}
+
+const { title, description, mainClass } = Astro.props;
+const favicon = url("favicon.svg");
+const site = Astro.site ?? new URL("https://dbrrt.github.io");
+const canonical = absolutePage(site, Astro.url.pathname);
+const jsonLd = structuredData({
+  home: homeUrl(site),
+  canonical,
+  title,
+  description,
+});
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script is:inline>
+      try {
+        document.documentElement.dataset.theme = localStorage.getItem("swivy-theme") === "dark" ? "dark" : "light";
+      } catch {
+        document.documentElement.dataset.theme = "light";
+      }
+    </script>
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    <link rel="sitemap" type="application/xml" href={sitemapUrl(site)} />
+    <meta name="robots" content="index,follow" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="swivy" />
+    <meta property="og:locale" content="en" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#090a11" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" href={favicon} type="image/svg+xml" />
+    <script type="application/ld+json" set:html={jsonLd} />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <a class="skip" href="#content">Skip to content</a>
+    <Header />
+    <div class="nav-backdrop" data-nav-backdrop aria-hidden="true"></div>
+    <main id="content" class={mainClass}>
+      <slot />
+    </main>
+    <Footer />
+    <script>
+      const burger = document.querySelector<HTMLButtonElement>("[data-burger]");
+      const setNav = (open: boolean) => {
+        document.documentElement.toggleAttribute("data-nav-open", open);
+        burger?.setAttribute("aria-expanded", String(open));
+      };
+      document.querySelector("[data-nav-backdrop]")?.addEventListener("click", () => setNav(false));
+      const siteHeader = document.querySelector<HTMLElement>(".top");
+      const measureHeader = () =>
+        document.documentElement.style.setProperty("--header-h", `${siteHeader?.offsetHeight ?? 54}px`);
+      measureHeader();
+      window.addEventListener("resize", measureHeader);
+      burger?.addEventListener("click", () => setNav(!document.documentElement.hasAttribute("data-nav-open")));
+      document.querySelectorAll("#site-nav a").forEach((a) => a.addEventListener("click", () => setNav(false)));
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") setNav(false);
+      });
+      window.matchMedia("(min-width: 761px)").addEventListener("change", (e) => {
+        if (e.matches) setNav(false);
+      });
+      document.querySelector("[data-theme-toggle]")?.addEventListener("click", () => {
+        const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+        document.documentElement.dataset.theme = next;
+        try {
+          localStorage.setItem("swivy-theme", next);
+        } catch {}
+      });
+      document.querySelectorAll("[data-copy]").forEach((button) => {
+        button.addEventListener("click", async () => {
+          const text = button.getAttribute("data-copy");
+          const previous = button.textContent;
+          if (!text) return;
+          try {
+            await navigator.clipboard.writeText(text);
+            button.textContent = "Copied";
+          } catch {
+            button.textContent = "Select the text";
+          }
+          window.setTimeout(() => {
+            button.textContent = previous;
+          }, 1600);
+        });
+      });
+    </script>
+  </body>
+</html>
