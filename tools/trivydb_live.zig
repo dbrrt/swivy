@@ -2,7 +2,7 @@
 //! trivy-db ingestion path against the real `ghcr.io/aquasecurity/trivy-db:2`
 //! artifact (spec 013 T015, quickstart.md's "Real-artifact check").
 //!
-//! `zig build trivydb-live` (never `zig build test`/`just ci` — mirrors
+//! `zig build trivydb-live` (never `zig build test`/`moon run ci` — mirrors
 //! `verify-online`'s own split in `build.zig`'s doc comment): drives the
 //! built `swivy` binary through its own CLI exactly the way a human operator
 //! would (same child-process-and-capture plumbing `verify_online.zig`
@@ -21,7 +21,7 @@
 //!      nonzero advisory count.
 //!
 //! Needs real network access to `ghcr.io`; there is no offline mode; this
-//! is exactly why it is not part of `zig build test`/`just ci`
+//! is exactly why it is not part of `zig build test`/`moon run ci`
 //! (Constitution IV).
 //!
 //! Usage:

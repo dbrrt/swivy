@@ -1,7 +1,7 @@
 //! db-mp-stress — opt-in multi-process concurrency stress test for
 //! Strata's publish/GC/reader path (spec 004 T031, design.md §11 item 8).
 //!
-//! `zig build db-mp-stress` (never `zig build test`/`just ci`; see this
+//! `zig build db-mp-stress` (never `zig build test`/`moon run ci`; see this
 //! step's registration in `build.zig` for why): builds a real chain of
 //! ~20 published generations of a tiny fixture database
 //! (`db/testutil.zig`'s `buildFixtureDb`, the same on-disk-format fixture

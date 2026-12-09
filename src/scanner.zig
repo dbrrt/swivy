@@ -9,7 +9,7 @@
 
 const std = @import("std");
 const Io = std.Io;
-const zocker = @import("zocker");
+const corail = @import("corail");
 const types = @import("types.zig");
 const image = @import("image.zig");
 const pkgdb = @import("pkgdb.zig");
@@ -124,12 +124,12 @@ pub const Timings = struct {
     bytes_extracted: u64 = 0,
     /// Compressed layer bytes a registry pull consumed (spec 007 T006/T007:
     /// what the live benchmark charges the registry path for), summed by
-    /// `main.zig`'s `scanRegistry` from zocker's per-layer `LayerResult.bytes`
+    /// `main.zig`'s `scanRegistry` from corail's per-layer `LayerResult.bytes`
     /// after the pull. `null` — serialised as JSON `null` — for a tarball
     /// or OCI-layout scan, which downloads nothing. A layer served from
     /// swivy's own layer cache is skipped by the registry sink factory before
     /// any blob request (spec 008 T010) and counts 0, so a fully cached
-    /// image reads 0 here; zocker's blob store is never used by swivy
+    /// image reads 0 here; corail's blob store is never used by swivy
     /// (`persist_blobs = false`).
     bytes_downloaded: ?u64 = null,
     /// Bytes requested from the scan-level (caller-owned) arena during the
@@ -246,7 +246,7 @@ fn lap(io: Io, last: *Io.Timestamp) u64 {
 ///
 /// Three entry points build an array of these and fill it concurrently:
 /// `scanImageTar` (docker-save tarball), `scanImageOciLayout` (OCI layout
-/// directory), and `main.zig`'s registry path (via `zocker.pull_stream`'s
+/// directory), and `main.zig`'s registry path (via `corail.pull_stream`'s
 /// `SinkFactory`, which is why this type is `pub`). All three then hand the
 /// filled slice to `mergeAndScan`.
 pub const LayerSlot = struct {
@@ -337,8 +337,8 @@ pub fn scanImageTar(
 /// as `docker buildx build --output type=oci,dest=...` or `skopeo copy
 /// ... oci:` produce). No registry and no `docker save` round trip: layer
 /// blobs are read straight off disk. Shares the streaming
-/// decompress-and-walk path (`zocker.layer.decompressor` ->
-/// `zocker.tarwalk.walk` -> `MetadataSink`) with `scanImageTar`, and the
+/// decompress-and-walk path (`corail.layer.decompressor` ->
+/// `corail.tarwalk.walk` -> `MetadataSink`) with `scanImageTar`, and the
 /// whole merge/inventory/match pipeline via `mergeAndScan`.
 pub fn scanImageOciLayout(
     result_arena: std.mem.Allocator,
@@ -384,7 +384,7 @@ pub fn scanImageOciLayout(
 /// package inventory + OS release, then (unless `options.offline`) fan the
 /// inventory out to OSV.dev. `slots` must already be free of per-layer
 /// errors — each caller checks its own `LayerSlot.err` (tarball/OCI layout)
-/// or `zocker.pull_stream.LayerResult.status` (registry) before calling
+/// or `corail.pull_stream.LayerResult.status` (registry) before calling
 /// this. `timings_in`/`last_in` are the timings/clock state the caller has
 /// accumulated so far (post-manifest, post-layers); the returned
 /// `ScanResult.timings` has `inventory_ns`/`match_ns` filled in too —
@@ -581,7 +581,7 @@ fn scanLayerTask(io: Io, index: image.TarIndex, tar_path: []const u8, layer_path
 /// tarball: a positional reader (own file handle, no shared cursor) through
 /// a gzip/zstd/identity decompressor (media type is unknown for a
 /// docker-save layer, so the magic bytes are sniffed) into
-/// `zocker.tarwalk.walk`, which drives a `MetadataSink` writing straight
+/// `corail.tarwalk.walk`, which drives a `MetadataSink` writing straight
 /// into `slot.md`. Replaces the old whole-layer `image.readFileFromTar` +
 /// `image.maybeGunzip` + `std.tar.Iterator` path: nothing here buffers more
 /// than one classified entry at a time (Constitution I).
@@ -624,9 +624,9 @@ fn scanLayer(io: Io, index: image.TarIndex, tar_path: []const u8, layer_path: []
     var pr = try image.readerAt(io, tar_path, entry.offset, entry.size, &read_buffer, &limited_buffer);
     defer pr.close(io);
 
-    const compression = zocker.layer.detectCompression(pr.reader(), null);
-    const window_buf = try gpa.alloc(u8, zocker.layer.windowBufLen(compression));
-    var dec = zocker.layer.Decompressor.init(pr.reader(), compression, window_buf) catch
+    const compression = corail.layer.detectCompression(pr.reader(), null);
+    const window_buf = try gpa.alloc(u8, corail.layer.windowBufLen(compression));
+    var dec = corail.layer.Decompressor.init(pr.reader(), compression, window_buf) catch
         return error.DecompressFailed;
 
     var md_sink: metadatasink.MetadataSink = .init(gpa, layer_index, &slot.md);
@@ -640,7 +640,7 @@ fn scanLayer(io: Io, index: image.TarIndex, tar_path: []const u8, layer_path: []
     // unlike `main.zig`'s registry path where the walk runs later.
     var lc: lang_dispatch.Ctx = .{};
     md_sink.lang_dispatch = lc.dispatch();
-    try zocker.tarwalk.walk(dec.reader(), md_sink.sink(), null);
+    try corail.tarwalk.walk(dec.reader(), md_sink.sink(), null);
 
     if (cache_dir) |dir| {
         layercache.write(io, dir, cache_key.?, &slot.md, gpa) catch |err| {
@@ -654,7 +654,7 @@ fn scanLayer(io: Io, index: image.TarIndex, tar_path: []const u8, layer_path: []
 /// `manifest.json`: a streaming sha256 over the layer's raw, still
 /// possibly-compressed bytes, read through the same bounded positional
 /// reader `scanLayer` itself uses — no buffer proportional to the layer's
-/// size (mirrors `zocker.pull_stream`'s own `HashingReader`). This costs
+/// size (mirrors `corail.pull_stream`'s own `HashingReader`). This costs
 /// one extra sequential read of the layer, but that is far cheaper than the
 /// decompress + tar-walk + classify pass a cache hit lets `scanLayer` skip
 /// entirely, especially for a layer dominated by large files none of
@@ -681,7 +681,7 @@ fn computeLayerDigest(gpa: std.mem.Allocator, io: Io, tar_path: []const u8, entr
 
 /// Concurrent task: extract one layer blob (a plain file under
 /// `blobs/<algo>/<hex>`) of an OCI layout directory.
-fn scanOciLayerTask(io: Io, dir_path: []const u8, desc: zocker.manifest.Descriptor, layer_index: usize, options: Options, slot: *LayerSlot) void {
+fn scanOciLayerTask(io: Io, dir_path: []const u8, desc: corail.manifest.Descriptor, layer_index: usize, options: Options, slot: *LayerSlot) void {
     scanOciLayer(io, dir_path, desc, layer_index, options, slot) catch |err| {
         slot.err = err;
     };
@@ -693,7 +693,7 @@ fn scanOciLayerTask(io: Io, dir_path: []const u8, desc: zocker.manifest.Descript
 /// safe for the same reason it's safe to skip verifying it against the
 /// blob's bytes at all (see `resolveOciLayoutManifest`'s doc comment): this
 /// is a local, trusted file, not network input.
-fn scanOciLayer(io: Io, dir_path: []const u8, desc: zocker.manifest.Descriptor, layer_index: usize, options: Options, slot: *LayerSlot) !void {
+fn scanOciLayer(io: Io, dir_path: []const u8, desc: corail.manifest.Descriptor, layer_index: usize, options: Options, slot: *LayerSlot) !void {
     const gpa = slot.arena.allocator();
     const cache_dir = options.cache_dir;
     // spec 005: see `layercache.cacheKey`'s doc comment for why the digest
@@ -719,9 +719,9 @@ fn scanOciLayer(io: Io, dir_path: []const u8, desc: zocker.manifest.Descriptor, 
     var file_reader = file.reader(io, &read_buffer);
 
     const media_type: ?[]const u8 = if (desc.mediaType.len > 0) desc.mediaType else null;
-    const compression = zocker.layer.detectCompression(&file_reader.interface, media_type);
-    const window_buf = try gpa.alloc(u8, zocker.layer.windowBufLen(compression));
-    var dec = zocker.layer.Decompressor.init(&file_reader.interface, compression, window_buf) catch
+    const compression = corail.layer.detectCompression(&file_reader.interface, media_type);
+    const window_buf = try gpa.alloc(u8, corail.layer.windowBufLen(compression));
+    var dec = corail.layer.Decompressor.init(&file_reader.interface, compression, window_buf) catch
         return error.DecompressFailed;
 
     var md_sink: metadatasink.MetadataSink = .init(gpa, layer_index, &slot.md);
@@ -732,7 +732,7 @@ fn scanOciLayer(io: Io, dir_path: []const u8, desc: zocker.manifest.Descriptor, 
     // needs no arena allocation on this synchronous path.
     var lc: lang_dispatch.Ctx = .{};
     md_sink.lang_dispatch = lc.dispatch();
-    try zocker.tarwalk.walk(dec.reader(), md_sink.sink(), null);
+    try corail.tarwalk.walk(dec.reader(), md_sink.sink(), null);
 
     if (cache_dir) |dir| {
         layercache.write(io, dir, cache_key.?, &slot.md, gpa) catch |err| {
@@ -745,31 +745,31 @@ fn scanOciLayer(io: Io, dir_path: []const u8, desc: zocker.manifest.Descriptor, 
 /// manifest: reads `index.json`, picks the one manifest entry when there is
 /// only one (the common case — a single-platform `docker buildx --output
 /// type=oci` export), otherwise the entry matching `platform`
-/// (`zocker.manifest.selectPlatform`, the same rule the registry path
+/// (`corail.manifest.selectPlatform`, the same rule the registry path
 /// applies), rejects a schema1 manifest with a clear error, and parses the
 /// concrete manifest blob. No digest verification: unlike a registry pull,
 /// these bytes are already local trusted files, not network input — the
 /// digest here is only used as the blob's filename.
-fn resolveOciLayoutManifest(arena: std.mem.Allocator, io: Io, dir_path: []const u8, platform: zocker.registry.Platform) !zocker.manifest.Manifest {
+fn resolveOciLayoutManifest(arena: std.mem.Allocator, io: Io, dir_path: []const u8, platform: corail.registry.Platform) !corail.manifest.Manifest {
     const index_path = try std.fs.path.join(arena, &.{ dir_path, "index.json" });
     const index_bytes = try Io.Dir.cwd().readFileAlloc(io, index_path, arena, .unlimited);
-    const idx = try std.json.parseFromSliceLeaky(zocker.manifest.Index, arena, index_bytes, .{ .ignore_unknown_fields = true });
+    const idx = try std.json.parseFromSliceLeaky(corail.manifest.Index, arena, index_bytes, .{ .ignore_unknown_fields = true });
     if (idx.manifests.len == 0) return error.NoManifest;
 
     const entry = if (idx.manifests.len == 1)
         idx.manifests[0]
     else
-        zocker.manifest.selectPlatform(idx, platform) orelse return error.NoMatchingPlatform;
+        corail.manifest.selectPlatform(idx, platform) orelse return error.NoMatchingPlatform;
 
-    if (zocker.manifest.isSchema1MediaType(entry.mediaType)) return error.Schema1Unsupported;
+    if (corail.manifest.isSchema1MediaType(entry.mediaType)) return error.Schema1Unsupported;
 
     const manifest_bytes = try readOciBlob(arena, io, dir_path, entry.digest);
-    switch (zocker.manifest.classify(arena, manifest_bytes)) {
+    switch (corail.manifest.classify(arena, manifest_bytes)) {
         .manifest => {},
         .schema1 => return error.Schema1Unsupported,
         else => return error.InvalidManifest,
     }
-    return std.json.parseFromSliceLeaky(zocker.manifest.Manifest, arena, manifest_bytes, .{ .ignore_unknown_fields = true });
+    return std.json.parseFromSliceLeaky(corail.manifest.Manifest, arena, manifest_bytes, .{ .ignore_unknown_fields = true });
 }
 
 /// `<dir_path>/blobs/<algo>/<hex>` for a `<algo>:<hex>` digest.
@@ -1021,7 +1021,7 @@ test "scanImageTar wires real language packages into the merged inventory, gated
 
 // Spec 005 T015: sanity-checks each `testdata/lang-images/*/image.tar`
 // reference fixture end-to-end (real OS layer + real language-ecosystem
-// layer, scanned through the same public entry point `just bench` and a
+// layer, scanned through the same public entry point `moon run bench` and a
 // real user both use) — every fixture yields the OS package plus the
 // expected language package(s), each under the right ecosystem.
 test "scanImageTar reads the reference language-ecosystem image fixtures (T015)" {

@@ -23,7 +23,7 @@
 - [Why Zig, why fast](./internals/why-zig.md)
 - [The structured-concurrency pattern](./internals/concurrency.md)
 - [Module layout](./internals/module-layout.md)
-- [The zocker dependency](./internals/zocker.md)
+- [The corail dependency](./internals/corail.md)
 - [Strata: the database format](./internals/strata.md)
 - [Testing philosophy](./internals/testing.md)
 

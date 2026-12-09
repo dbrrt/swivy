@@ -3,26 +3,26 @@
 ## Prerequisites
 
 - **Zig 0.16** (the exact toolchain swivy targets; check with `zig version`).
-- A sibling checkout of [zocker](https://github.com/dbrrt/zocker) at
-  `../zocker` relative to this repository. swivy imports it as a Zig module
+- A sibling checkout of [corail](https://github.com/coraild-labs/corail) at
+  `../corail` relative to this repository. swivy imports it as a Zig module
   for registry pulls and layer streaming (`build.zig.zon`'s
-  `.zocker = .{ .path = "../zocker" }`); it isn't vendored. `zocker.lock`
+  `.corail = .{ .path = "../corail" }`); it isn't vendored. `corail.lock`
   pins the exact commit swivy was last built and verified against.
-- [`just`](https://github.com/casey/just) (optional, but every command in
-  this book assumes it — it's a thin wrapper over the same `zig build`
-  invocations).
+- [moon](https://moonrepo.dev) 2.6 or newer (pinned in `.prototools`). Every
+  command in this book is a moon task in `moon.yml`, a thin wrapper over
+  the same `zig build` invocations. Extra arguments go after `--`.
 
 ## Build
 
 ```sh
 git clone <this-repo>
-git clone https://github.com/dbrrt/zocker ../zocker   # sibling checkout
+git clone https://github.com/coraild-labs/corail ../corail   # sibling checkout
 cd swivy
-just build          # zig build
-just test           # zig build test — offline, no network needed
+moon run build     # zig build
+moon run test      # zig build test — offline, no network needed
 ```
 
-`just test` should finish in a few seconds and print nothing but a summary
+`moon run test` should finish in a few seconds and print nothing but a summary
 line on success — the project's fixture-driven test suite never touches
 the network (see [Testing philosophy](../internals/testing.md)).
 
@@ -39,7 +39,7 @@ SHA it was built from — useful for confirming exactly what you're running.
 ## Cross-compiled release binaries
 
 ```sh
-just release
+moon run release
 ```
 
 produces stripped, statically-linked binaries under `dist/` for
@@ -49,9 +49,9 @@ produces stripped, statically-linked binaries under `dist/` for
 ## Verifying everything works
 
 ```sh
-just ci             # fmt-check + test
-just bench-check    # builds ReleaseFast, times swivy against Trivy on the
-                     # committed fixture set, fails on a budget regression
+moon run ci            # fmt-check + test
+moon run bench-check   # builds ReleaseFast, times swivy against Trivy on the
+                        # committed fixture set, fails on a budget regression
 ```
 
 `bench-check` needs [Trivy](https://github.com/aquasecurity/trivy) on your

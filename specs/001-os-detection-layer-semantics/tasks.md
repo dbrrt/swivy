@@ -302,7 +302,7 @@ covered offline (User Story 4 Acceptance Scenarios 1-2).
 
 - [x] T036 [P] Update `specs/ROADMAP.md`'s status table: mark wave 1's
       Clarified/Plan/Tasks columns done.
-- [x] T037 [P] Run `just fmt` and `just fmt-check` across all changed files.
+- [x] T037 [P] Run `moon run fmt` and `moon run fmt-check` across all changed files.
 - [x] T038 Run full `zig build test` and confirm it completes in well under
       30s per spec SC-004; record the observed time in a short note in
       `specs/001-os-detection-layer-semantics/quickstart.md`'s "Full

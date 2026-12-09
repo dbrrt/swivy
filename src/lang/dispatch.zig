@@ -16,7 +16,7 @@
 //! the layer has been seen, so `call` only *feeds* it
 //! (`addLockfile`/`addInstalled`, returning no packages of its own yet) and
 //! `finish` — wired as `LangDispatch.finish`, invoked by
-//! `MetadataSink.onEnd` once the layer's `zocker.tarwalk.walk` call
+//! `MetadataSink.onEnd` once the layer's `corail.tarwalk.walk` call
 //! completes, for a tarball, an OCI-layout blob and a registry pull alike —
 //! resolves the merge and appends the result into `slot.lang_packages`.
 //! Every other analyzer needs no `finish` hook: their `call` already
@@ -37,7 +37,7 @@ const cargo = @import("cargo.zig");
 /// stack when the layer's walk runs synchronously and completes before the
 /// caller's function returns (`scanner.zig`'s tarball/OCI-layout paths), or
 /// to arena-allocate when the walk instead runs later, driven by someone
-/// else (`main.zig`'s registry-pull path, `zocker.pull_stream`) — either
+/// else (`main.zig`'s registry-pull path, `corail.pull_stream`) — either
 /// way it must stay alive until `onEnd` fires, i.e. until the layer's
 /// `walk` call returns.
 pub const Ctx = struct {
@@ -76,7 +76,7 @@ pub const Ctx = struct {
 // --- tests -----------------------------------------------------------------
 
 const testing = std.testing;
-const zocker = @import("zocker");
+const corail = @import("corail");
 
 fn writeFile(tw: *std.tar.Writer, path: []const u8, content: []const u8) !void {
     try tw.writeFileBytes(path, content, .{ .mode = 0o644 });
@@ -174,7 +174,7 @@ test "Ctx wired as a real LangDispatch through MetadataSink resolves npm's lockf
     ms.lang_dispatch = ctx.dispatch();
 
     var reader: std.Io.Reader = .fixed(tar);
-    try zocker.tarwalk.walk(&reader, ms.sink(), null);
+    try corail.tarwalk.walk(&reader, ms.sink(), null);
 
     // Gemfile.lock's package arrived via `call` directly; npm's arrived via
     // `finish` on `onEnd`, node_modules winning over the lockfile per

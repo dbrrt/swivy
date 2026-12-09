@@ -12,7 +12,7 @@
 
 ## Phase 3: US2 Go and Java (P2)
 - [x] T007 [US2] `src/lang/go.zig`: locate `.go.buildinfo` via ELF section headers (and Mach-O load commands) without loading the whole binary; parse the Go build-info blob for the main module and every dependency with its version; unsupported binary formats skipped (per clarification).
-- [x] T008 [US2] `src/lang/maven.zig`: jar/war/ear central-directory listing (streaming, per wave 3's `zocker.zipcd`-style approach — reuse `std.zip` directly since this doesn't need OSV-corpus-scale performance), `META-INF/maven/*/pom.properties` extraction, nested-jar recursion to depth 3 (per clarification), a fat jar with no `pom.properties` recorded as an unresolved artifact by its own filename and counted.
+- [x] T008 [US2] `src/lang/maven.zig`: jar/war/ear central-directory listing (streaming, per wave 3's `corail.zipcd`-style approach — reuse `std.zip` directly since this doesn't need OSV-corpus-scale performance), `META-INF/maven/*/pom.properties` extraction, nested-jar recursion to depth 3 (per clarification), a fat jar with no `pom.properties` recorded as an unresolved artifact by its own filename and counted.
 - [x] T009 [P] [US2] Fixtures + tests: `testdata/lang/go/` (a small ELF binary with a real `.go.buildinfo` section), `testdata/lang/maven/` (a jar with pom.properties, a nested jar 2 levels deep, a fat jar with no pom.properties).
 
 ## Phase 4: US3 Ruby and Rust (P3)
@@ -25,5 +25,5 @@
 
 ## Phase 6: Polish
 - [x] T014 Wire `lang_packages` into `scanner.zig`'s merged inventory (feeding OSV/local-db matching the same way OS packages do) and `report.zig` (each package's `path` shown in table/JSON output per FR-006).
-- [x] T015 `just bench` on a reference application-image fixture set (node/python/go/java, built as `testdata/lang-images/*` `docker save`-shaped tarballs reusing the language fixtures) confirming SC-002's ≤15% overhead on OS-only images and recording SC-003's peak-RSS check on a 300 MB-scale fat-jar fixture.
+- [x] T015 `moon run bench` on a reference application-image fixture set (node/python/go/java, built as `testdata/lang-images/*` `docker save`-shaped tarballs reusing the language fixtures) confirming SC-002's ≤15% overhead on OS-only images and recording SC-003's peak-RSS check on a 300 MB-scale fat-jar fixture.
 - [x] T016 `zig fmt`, `zig build test`, update `specs/ROADMAP.md` and this file.

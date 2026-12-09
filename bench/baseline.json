@@ -1011,7 +1011,7 @@
   ],
   "live": {
     "recorded_at": "2026-09-25T14:06:21Z",
-    "note": "spec 008 T011: `just bench-live --mirror mirror.gcr.io` (--set live --iterations 3 --db-dir bench/parity/db, ReleaseFast, --timings). Like-for-like: every variant starts without the image on the host. Wave 3 SC-001: swivy-registry-cold >= 3x faster than docker pull + swivy --from docker; wave 7 SC-003: >= 5x faster than docker pull + trivy image (scan cache cleared before every iteration). Pulled through mirror.gcr.io on both sides because Docker Hub's anonymous limit (100/h) was exhausted; wave 7's Docker Hub run is kept under `wave7`. Ratios are medians of wall time, other side / swivy.",
+    "note": "spec 008 T011: `moon run bench-live -- --mirror mirror.gcr.io` (--set live --iterations 3 --db-dir bench/parity/db, ReleaseFast, --timings). Like-for-like: every variant starts without the image on the host. Wave 3 SC-001: swivy-registry-cold >= 3x faster than docker pull + swivy --from docker; wave 7 SC-003: >= 5x faster than docker pull + trivy image (scan cache cleared before every iteration). Pulled through mirror.gcr.io on both sides because Docker Hub's anonymous limit (100/h) was exhausted; wave 7's Docker Hub run is kept under `wave7`. Ratios are medians of wall time, other side / swivy.",
     "sc": {
       "sc001_min_ratio": 3,
       "sc003_min_ratio": 5,
@@ -4116,7 +4116,7 @@
     },
     "wave7": {
       "recorded_at": "2026-09-25T13:03:29Z",
-      "note": "spec 007 T007: `just bench-live` (--set live --iterations 3, ReleaseFast, --offline --timings). Wave 3 SC-001: swivy registry path (cold cache) >= 3x faster than `--from docker`; wave 7 SC-003: >= 5x faster than Trivy (image already pulled). Ratios are medians of wall time.",
+      "note": "spec 007 T007: `moon run bench-live` (--set live --iterations 3, ReleaseFast, --offline --timings). Wave 3 SC-001: swivy registry path (cold cache) >= 3x faster than `--from docker`; wave 7 SC-003: >= 5x faster than Trivy (image already pulled). Ratios are medians of wall time.",
       "sc": {
         "per_image": [
           {
@@ -6479,7 +6479,7 @@
         ]
       },
       "first_run_before_fixes": {
-        "note": "same command, same day, before src/main.zig installed zocker.netpolicy and dropped the probe session; medians of 3 iterations",
+        "note": "same command, same day, before src/main.zig installed corail.netpolicy and dropped the probe session; medians of 3 iterations",
         "swivy_registry_cold_ms": {
           "alpine-3.20": 8084.5,
           "debian-12-slim": 10014.2,

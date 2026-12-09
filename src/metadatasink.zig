@@ -1,8 +1,8 @@
-//! A `zocker.tarwalk.Sink` that classifies package databases, os-release
+//! A `corail.tarwalk.Sink` that classifies package databases, os-release
 //! content, and whiteout markers out of one layer's tar stream — the same
 //! three rules `scanner.scanLayer` applies today against `std.tar.Iterator`
 //! (`image.classifyWhiteout`, the os-release path check, `pkgdb.classify`),
-//! just driven by zocker's streaming walker instead. This file replaces
+//! just driven by corail's streaming walker instead. This file replaces
 //! only the iteration mechanism, not the classification logic.
 //!
 //! ## Import direction
@@ -11,7 +11,7 @@
 //! natural request ("write into scanner.LayerSlot") would suggest it should.
 //! The dependency has to run `scanner -> metadatasink`: scanner.zig is the
 //! one that will construct a `MetadataSink` per layer task and hand
-//! `.sink()` to `zocker.tarwalk.walk` (that's the whole point of this file),
+//! `.sink()` to `corail.tarwalk.walk` (that's the whole point of this file),
 //! so scanner.zig must import metadatasink.zig. If metadatasink.zig also
 //! imported scanner.zig — to reach a `pub`-exported `LayerSlot`/`FoundDb`/
 //! `WhiteoutMarker` — that would be `scanner -> metadatasink -> scanner`, a
@@ -41,7 +41,7 @@
 
 const std = @import("std");
 const Io = std.Io;
-const zocker = @import("zocker");
+const corail = @import("corail");
 const image = @import("image.zig");
 const pkgdb = @import("pkgdb.zig");
 const types = @import("types.zig");
@@ -268,7 +268,7 @@ pub const LangDispatch = struct {
     ctx: *anyopaque,
     call: *const fn (ctx: *anyopaque, kind: LangKind, path: []const u8, gpa: std.mem.Allocator, data: []const u8) anyerror![]types.Package,
     /// Called once, after every entry in the layer has been offered to
-    /// `call` — wired to `zocker.tarwalk.Sink.VTable.onEnd`, which fires
+    /// `call` — wired to `corail.tarwalk.Sink.VTable.onEnd`, which fires
     /// once per `walk` call (once per layer, whether that layer came from a
     /// `docker save` tarball, an OCI-layout blob, or a registry pull — all
     /// three drive the same `walk`). This is where a dispatcher with
@@ -295,7 +295,7 @@ const PendingLang = union(enum) {
     binary_candidate,
 };
 
-/// A `zocker.tarwalk.Sink` over one layer's tar stream. One instance per
+/// A `corail.tarwalk.Sink` over one layer's tar stream. One instance per
 /// layer task: `slot` is written only by this instance (Constitution II),
 /// and `current` is a single reused `Io.Writer.Allocating` — reset before
 /// each entry this sink decides to stream, and handed off (via
@@ -351,17 +351,17 @@ pub const MetadataSink = struct {
         };
     }
 
-    pub fn sink(self: *MetadataSink) zocker.tarwalk.Sink {
+    pub fn sink(self: *MetadataSink) corail.tarwalk.Sink {
         return .{ .ctx = self, .vtable = &vtable };
     }
 
-    const vtable: zocker.tarwalk.Sink.VTable = .{
+    const vtable: corail.tarwalk.Sink.VTable = .{
         .onEntry = onEntry,
         .onStreamed = onStreamed,
         .onEnd = onEnd,
     };
 
-    fn onEntry(ctx: *anyopaque, entry: *const zocker.tarwalk.Entry) anyerror!zocker.tarwalk.Action {
+    fn onEntry(ctx: *anyopaque, entry: *const corail.tarwalk.Entry) anyerror!corail.tarwalk.Action {
         const self: *MetadataSink = @ptrCast(@alignCast(ctx));
 
         // scanLayer only ever classifies regular files (whiteout markers,
@@ -394,7 +394,7 @@ pub const MetadataSink = struct {
         return .skip;
     }
 
-    fn onStreamed(ctx: *anyopaque, entry: *const zocker.tarwalk.Entry) anyerror!void {
+    fn onStreamed(ctx: *anyopaque, entry: *const corail.tarwalk.Entry) anyerror!void {
         const self: *MetadataSink = @ptrCast(@alignCast(ctx));
         const data = try self.current.toOwnedSlice();
 
@@ -439,7 +439,7 @@ pub const MetadataSink = struct {
     /// content. Returns `null` fast (no allocation, no content read) for
     /// every entry that isn't a manifest match or a binary candidate —
     /// same zero-cost-on-skip property `onEntry`'s other classifiers have.
-    fn wantsLang(self: *MetadataSink, entry: *const zocker.tarwalk.Entry) ?PendingLang {
+    fn wantsLang(self: *MetadataSink, entry: *const corail.tarwalk.Entry) ?PendingLang {
         if (classifyLang(entry.path)) |kind| {
             if (self.scanners.contains(scannerFor(kind)) and !self.isLangPathSkipped(entry.path))
                 return .{ .manifest = kind };
@@ -490,7 +490,7 @@ pub const MetadataSink = struct {
         try self.slot.lang_packages.appendSlice(self.gpa, pkgs);
     }
 
-    /// `zocker.tarwalk.Sink.VTable.onEnd`: the layer's walk has finished.
+    /// `corail.tarwalk.Sink.VTable.onEnd`: the layer's walk has finished.
     /// Flushes `lang_dispatch.finish`, when both it and `lang_dispatch`
     /// itself are set — see `LangDispatch.finish`'s doc comment.
     fn onEnd(ctx: *anyopaque) anyerror!void {
@@ -558,7 +558,7 @@ test "MetadataSink matches scanLayer's classification" {
     var ms: MetadataSink = .init(arena, 3, &slot);
 
     var reader: Io.Reader = .fixed(tar);
-    try zocker.tarwalk.walk(&reader, ms.sink(), null);
+    try corail.tarwalk.walk(&reader, ms.sink(), null);
 
     // Package database: same kind/path/data/layer_index scanLayer would
     // have produced from `std.tar.Iterator` on the same content.
@@ -602,7 +602,7 @@ test "MetadataSink prefers etc/os-release over usr/lib/os-release regardless of 
     var slot: LayerSlot = .{};
     var ms: MetadataSink = .init(arena, 0, &slot);
     var reader: Io.Reader = .fixed(tar);
-    try zocker.tarwalk.walk(&reader, ms.sink(), null);
+    try corail.tarwalk.walk(&reader, ms.sink(), null);
 
     try testing.expectEqualStrings("ID=real\n", slot.os_release_data.?);
 }
@@ -623,7 +623,7 @@ test "MetadataSink opaque-dir whiteout" {
     var slot: LayerSlot = .{};
     var ms: MetadataSink = .init(arena, 1, &slot);
     var reader: Io.Reader = .fixed(tar);
-    try zocker.tarwalk.walk(&reader, ms.sink(), null);
+    try corail.tarwalk.walk(&reader, ms.sink(), null);
 
     try testing.expectEqual(@as(usize, 1), slot.whiteouts.items.len);
     try testing.expectEqual(image.WhiteoutKind.opaque_dir, slot.whiteouts.items[0].kind);
@@ -703,7 +703,7 @@ test "MetadataSink does not allocate proportionally to a skipped entry's size" {
     var ms: MetadataSink = .init(counter.allocator(), 0, &slot);
 
     var reader: Io.Reader = .fixed(tar_buf.writer.buffered());
-    try zocker.tarwalk.walk(&reader, ms.sink(), null);
+    try corail.tarwalk.walk(&reader, ms.sink(), null);
 
     try testing.expectEqual(@as(usize, 0), slot.dbs.items.len);
     try testing.expectEqual(@as(?[]const u8, null), slot.os_release_data);
@@ -821,7 +821,7 @@ test "MetadataSink dispatches recognised language manifests and appends results"
     ms.lang_dispatch = fake.dispatch();
 
     var reader: Io.Reader = .fixed(tar);
-    try zocker.tarwalk.walk(&reader, ms.sink(), null);
+    try corail.tarwalk.walk(&reader, ms.sink(), null);
 
     try testing.expectEqual(@as(usize, 2), fake.calls.items.len);
     try testing.expectEqual(@as(usize, 2), slot.lang_packages.items.len);
@@ -845,7 +845,7 @@ test "MetadataSink recognises language manifests but produces no packages when l
     var ms: MetadataSink = .init(arena, 0, &slot); // lang_dispatch left null
 
     var reader: Io.Reader = .fixed(tar);
-    try zocker.tarwalk.walk(&reader, ms.sink(), null);
+    try corail.tarwalk.walk(&reader, ms.sink(), null);
 
     // classifyLang itself is exercised directly above; this test only
     // proves onEntry/onStreamed's null-dispatch path is safe and produces
@@ -874,7 +874,7 @@ test "MetadataSink --scanners gates which LangKinds dispatch" {
     ms.scanners = Scanners.initOne(.pypi); // npm disabled
 
     var reader: Io.Reader = .fixed(tar);
-    try zocker.tarwalk.walk(&reader, ms.sink(), null);
+    try corail.tarwalk.walk(&reader, ms.sink(), null);
 
     try testing.expectEqual(@as(usize, 1), fake.calls.items.len);
     try testing.expectEqual(LangKind.pypi_requirements, fake.calls.items[0]);
@@ -900,7 +900,7 @@ test "MetadataSink --scanners os disables language classification entirely" {
     ms.scanners = Scanners.initOne(.os);
 
     var reader: Io.Reader = .fixed(tar);
-    try zocker.tarwalk.walk(&reader, ms.sink(), null);
+    try corail.tarwalk.walk(&reader, ms.sink(), null);
 
     try testing.expectEqual(@as(usize, 0), fake.calls.items.len);
     try testing.expectEqual(@as(usize, 0), slot.lang_packages.items.len);
@@ -929,7 +929,7 @@ test "MetadataSink --skip-dirs and --skip-files exclude matching paths from lang
     ms.skip_files = &.{"requirements.txt"};
 
     var reader: Io.Reader = .fixed(tar);
-    try zocker.tarwalk.walk(&reader, ms.sink(), null);
+    try corail.tarwalk.walk(&reader, ms.sink(), null);
 
     // Only Gemfile.lock survives both exclusions.
     try testing.expectEqual(@as(usize, 1), fake.calls.items.len);
@@ -956,7 +956,7 @@ test "MetadataSink dispatches an ELF executable as both go_binary and cargo_bina
     ms.lang_dispatch = fake.dispatch();
 
     var reader: Io.Reader = .fixed(tar);
-    try zocker.tarwalk.walk(&reader, ms.sink(), null);
+    try corail.tarwalk.walk(&reader, ms.sink(), null);
 
     try testing.expectEqual(@as(usize, 2), fake.calls.items.len);
     try testing.expectEqual(LangKind.go_binary, fake.calls.items[0]);
@@ -982,7 +982,7 @@ test "MetadataSink does not treat a non-ELF executable script as a binary candid
     ms.lang_dispatch = fake.dispatch();
 
     var reader: Io.Reader = .fixed(tar);
-    try zocker.tarwalk.walk(&reader, ms.sink(), null);
+    try corail.tarwalk.walk(&reader, ms.sink(), null);
 
     try testing.expectEqual(@as(usize, 0), fake.calls.items.len);
 }
@@ -1006,7 +1006,7 @@ test "MetadataSink calls LangDispatch.finish once after the layer's walk complet
     ms.lang_dispatch = fake.dispatchWithFinish();
 
     var reader: Io.Reader = .fixed(tar);
-    try zocker.tarwalk.walk(&reader, ms.sink(), null);
+    try corail.tarwalk.walk(&reader, ms.sink(), null);
 
     try testing.expectEqual(@as(usize, 1), fake.finish_calls);
     // One package from `call` (package-lock.json) plus one from `finish`.
@@ -1033,7 +1033,7 @@ test "MetadataSink.onEnd is a no-op when lang_dispatch has no finish hook" {
     ms.lang_dispatch = fake.dispatch(); // no finish hook
 
     var reader: Io.Reader = .fixed(tar);
-    try zocker.tarwalk.walk(&reader, ms.sink(), null);
+    try corail.tarwalk.walk(&reader, ms.sink(), null);
 
     try testing.expectEqual(@as(usize, 0), fake.finish_calls);
     try testing.expectEqual(@as(usize, 1), slot.lang_packages.items.len);
@@ -1059,7 +1059,7 @@ test "MetadataSink does not treat a non-executable file as a binary candidate" {
     ms.lang_dispatch = fake.dispatch();
 
     var reader: Io.Reader = .fixed(tar);
-    try zocker.tarwalk.walk(&reader, ms.sink(), null);
+    try corail.tarwalk.walk(&reader, ms.sink(), null);
 
     try testing.expectEqual(@as(usize, 0), fake.calls.items.len);
 }

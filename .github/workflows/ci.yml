@@ -1,12 +1,12 @@
 name: CI
 
-# Disabled until the owner adds the ZOCKER_DEPLOY_KEY secret (a read-only
-# deploy key for the private dbrrt/zocker repository) and re-enables the
-# workflow with `gh workflow enable CI`. swivy depends on zocker through
-# `.path = "../zocker"` in build.zig.zon, so both repositories are checked
-# out side by side under the workspace (swivy/ and zocker/) and every step runs
-# from swivy/, where `../zocker` resolves. zocker is pinned to the commit in
-# zocker.lock; `just zocker-check` fails when the checkout drifts from it.
+# Disabled until the owner adds the CORAIL_DEPLOY_KEY secret (a read-only
+# deploy key for the private coraild-labs/corail repository) and re-enables the
+# workflow with `gh workflow enable CI`. swivy depends on corail through
+# `.path = "../corail"` in build.zig.zon, so both repositories are checked
+# out side by side under the workspace (swivy/ and corail/) and every step runs
+# from swivy/, where `../corail` resolves. corail is pinned to the commit in
+# corail.lock; `moon run corail-check` fails when the checkout drifts from it.
 
 on:
   push:
@@ -25,31 +25,34 @@ jobs:
         with:
           path: swivy
 
-      - name: Read the pinned zocker commit
-        id: zocker
-        run: echo "ref=$(tr -d '[:space:]' < zocker.lock)" >> "$GITHUB_OUTPUT"
+      - name: Read the pinned corail commit
+        id: corail
+        run: echo "ref=$(tr -d '[:space:]' < corail.lock)" >> "$GITHUB_OUTPUT"
 
-      - name: Check out zocker at the locked commit
+      - name: Check out corail at the locked commit
         uses: actions/checkout@v4
         with:
-          repository: dbrrt/zocker
-          ref: ${{ steps.zocker.outputs.ref }}
-          ssh-key: ${{ secrets.ZOCKER_DEPLOY_KEY }}
-          path: zocker
+          repository: coraild-labs/corail
+          ref: ${{ steps.corail.outputs.ref }}
+          ssh-key: ${{ secrets.CORAIL_DEPLOY_KEY }}
+          path: corail
 
       - name: Install Zig
         uses: mlugg/setup-zig@v2
         with:
           version: 0.16.0
 
-      - name: Install just
-        uses: extractions/setup-just@v3
+      - name: Install moon
+        uses: moonrepo/setup-toolchain@v0
+        with:
+          workspace-root: swivy
+          auto-install: true
 
-      - name: Verify the zocker checkout matches zocker.lock
-        run: just zocker-check
+      - name: Verify the corail checkout matches corail.lock
+        run: moon run corail-check
 
       - name: Formatting check and tests
-        run: just ci
+        run: moon run ci
 
   bench:
     needs: test
@@ -59,31 +62,34 @@ jobs:
         with:
           path: swivy
 
-      - name: Read the pinned zocker commit
-        id: zocker
-        run: echo "ref=$(tr -d '[:space:]' < zocker.lock)" >> "$GITHUB_OUTPUT"
+      - name: Read the pinned corail commit
+        id: corail
+        run: echo "ref=$(tr -d '[:space:]' < corail.lock)" >> "$GITHUB_OUTPUT"
 
-      - name: Check out zocker at the locked commit
+      - name: Check out corail at the locked commit
         uses: actions/checkout@v4
         with:
-          repository: dbrrt/zocker
-          ref: ${{ steps.zocker.outputs.ref }}
-          ssh-key: ${{ secrets.ZOCKER_DEPLOY_KEY }}
-          path: zocker
+          repository: coraild-labs/corail
+          ref: ${{ steps.corail.outputs.ref }}
+          ssh-key: ${{ secrets.CORAIL_DEPLOY_KEY }}
+          path: corail
 
       - name: Install Zig
         uses: mlugg/setup-zig@v2
         with:
           version: 0.16.0
 
-      - name: Install just
-        uses: extractions/setup-just@v3
+      - name: Install moon
+        uses: moonrepo/setup-toolchain@v0
+        with:
+          workspace-root: swivy
+          auto-install: true
 
-      - name: Verify the zocker checkout matches zocker.lock
-        run: just zocker-check
+      - name: Verify the corail checkout matches corail.lock
+        run: moon run corail-check
 
       - name: Benchmark fixtures against budget
-        run: just bench-check
+        run: moon run bench-check
 
       - name: Upload results
         if: always()
@@ -105,25 +111,28 @@ jobs:
         with:
           path: swivy
 
-      - name: Read the pinned zocker commit
-        id: zocker
-        run: echo "ref=$(tr -d '[:space:]' < zocker.lock)" >> "$GITHUB_OUTPUT"
+      - name: Read the pinned corail commit
+        id: corail
+        run: echo "ref=$(tr -d '[:space:]' < corail.lock)" >> "$GITHUB_OUTPUT"
 
-      - name: Check out zocker at the locked commit
+      - name: Check out corail at the locked commit
         uses: actions/checkout@v4
         with:
-          repository: dbrrt/zocker
-          ref: ${{ steps.zocker.outputs.ref }}
-          ssh-key: ${{ secrets.ZOCKER_DEPLOY_KEY }}
-          path: zocker
+          repository: coraild-labs/corail
+          ref: ${{ steps.corail.outputs.ref }}
+          ssh-key: ${{ secrets.CORAIL_DEPLOY_KEY }}
+          path: corail
 
       - name: Install Zig
         uses: mlugg/setup-zig@v2
         with:
           version: 0.16.0
 
-      - name: Install just
-        uses: extractions/setup-just@v3
+      - name: Install moon
+        uses: moonrepo/setup-toolchain@v0
+        with:
+          workspace-root: swivy
+          auto-install: true
 
       - name: Install Trivy
         uses: aquasecurity/setup-trivy@v0.2.3
@@ -133,14 +142,14 @@ jobs:
       - name: Download the Trivy database
         run: trivy image --download-db-only
 
-      - name: Verify the zocker checkout matches zocker.lock
-        run: just zocker-check
+      - name: Verify the corail checkout matches corail.lock
+        run: moon run corail-check
 
       - name: Build the swivy database the parity run scans against
-        run: just parity-db
+        run: moon run parity-db
 
       - name: Parity check
-        run: just parity-check
+        run: moon run parity-check
 
       - name: Upload parity report
         if: always()

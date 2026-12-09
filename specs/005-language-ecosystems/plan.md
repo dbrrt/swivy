@@ -22,7 +22,7 @@ Zig 0.16 stdlib only (`std.json`, `std.zip` for jars, ELF/Mach-O section
 parsing via manual header reads — no new dependency for Go build-info).
 Storage: N/A. Tests: fixture layer tar entries (lockfiles, `node_modules`
 trees, jars, Go binaries with build-info, Gemfiles, `cargo auditable`
-binaries) under `testdata/lang/`, driven through `zocker.tarwalk.walk` +
+binaries) under `testdata/lang/`, driven through `corail.tarwalk.walk` +
 `MetadataSink` exactly like wave 3's tests, fully offline. Target Linux
 x86_64/aarch64. Performance: SC-002 (≤15% wall-time overhead on OS-only
 images — classification cost only, since `onEntry` still returns `.skip`

@@ -16,11 +16,11 @@
 
 ## Phase 4: Inherited follow-ups
 - [x] T009 `src/main.zig`: registry `RateLimited`/429 on pulls backs off with wave 1's policy (3 attempts, jittered) before exit 2; test with a loopback registry returning 429 then 200.
-- [x] T010 `../zocker/src/image/pull_stream.zig` (zocker repo, its own commit): `SinkFactory.make` may return `.skip` for a layer (cached), in which case the layer is not fetched and `LayerResult.status = .skipped_by_sink`; swivy's registry sink factory returns `.skip` on a layer-cache hit. Test: second scan of a cached image downloads only the manifest (bytes_downloaded == 0 for layers).
-- [x] T011 `bench/main.zig`: live variants `docker-pull+swivy-docker` and `docker-pull+trivy` (time `docker pull` and charge it), `trivy clean --scan-cache` before each timed Trivy iteration, swivy rows run with `--db-dir` so both sides match; partial report on a failed iteration instead of abort. Re-run `just bench-live`, record ratios in `bench/baseline.json["live"]`, state pass/fail for wave 3 SC-001 and wave 7 SC-003.
+- [x] T010 `../corail/src/image/pull_stream.zig` (corail repo, its own commit): `SinkFactory.make` may return `.skip` for a layer (cached), in which case the layer is not fetched and `LayerResult.status = .skipped_by_sink`; swivy's registry sink factory returns `.skip` on a layer-cache hit. Test: second scan of a cached image downloads only the manifest (bytes_downloaded == 0 for layers).
+- [x] T011 `bench/main.zig`: live variants `docker-pull+swivy-docker` and `docker-pull+trivy` (time `docker pull` and charge it), `trivy clean --scan-cache` before each timed Trivy iteration, swivy rows run with `--db-dir` so both sides match; partial report on a failed iteration instead of abort. Re-run `moon run bench-live`, record ratios in `bench/baseline.json["live"]`, state pass/fail for wave 3 SC-001 and wave 7 SC-003.
 
 ## Phase 5: Polish
-- [x] T012 `docs/report-schema.md`/`bench/README.md`/`specs/ROADMAP.md`; `zig fmt`, `zig build test`, `just ci`, `just bench-check`; re-run `just parity-check` to confirm the mirror-installed database matches the locally built one.
+- [x] T012 `docs/report-schema.md`/`bench/README.md`/`specs/ROADMAP.md`; `zig fmt`, `zig build test`, `moon run ci`, `moon run bench-check`; re-run `moon run parity-check` to confirm the mirror-installed database matches the locally built one.
 
 ## Outcome (2026-09-25/26)
 
@@ -57,12 +57,12 @@
   a signed-timestamp/snapshot scheme is needed); shards are content-
   addressed by body hash only, so two different headers over the same
   body (empty-shard edge case) collide.
-- **T009-T010 (registry hardening)**: zocker's `pull_stream.SinkFactory`
+- **T009-T010 (registry hardening)**: corail's `pull_stream.SinkFactory`
   now supports skipping a layer without any blob request
   (`SinkDecision.skip`); swivy's registry path uses it on a layer-cache
   hit, so `bytes_downloaded` counts only real fetches. Both manifest
   and blob RateLimited (429) responses now retry with wave 1's backoff
-  policy. zocker's own commit: 6db7b25 (see zocker.lock).
+  policy. corail's own commit: 6db7b25 (see corail.lock).
 - **T011 (fair live bench)**: methodology corrected (docker pull timed
   and charged, Trivy's scan cache cleared per iteration, both sides
   matched against the same local database, `docker rmi` before each
@@ -71,8 +71,8 @@
   Trivy) measures 1.41x median (warm-cache runs are 4-68x, as expected,
   since neither pull nor Trivy's DB-download-equivalent apply warm).
   The registry path is fundamentally network-download-bound compared to
-  scanning bytes already on disk; closing this gap needs zocker's own
+  scanning bytes already on disk; closing this gap needs corail's own
   transfer optimizations (parallelism, connection reuse tuning) rather
   than anything in swivy, and is out of this wave's scope.
-- **T012**: this note, ROADMAP updated, `zocker.lock` bumped to
-  zocker's new HEAD (6db7b25).
+- **T012**: this note, ROADMAP updated, `corail.lock` bumped to
+  corail's new HEAD (6db7b25).

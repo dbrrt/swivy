@@ -1,6 +1,6 @@
 # Testing philosophy
 
-`zig build test` (and therefore `just ci`) is fully offline, always — no
+`zig build test` (and therefore `moon run ci`) is fully offline, always — no
 test in the default suite is allowed to reach the network. Anything that
 genuinely needs the network or Docker (a real registry pull, a live
 OSV.dev round trip, a real image parity comparison) is a separate,

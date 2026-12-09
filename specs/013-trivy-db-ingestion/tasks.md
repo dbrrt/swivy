@@ -191,13 +191,13 @@ metadata carries `data-source` attribution.
 - [x] T021 [P] Update `docs/site/src/functionality/local-database.md`
   and `docs/site/src/reference/cli.md` with `--source` and the new
   `db status` fields; regenerate `docs/site/book/` is not required
-  (mdBook builds on demand via `just doc`/`just docs-build`).
+  (mdBook builds on demand via `moon run doc`/`moon run docs-build`).
 - [x] T022 Update `specs/ROADMAP.md`'s wave 013 row.
-- [x] T023 Run `just parity-db` (extended to include `--source both`,
-  per quickstart.md) and `just parity-check`; confirm SC-002 (wave-7
+- [x] T023 Run `moon run parity-db` (extended to include `--source both`,
+  per quickstart.md) and `moon run parity-check`; confirm SC-002 (wave-7
   UBI9 gap closed) and FR-008 (0 unexplained differences) with real
   numbers, not an assumption.
-- [x] T024 Run `just ci` (fmt-check + test) and `just bench-check`;
+- [x] T024 Run `moon run ci` (fmt-check + test) and `moon run bench-check`;
   confirm no regression to existing OSV.dev-only `db update` performance
   (SC-004).
 
@@ -236,10 +236,10 @@ roadmap, full parity re-verification).
 ## Outcome (2026-09-27)
 
 All 24 tasks complete and independently verified (clean `zig build`,
-`zig fmt --check .`, 485/485 `zig build test`, `just ci`, `just
+`zig fmt --check .`, 485/485 `zig build test`, `moon run ci`, `moon run
 bench-check`, no unauthorized commits). T023's real end-to-end run
 (`--source both` against the actual ~1.4 GB trivy-db artifact and real
-Trivy, `just parity-db` + `just parity-check`) found two real bugs that
+Trivy, `moon run parity-db` + `moon run parity-check`) found two real bugs that
 no unit test against the small hand-built fixture could have caught:
 
 1. A use-after-unmap in `ingest.zig`'s `parseDataSourceEntry` (strings
@@ -258,7 +258,7 @@ Per an explicit user decision (2026-09-27, in response to this exact
 finding): ship what works now: SUSE, Photon OS, Azure Linux,
 CBL-Mariner, Oracle Linux, rocky, wolfi, and the language ecosystems all
 ingest and verify correctly (901,228 real trivy-db advisories in the
-real parity database, `db verify` clean, `just parity-check`: 524
+real parity database, `db verify` clean, `moon run parity-check`: 524
 differences, 0 unexplained — identical before and after the Red Hat
 exclusion, confirming zero behavioral regression). Real Red Hat support
 (decoding the `Entries`/`Status`/CPE-index model and reconciling it with

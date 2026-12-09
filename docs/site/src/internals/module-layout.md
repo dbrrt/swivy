@@ -55,7 +55,7 @@ src/
     └── cli.zig                          swivy db <subcommand> dispatch
 
 tools/                  opt-in benchmarks and stress tests, never part of
-                        `zig build test`/`just ci`: db_mp_stress.zig,
+                        `zig build test`/`moon run ci`: db_mp_stress.zig,
                         fs_bench.zig, synth_corpus_bench.zig,
                         verify_online.zig
 bench/                  the wave 2/3/7 performance harness and the

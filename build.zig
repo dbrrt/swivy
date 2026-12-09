@@ -68,13 +68,13 @@ pub fn build(b: *std.Build) void {
         .target = target,
     });
 
-    // Streaming registry acquisition (spec 003): zocker (`.path = "../zocker"`
+    // Streaming registry acquisition (spec 003): corail (`.path = "../corail"`
     // in build.zig.zon) supplies registry pulls and tar streaming. Its
-    // build.zig exposes its library surface as a module named "zocker" via
-    // `b.addModule("zocker", ...)` (src/lib.zig re-exports the pieces swivy
+    // build.zig exposes its library surface as a module named "corail" via
+    // `b.addModule("corail", ...)` (packages/core/src/lib.zig re-exports the pieces swivy
     // uses: `registry`, `tarwalk`, `layer`, `pull_stream`).
-    const zocker_dep = b.dependency("zocker", .{ .target = target, .optimize = optimize });
-    mod.addImport("zocker", zocker_dep.module("zocker"));
+    const corail_dep = b.dependency("corail", .{ .target = target, .optimize = optimize });
+    mod.addImport("corail", corail_dep.module("corail"));
 
     // Here we define an executable. An executable needs to have a root module
     // which needs to expose a `main` function. While we could add a main function
@@ -116,12 +116,12 @@ pub fn build(b: *std.Build) void {
                 // can be extremely useful in case of collisions (which can happen
                 // importing modules from different packages).
                 .{ .name = "swivy", .module = mod },
-                // main.zig drives `zocker.registry`/`zocker.pull_stream`
+                // main.zig drives `corail.registry`/`corail.pull_stream`
                 // directly (parsing `--platform`, building the sink_factory
                 // over the scan's LayerSlot array, calling `pullStream`), so
                 // the executable's root module needs its own import too —
                 // not just the `swivy` library module's transitive one.
-                .{ .name = "zocker", .module = zocker_dep.module("zocker") },
+                .{ .name = "corail", .module = corail_dep.module("corail") },
                 // Generated at configure time (see `build_options` above):
                 // `version` and `git_sha` for `swivy --version`.
                 .{ .name = "build_options", .module = build_options_mod },
@@ -328,7 +328,7 @@ pub fn build(b: *std.Build) void {
     // top-level step, never added to `test_step`: it is slow by design (a
     // real end-to-end pipeline run over ~100k advisories) and spawns
     // `taskset`, both squarely outside Constitution IV's "well under a
-    // minute, fully offline" budget for `zig build test`/`just ci` — see
+    // minute, fully offline" budget for `zig build test`/`moon run ci` — see
     // `tools/synth_corpus_bench.zig`'s doc comment for the full protocol.
     // Imports `mod` (unlike `bench_exe`/`verify_online_exe`) because its
     // SC-003 match benchmark links `db/reader.zig`/`db/match.zig` directly,
@@ -440,7 +440,7 @@ pub fn build(b: *std.Build) void {
     // no libc and are fully static ELF executables; aarch64-macos gets
     // Zig's bundled libSystem stubs and is "static" in the macOS sense
     // (no dylibs beyond the system one). Each target needs its own
-    // `zocker` dependency instance and `swivy` library module because a
+    // `corail` dependency instance and `swivy` library module because a
     // module's target is fixed at creation.
     const release_step = b.step(
         "release",
@@ -449,13 +449,13 @@ pub fn build(b: *std.Build) void {
     const release_sums = ReleaseSums.create(b);
     for (release_targets) |spec| {
         const rt = b.resolveTargetQuery(spec.query);
-        const rel_zocker = b.dependency("zocker", .{ .target = rt, .optimize = .ReleaseFast });
+        const rel_corail = b.dependency("corail", .{ .target = rt, .optimize = .ReleaseFast });
         const rel_lib = b.createModule(.{
             .root_source_file = b.path("src/root.zig"),
             .target = rt,
             .optimize = .ReleaseFast,
             .imports = &.{
-                .{ .name = "zocker", .module = rel_zocker.module("zocker") },
+                .{ .name = "corail", .module = rel_corail.module("corail") },
             },
         });
         const rel_exe = b.addExecutable(.{
@@ -467,7 +467,7 @@ pub fn build(b: *std.Build) void {
                 .strip = true,
                 .imports = &.{
                     .{ .name = "swivy", .module = rel_lib },
-                    .{ .name = "zocker", .module = rel_zocker.module("zocker") },
+                    .{ .name = "corail", .module = rel_corail.module("corail") },
                     .{ .name = "build_options", .module = build_options_mod },
                 },
             }),

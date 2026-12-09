@@ -222,7 +222,7 @@ riskiest body of code; do not shortcut the reference-vector gate)
       failures, zero generation mismatches, zero crashes. Failure-path
       self-test (deliberately wrong expected match result) confirmed the
       harness correctly detects and reports a failure with exit code 1.
-- [x] T032 `just bench`/`--timings` validation against SC-001–SC-005 on the
+- [x] T032 `moon run bench`/`--timings` validation against SC-001–SC-005 on the
       fixture corpus plus a synthetic 100k-advisory corpus generator for
       local (non-CI) SC-005 validation (design.md §11 item 9); record a
       baseline in `bench/baseline.json` the way waves 2–3 did. Implemented
@@ -241,7 +241,7 @@ riskiest body of code; do not shortcut the reference-vector gate)
       `--db-only --db-dir <dir>` instead of `--offline`, since `--offline`
       skips Stage 3 — local db included — entirely) and used it to build a
       real local database from `testdata/osv-corpus/` (`bench/fixturedb/`,
-      git-ignored, regenerable) and re-run `just bench`'s `ci` set against
+      git-ignored, regenerable) and re-run `moon run bench`'s `ci` set against
       it: findings still 0 (the miniature corpus doesn't cover the
       reference images' real packages, expected), median wall 1.2–2.1ms and
       peak RSS 2084–2796kB — both comfortably inside the existing

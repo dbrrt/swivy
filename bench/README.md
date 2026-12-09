@@ -7,14 +7,14 @@ that CI runs on every pull request. Spec: `specs/002-benchmark-harness/`.
 ## Quick start
 
 ```sh
-just bench                          # ReleaseFast build, ci set, 5 iterations
-just bench --set local              # large images (fetch them first, see below)
-just bench --iterations 10 --timings
-just bench-check                    # what CI runs: ci set, 3 iterations, budget gate
+moon run bench                          # ReleaseFast build, ci set, 5 iterations
+moon run bench -- --set local              # large images (fetch them first, see below)
+moon run bench -- --iterations 10 --timings
+moon run bench-check                    # what CI runs: ci set, 3 iterations, budget gate
 zig build bench -- --help           # all options
 ```
 
-`just bench` builds swivy and the harness in ReleaseFast and runs
+`moon run bench` builds swivy and the harness in ReleaseFast and runs
 `zig-out/bin/bench`. Without `-Doptimize=ReleaseFast` you measure a Debug swivy,
 which is meaningless for budgets.
 
@@ -52,9 +52,8 @@ beforehand so the DB fetch is never inside a timed run).
 ### Live set: registry images (spec 007 T006, like-for-like since 008 T011)
 
 A manifest entry with a `ref` and a pinned `digest` (and no `path`) is a
-registry image. `just bench-live` (`--set live --iterations 3 --db-dir
-bench/parity/db`; extra harness args go straight after the recipe name,
-`just` forwards a `--` literally) measures each one with five tool
+registry image. `moon run bench-live` (`--set live --iterations 3 --db-dir
+bench/parity/db`; extra harness args go after `--`) measures each one with five tool
 variants instead of the tarball pair, and every variant starts from "the
 image is not on this host", so the registry pull that swivy does inside its
 scan is charged to the docker/Trivy side as well. Every variant scans
@@ -74,12 +73,12 @@ matches against its DB, and exits 0 or 1 like any swivy scan:
 | `trivy-warm-pull`       | `trivy clean --scan-cache`                      | `trivy image ...` on the image the last pull left in the daemon                      |
 
 "Cold" means every cache a scan can touch: the registry variants run with
-`XDG_CACHE_HOME`, `XDG_DATA_HOME` and `ZOCKER_ROOT` all pointed at
+`XDG_CACHE_HOME`, `XDG_DATA_HOME` and `CORAIL_ROOT` all pointed at
 `bench/cache/live-cache/<image>/<variant>` (git-ignored, removed after the
 image), which covers swivy's layer-metadata cache (`$XDG_CACHE_HOME/swivy/layers`)
-and zocker's blob/token/manifest store (`$ZOCKER_ROOT`, else
-`$XDG_DATA_HOME/zocker`; swivy resolves it from the same variables through
-`zocker.image_store.init`, so an anonymous Docker Hub token cached by one
+and corail's blob/token/manifest store (`$CORAIL_ROOT`, else
+`$XDG_DATA_HOME/corail`; swivy resolves it from the same variables through
+`corail.image_store.init`, so an anonymous Docker Hub token cached by one
 run lands in that directory and nowhere else). The cold variant
 additionally passes `--no-cache` so nothing is written either; the warm
 variant runs once untimed to fill the directory, then `--iterations` timed
@@ -102,7 +101,7 @@ Trivy's vulnerability DB is left alone (`--skip-db-update`).
 
 Besides wall/CPU/RSS, each swivy sample keeps the `timings` object, and
 `timings.bytes_downloaded` (compressed layer bytes the registry pull
-consumed, summed from zocker's per-layer counters; `null` for the docker
+consumed, summed from corail's per-layer counters; `null` for the docker
 and tarball variants, which download nothing) is recorded from swivy's
 `--timings` output (spec 007 T007, `docs/report-schema.md`). The table
 prints it as `downloaded N bytes` next to `extracted`.
@@ -135,13 +134,13 @@ manifest and layers under the same digest, so the comparison stays
 like-for-like while Docker Hub's anonymous pull limit (100 pulls per hour
 per IP, `ratelimit-remaining` on any manifest response) is exhausted;
 what changes is the link to the mirror, so the absolute numbers are not
-comparable with a Hub run. `just bench-live --mirror mirror.gcr.io`.
+comparable with a Hub run. `moon run bench-live -- --mirror mirror.gcr.io`.
 
-To see where a registry scan spends its time, run swivy with `ZOCKER_TRACE=1`:
-zocker's pull marks (DNS/connects, token, manifest, per-layer stream
+To see where a registry scan spends its time, run swivy with `CORAIL_TRACE=1`:
+corail's pull marks (DNS/connects, token, manifest, per-layer stream
 begin/done) are printed on stderr with microsecond timestamps, exactly as
-`zocker pull` prints them. swivy installs zocker's connection policy
-(`zocker.netpolicy`) on the HTTP client it hands to `pullStream`: without
+`corail pull` prints them. swivy installs corail's connection policy
+(`corail.netpolicy`) on the HTTP client it hands to `pullStream`: without
 it Zig's `HostName.connect` races one `connect()` per resolved address (16
 on Docker Hub) and the cancelled losers spin the thread pool — the first
 live run of this benchmark measured a cold alpine pull at 8-13 s and 24 s
@@ -162,7 +161,7 @@ untimed run before every invocation, so on its own it only shows a within-
 process cache hit, never whether a cache a *separate, earlier* process
 left behind is actually reused — which is the real question for a CI
 pipeline that persists `swivy`'s layer-metadata cache (`$XDG_CACHE_HOME/swivy/
-layers`) and zocker's blob/token/manifest store (`$ZOCKER_ROOT`) in its own
+layers`) and corail's blob/token/manifest store (`$CORAIL_ROOT`) in its own
 cache mechanism between pipeline runs.
 
 `--persist-cache <dir>` points each image's `swivy-registry-cold`/
@@ -172,8 +171,8 @@ deleted at the end of the run, and (only when this flag is given) skips
 what was actually left on disk, not what this invocation manufactured:
 
 ```sh
-just bench-live --mirror mirror.gcr.io --persist-cache /var/cache/swivy-bench
-just bench-live --mirror mirror.gcr.io --persist-cache /var/cache/swivy-bench  # a second, later run
+moon run bench-live -- --mirror mirror.gcr.io --persist-cache /var/cache/swivy-bench
+moon run bench-live -- --mirror mirror.gcr.io --persist-cache /var/cache/swivy-bench  # a second, later run
 ```
 
 Run 1 (2026-09-27) started from an empty `/tmp/swivy-persist-cache`; run 2
@@ -205,7 +204,7 @@ directory across runs should also run `swivy cache gc --max-size-mb <n>`
 
 ### Live results (spec 008 T011, 2026-09-25)
 
-`just bench-live --mirror mirror.gcr.io` on this host (22 CPUs, residential
+`moon run bench-live -- --mirror mirror.gcr.io` on this host (22 CPUs, residential
 uplink, 3 iterations, medians, swivy matching against `bench/parity/db`;
 `bench/baseline.json` keeps the full report under `live`, with the wave 7
 run under `live.wave7`). Every variant starts without the image on the
@@ -269,8 +268,8 @@ survived under wave 7's `docker.io/library/<repo>@<digest>` references
 (and the mirror's own re-serialised index digest), so the first full run
 measured 0.5 s "pulls" of a 300 MB image; the harness now untags every
 reference that carries the digest, whichever registry it came from, and
-warns when a real tag still pins the image. And `just` forwards a literal
-`--`, so harness options go straight after the recipe name.
+warns when a real tag still pins the image. Harness options go after `--`
+(`moon run bench-live -- --mirror mirror.gcr.io`).
 
 ## Options
 
@@ -344,7 +343,7 @@ it, and its image `"failed": true`; a live set adds `live` with
   (git-ignored). Existing tarballs are kept unless `--force` is given. Keep
   each `local` entry on one line: the script reads them with `sed`/`grep`.
 - `live`: registry images pinned by digest (`{ "name", "ref", "digest" }`,
-  no `path`), see "Live set" above. `just bench-live` runs it.
+  no `path`), see "Live set" above. `moon run bench-live` runs it.
 - An image whose tarball is missing is skipped with a warning.
 
 Any other set name works the same way; pick it with `--set`.
@@ -376,18 +375,18 @@ PR.
 ## CI
 
 `.github/workflows/ci.yml` has a `bench` job (after `test`) that runs
-`just bench-check`: a ReleaseFast build, the `ci` set with 3 iterations, and
+`moon run bench-check`: a ReleaseFast build, the `ci` set with 3 iterations, and
 the budget gate. Trivy is never required in CI. The results JSON is uploaded as
 the `bench-results` artifact.
 
 ## Profiling
 
-`zig build -Dprofile` (or `just build-profile`) builds swivy in ReleaseFast with
+`zig build -Dprofile` (or `moon run build-profile`) builds swivy in ReleaseFast with
 symbols and frame pointers kept, so `perf record -g zig-out/bin/swivy scan ...`
 resolves swivy frames:
 
 ```sh
-just build-profile
+moon run build-profile
 perf record -g --call-graph fp zig-out/bin/swivy scan --tar bench/cache/python-3.12.tar --offline
 perf report
 ```

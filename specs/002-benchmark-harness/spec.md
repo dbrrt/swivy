@@ -34,17 +34,17 @@ and finding counts for swivy and Trivy on each reference image.
 
 **Why this priority**: Every later performance claim depends on this.
 
-**Independent Test**: `just bench` on a machine with Trivy installed prints a
+**Independent Test**: `moon run bench` on a machine with Trivy installed prints a
 comparison table and writes a JSON results file.
 
 **Acceptance Scenarios**:
 
 1. **Given** the reference image tarballs are present locally, **When**
-   `just bench` runs, **Then** each image is scanned N times by both tools and
+   `moon run bench` runs, **Then** each image is scanned N times by both tools and
    median/min/max wall time, user+sys CPU and peak RSS are reported.
-2. **Given** Trivy is not installed, **When** `just bench` runs, **Then** only
+2. **Given** Trivy is not installed, **When** `moon run bench` runs, **Then** only
    swivy is measured and the Trivy columns read "n/a".
-3. **Given** the network is disabled, **When** `just bench --offline` runs,
+3. **Given** the network is disabled, **When** `moon run bench -- --offline` runs,
    **Then** both tools run in their offline modes so timings exclude network.
 
 ---
@@ -112,8 +112,8 @@ A maintainer can produce a CPU profile and allocation counts for a scan.
 - **FR-003**: swivy MUST expose per-stage timings and concurrency counts via
   `--timings`, in both stderr and JSON report forms.
 - **FR-004**: A budget file MUST define per-image, per-metric ceilings and a
-  tolerance; a `just bench-check` target MUST exit non-zero on violation.
-- **FR-005**: CI MUST run `just bench-check` on the committed fixture subset
+  tolerance; a `moon run bench-check` target MUST exit non-zero on violation.
+- **FR-005**: CI MUST run `moon run bench-check` on the committed fixture subset
   on every pull request.
 - **FR-006**: The reference image manifest MUST include at least: alpine,
   debian-slim, ubuntu, ubi9-minimal, distroless, and one large multi-layer image
@@ -131,11 +131,11 @@ A maintainer can produce a CPU profile and allocation counts for a scan.
 
 ### Measurable Outcomes
 
-- **SC-001**: `just bench` produces identical result columns across two runs
+- **SC-001**: `moon run bench` produces identical result columns across two runs
   on the same machine with less than 10% median variance.
 - **SC-002**: CI benchmark job completes in under 5 minutes.
 - **SC-003**: A synthetic 2x slowdown injected in the extract stage is caught by
-  `just bench-check`.
+  `moon run bench-check`.
 - **SC-004**: Baseline numbers for the scaffold are recorded in
   `bench/baseline.json` so the gains of waves 003 and 004 are provable.
 

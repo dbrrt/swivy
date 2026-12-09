@@ -1415,7 +1415,7 @@ test "pack then install from a directory mirror: layout, byte-identical shards, 
         var n: usize = 0;
         while (try it.next(io)) |e| {
             try testing.expect(std.mem.endsWith(u8, e.name, ".swivys"));
-            try testing.expectEqual(@as(usize, 64 + 4), e.name.len);
+            try testing.expectEqual(@as(usize, mirror_shard_name_len), e.name.len);
             n += 1;
         }
         try testing.expectEqual(@as(usize, 2), n);

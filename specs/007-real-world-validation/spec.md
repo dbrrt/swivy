@@ -26,19 +26,19 @@ package inventories and vulnerability id sets with every difference
 classified (missing package, extra package, version mismatch, missing
 finding, extra finding, primary-id spelling).
 
-**Independent Test**: `just parity` on this machine produces
+**Independent Test**: `moon run parity` on this machine produces
 `bench/parity/latest.json` and a table; the explained-differences file lists
 every non-identical entry.
 
 **Acceptance Scenarios**:
-1. **Given** Docker and Trivy are installed, **When** `just parity` runs,
+1. **Given** Docker and Trivy are installed, **When** `moon run parity` runs,
    **Then** each reference image is scanned by both tools in offline mode
    against the same vulnerability snapshot date and the diff is written.
 2. **Given** a difference class that is a known, accepted divergence (for
    example Trivy's rpm binary-name matching), **When** it is listed in
    `bench/parity/explained.toml`, **Then** it is reported as explained, not
    as a failure.
-3. **Given** an unexplained difference, **When** `just parity-check` runs,
+3. **Given** an unexplained difference, **When** `moon run parity-check` runs,
    **Then** it exits non-zero and names the image, package and class.
 
 ### User Story 2 - Live registry benchmark (Priority: P1)
@@ -47,7 +47,7 @@ A maintainer measures swivy's registry path (wave 3) against `docker save` +
 scan and against Trivy on real images, with cold and warm layer cache.
 
 **Acceptance Scenarios**:
-1. **Given** network access, **When** `just bench --set live` runs, **Then**
+1. **Given** network access, **When** `moon run bench -- --set live` runs, **Then**
    wall, CPU, peak RSS and bytes downloaded are recorded for swivy registry,
    swivy `--from docker`, and Trivy, cold and warm, and `bench/baseline.json`
    gains a `live` section.
@@ -61,7 +61,7 @@ A user downloads a static swivy binary for their platform and `swivy --version`
 prints the version and git commit.
 
 **Acceptance Scenarios**:
-1. **Given** `just release`, **When** it runs, **Then** static binaries for
+1. **Given** `moon run release`, **When** it runs, **Then** static binaries for
    linux/x86_64, linux/aarch64 and macos/aarch64 are produced under
    `dist/` with SHA-256 sums, built with `-Doptimize=ReleaseFast`.
 2. **Given** any binary, **When** `swivy --version` runs, **Then** it prints
@@ -70,13 +70,13 @@ prints the version and git commit.
 ### User Story 4 - CI runs again (Priority: P2)
 
 Every push to `main` runs fmt, tests and bench-check on GitHub Actions,
-including the private zocker dependency.
+including the private corail dependency.
 
 **Acceptance Scenarios**:
-1. **Given** a deploy key for `dbrrt/zocker` stored as a repository secret,
-   **When** CI runs, **Then** zocker is checked out beside swivy at the commit
-   pinned in `zocker.lock` and the build passes.
-2. **Given** zocker's pinned commit changes, **When** `zocker.lock` is not
+1. **Given** a deploy key for `coraild-labs/corail` stored as a repository secret,
+   **When** CI runs, **Then** corail is checked out beside swivy at the commit
+   pinned in `corail.lock` and the build passes.
+2. **Given** corail's pinned commit changes, **When** `corail.lock` is not
    updated, **Then** CI fails with a message naming the mismatch.
 
 ### Edge Cases
@@ -96,7 +96,7 @@ including the private zocker dependency.
   (after alias normalisation), classifying every difference.
 - **FR-002**: Differences MUST be matched against `bench/parity/explained.toml`
   entries (image glob, package glob, class, reason); unexplained ones fail
-  `just parity-check`.
+  `moon run parity-check`.
 - **FR-003**: The parity report MUST record swivy and Trivy versions, DB
   snapshot dates, image digests and the host.
 - **FR-004**: `bench/images.json` MUST gain a `live` set of pinned digests and
@@ -104,11 +104,11 @@ including the private zocker dependency.
   warm cache.
 - **FR-005**: `swivy --version` MUST print the `build.zig.zon` version and the
   git short SHA embedded at build time via a build option.
-- **FR-006**: `just release` MUST cross-compile static ReleaseFast binaries
+- **FR-006**: `moon run release` MUST cross-compile static ReleaseFast binaries
   for linux-x86_64, linux-aarch64 and macos-aarch64 into `dist/` with a
   `SHA256SUMS` file.
-- **FR-007**: CI MUST check out zocker at the commit in `zocker.lock` using a
-  read-only deploy key secret and run `just ci` and `just bench-check`.
+- **FR-007**: CI MUST check out corail at the commit in `corail.lock` using a
+  read-only deploy key secret and run `moon run ci` and `moon run bench-check`.
 - **FR-008**: Bugs found by parity or live runs MUST be fixed in this wave
   when they are in swivy's inventory, matching or reporting code, or recorded
   as explained divergences with a reason when they are Trivy-side.
@@ -127,13 +127,13 @@ including the private zocker dependency.
   reference set at the same snapshot date.
 - **SC-003**: swivy's registry path is at least 3x faster than `--from docker`
   and at least 5x faster than Trivy on cold cache over the live set (median).
-- **SC-004**: CI is green on `main` with zocker checked out from the lock.
-- **SC-005**: `just release` produces three binaries under 8 MB each.
+- **SC-004**: CI is green on `main` with corail checked out from the lock.
+- **SC-005**: `moon run release` produces three binaries under 8 MB each.
 
 ## Assumptions
 - Docker and Trivy are available on the maintainer machine (true here);
   CI runs parity only when a `PARITY=1` variable is set, since it needs
   network and Docker.
-- The owner adds the `ZOCKER_DEPLOY_KEY` secret; until then CI stays
+- The owner adds the `CORAIL_DEPLOY_KEY` secret; until then CI stays
   disabled and this wave's CI change is verified with `act` or a manual
   run.

@@ -66,7 +66,7 @@ const partition = @import("partition.zig");
 const shard_writer = @import("shard_writer.zig");
 const publish = @import("publish.zig");
 const zent = @import("zent.zig");
-const zocker = @import("zocker");
+const corail = @import("corail");
 const trivydb_bolt = @import("trivydb/bolt.zig");
 const trivydb_fetch = @import("trivydb/fetch.zig");
 const trivydb_drive = @import("trivydb/drive.zig");
@@ -162,7 +162,7 @@ pub const Options = struct {
     /// fetches, mirroring `base_url`'s own test override for the OSV.dev
     /// path: `null` (the default, real behavior) fetches the real
     /// `ghcr.io/aquasecurity/trivy-db:2`; a test sets this to a loopback
-    /// `zocker.registry.TestRegistry` reference (e.g.
+    /// `corail.registry.TestRegistry` reference (e.g.
     /// `"127.0.0.1:<port>/test/repo:latest"`) so `--source trivy-db`/`both`
     /// can be exercised end-to-end through `runUpdate` with no real network
     /// access (Constitution IV) — the same loopback fixture
@@ -439,17 +439,17 @@ fn trivyDbEcoTaskFallible(io: Io, ctx: TrivyDbCtx, slot: *EcoSlot) !void {
     else
         try std.fmt.allocPrint(smp, "ghcr.io/{s}:{s}", .{ trivydb_fetch.repo, trivydb_fetch.tag });
     defer smp.free(image_ref);
-    const ref = try zocker.registry.parseReference(smp, image_ref);
+    const ref = try corail.registry.parseReference(smp, image_ref);
     defer ref.deinit(smp);
 
-    var policy: zocker.netpolicy.Policy = undefined;
+    var policy: corail.netpolicy.Policy = undefined;
     policy.install(io);
     defer policy.uninstall();
     var client: std.http.Client = .{ .allocator = smp, .io = policy.io() };
     defer client.deinit();
 
-    const insecure = zocker.registry.isLoopbackHost(ref.apiHost());
-    var session = try zocker.registry.Session.init(&client, smp, ref, .{ .insecure = insecure });
+    const insecure = corail.registry.isLoopbackHost(ref.apiHost());
+    var session = try corail.registry.Session.init(&client, smp, ref, .{ .insecure = insecure });
     defer session.deinit();
 
     const metadata = try trivydb_fetch.fetchTrivyDb(smp, io, &session, ref.manifestRef(), ctx.scratch_dir_path);
@@ -3324,7 +3324,7 @@ const trivy_db_test_metadata_json =
     \\{"Version":2,"UpdatedAt":"2026-09-26T19:03:57Z","NextUpdate":"2026-09-27T19:03:57Z","DownloadedAt":"0001-01-01T00:00:00Z"}
 ;
 
-/// A loopback `zocker.registry.TestRegistry` serving `tar_gz` as the one
+/// A loopback `corail.registry.TestRegistry` serving `tar_gz` as the one
 /// layer of a synthetic trivy-db-shaped OCI artifact manifest — the same
 /// construction `trivydb/fetch.zig`'s own "end-to-end against a loopback
 /// registry" test uses, factored out here so `runUpdate` tests can drive
@@ -3332,7 +3332,7 @@ const trivy_db_test_metadata_json =
 /// through the `TRIVYDB` sidecar) without ever touching the real
 /// `ghcr.io`, via `Options.trivy_db_image_ref_override` (Constitution IV).
 const TrivyDbTestRegistry = struct {
-    reg: zocker.registry.TestRegistry,
+    reg: corail.registry.TestRegistry,
     thread: std.Thread,
     /// `Options.trivy_db_image_ref_override` for this instance.
     image_ref: []const u8,
@@ -3345,9 +3345,9 @@ const TrivyDbTestRegistry = struct {
     /// except that one returns by value because nothing takes its address
     /// until after the copy (`serve` is called separately, afterwards).
     fn start(self: *TrivyDbTestRegistry, arena: std.mem.Allocator, io: Io, tar_gz: []const u8) !void {
-        const layer_digest = try zocker.registry.digestOf(arena, tar_gz);
+        const layer_digest = try corail.registry.digestOf(arena, tar_gz);
         const config_json = "{}";
-        const config_digest = try zocker.registry.digestOf(arena, config_json);
+        const config_digest = try corail.registry.digestOf(arena, config_json);
         const manifest_json = try std.fmt.allocPrint(arena,
             \\{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{{"mediaType":"application/vnd.oci.empty.v1+json","digest":"{s}","size":{d}}},"layers":[{{"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","digest":"{s}","size":{d}}}]}}
         , .{ config_digest, config_json.len, layer_digest, tar_gz.len });
@@ -3374,7 +3374,7 @@ const TrivyDbTestRegistry = struct {
             .thread = undefined,
             .image_ref = try std.fmt.allocPrint(arena, "127.0.0.1:{d}/test/repo:latest", .{port}),
         };
-        self.thread = try std.Thread.spawn(.{}, zocker.registry.TestRegistry.run, .{&self.reg});
+        self.thread = try std.Thread.spawn(.{}, corail.registry.TestRegistry.run, .{&self.reg});
     }
 
     /// Reverse of `start`'s spawn, in the exact order `fetch.zig`'s own

@@ -19,9 +19,9 @@
 //! pair, every one of them starting from "the image is not on this host":
 //!   `swivy-registry-cold`   `swivy scan <repo>@<digest> --no-cache --timings`
 //!                           with `XDG_CACHE_HOME`, `XDG_DATA_HOME` and
-//!                           `ZOCKER_ROOT` pointed at a directory wiped
+//!                           `CORAIL_ROOT` pointed at a directory wiped
 //!                           before every iteration (swivy's layer cache and
-//!                           zocker's blob/token/manifest caches are cold);
+//!                           corail's blob/token/manifest caches are cold);
 //!   `swivy-registry-warm`   the same without `--no-cache`, in a cache
 //!                           directory primed by one untimed run;
 //!   `docker-pull+swivy-docker` `docker rmi` (untimed), then `docker pull` +
@@ -297,7 +297,7 @@ const Report = struct {
     live: ?LiveSummary = null,
 };
 
-/// Spec 008 T011: what `just bench-live` is for. Medians of wall time,
+/// Spec 008 T011: what `moon run bench-live` is for. Medians of wall time,
 /// ratios "other side / swivy", so >= 1 means swivy is faster.
 const LiveImageSummary = struct {
     image: []const u8,
@@ -381,7 +381,7 @@ const Options = struct {
     mirror: ?[]const u8 = null,
     /// When set, the live set's `swivy-registry-cold`/`swivy-registry-warm`
     /// per-image cache directory (`XDG_CACHE_HOME`/`XDG_DATA_HOME`/
-    /// `ZOCKER_ROOT`, see `benchRegistryImage`) lives under this directory
+    /// `CORAIL_ROOT`, see `benchRegistryImage`) lives under this directory
     /// instead of a `bench/cache/live-cache/<image>` scratch dir that gets
     /// deleted at the end of the run — and is *not* deleted, so a second
     /// invocation with the same `--persist-cache <dir>` sees whatever the
@@ -639,12 +639,12 @@ fn benchRegistryImage(
         defer env.deinit();
         const dir_abs = try std.fs.path.join(arena, &.{ cache_root_abs, tool.name() });
         // swivy's layer-metadata cache lives under $XDG_CACHE_HOME/swivy/layers;
-        // zocker's blob/token/manifest caches under $ZOCKER_ROOT, else
-        // $XDG_DATA_HOME/zocker. Pointing all three at the same scratch
+        // corail's blob/token/manifest caches under $CORAIL_ROOT, else
+        // $XDG_DATA_HOME/corail. Pointing all three at the same scratch
         // directory makes "cold" mean cold for every cache a scan can hit.
         try env.put("XDG_CACHE_HOME", dir_abs);
         try env.put("XDG_DATA_HOME", dir_abs);
-        try env.put("ZOCKER_ROOT", dir_abs);
+        try env.put("CORAIL_ROOT", dir_abs);
         try tool_reports.append(arena, try benchTool(arena, gpa, io, tool, opts, image, .{ .env = &env, .cache_dir = sub, .pinned = pinned }));
     }
 

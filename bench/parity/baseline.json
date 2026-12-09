@@ -28,7 +28,7 @@
     "explained": 17091,
     "unexplained": 0
   },
-  "note": "Per-image summary of bench/parity/latest.json (which is git-ignored: ~17k explained difference records). Regenerate with `just parity`.",
+  "note": "Per-image summary of bench/parity/latest.json (which is git-ignored: ~17k explained difference records). Regenerate with `moon run parity`.",
   "images": [
     {
       "name": "alpine",

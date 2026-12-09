@@ -103,7 +103,7 @@ An earlier pass mistook a large, error-free advisory count from ingesting
 lenient `.ignore_unknown_fields` parse doesn't error, it just leaves
 `FixedVersion`/`Severity` both `null` — so every one of those rows
 actually carried no usable signal at all, a silent-success bug caught
-only by an end-to-end real Trivy parity re-run (`just parity-check`
+only by an end-to-end real Trivy parity re-run (`moon run parity-check`
 against a real `--source both` database), not by any unit test against
 the small hand-built fixture. `src/db/trivydb/drive.zig` now explicitly
 skips `"Red Hat"` and `"Red Hat CPE"` (logged, not silent) rather than
@@ -196,7 +196,7 @@ finding can be traced back to its originating distro feed.
   bounded-parallelism structure as OSV.dev ingestion (Constitution II) —
   one task per top-level bucket (or a bounded batch of small buckets), each
   with its own arena, no shared mutable state across tasks.
-- **FR-008**: `just parity-check` MUST still pass (0 unexplained
+- **FR-008**: `moon run parity-check` MUST still pass (0 unexplained
   differences) after this wave, re-run against a database built with
   `--source both`.
 
@@ -219,9 +219,9 @@ finding can be traced back to its originating distro feed.
 - **SC-002**: The wave-7 UBI9 unfixed-Red-Hat-CVE parity gap (194 findings
   Trivy reported that swivy did not) is closed when scanning with a
   `--source both` (or `trivy-db`-inclusive) database — re-verified with
-  `just parity-check`. **Not met** — see this wave's Edge Cases: the real
+  `moon run parity-check`. **Not met** — see this wave's Edge Cases: the real
   `"Red Hat"` bucket's record shape is out of scope for this wave (found
-  during this exact real `just parity-check` re-run, still 194/194
+  during this exact real `moon run parity-check` re-run, still 194/194
   unexplained-by-closure findings, unchanged from wave 7). Tracked as
   follow-up in `specs/ROADMAP.md`, not silently dropped.
 - **SC-003**: Ingesting the full real trivy-db artifact completes within a

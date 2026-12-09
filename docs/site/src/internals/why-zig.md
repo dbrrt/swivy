@@ -26,7 +26,7 @@ onto that goal, not incidentally:
 
 swivy's constitution requires every new dependency to be justified in a
 design document, and the bar is high: as of this writing, the *only*
-non-stdlib dependency is [zocker](./zocker.md), imported as a source
+non-stdlib dependency is [corail](./corail.md), imported as a source
 module (not a linked library) for the same reason swivy exists — it's
 already a fast, parallel, Zig-native implementation of the same class of
 problem (container image handling), and re-implementing it would mean

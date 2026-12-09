@@ -14,7 +14,7 @@ Trivy's everyday value comes as much from application dependencies as from OS
 packages. This wave adds analyzers for the most common language ecosystems
 found inside images. Each analyzer is a pure function from a file entry to a
 package list and runs inside the existing per-layer streaming task
-(`src/metadatasink.zig`'s `zocker.tarwalk.Sink` implementation, wave 3), so
+(`src/metadatasink.zig`'s `corail.tarwalk.Sink` implementation, wave 3), so
 adding ecosystems adds no serial work and no new concurrency primitive.
 
 ## Clarifications

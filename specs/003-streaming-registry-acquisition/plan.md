@@ -2,9 +2,9 @@
 
 **Branch**: `main` | **Date**: 2026-09-24 | **Spec**: [spec.md](./spec.md)
 
-## Decision (2026-09-24): reuse zocker as the acquisition engine
+## Decision (2026-09-24): reuse corail as the acquisition engine
 
-`/home/david/dev/zocker` (github.com/dbrrt/zocker, private) already implements
+`/home/david/dev/corail` (github.com/coraild-labs/corail, private) already implements
 the hard parts of this wave in stdlib-only Zig 0.16: Docker Hub token auth,
 a warmed keep-alive connection pool with a DNS/connect policy shim, manifest
 and token caches, one-pass `HTTP → sha256 → inflate → tar` streaming with
@@ -12,12 +12,12 @@ digest-verified rollback, and a parallel per-layer worker model. It is being
 generalized (pluggable tar `Sink`, any registry via `WWW-Authenticate`
 discovery, zstd, platform selection, a `persist_blobs=false` mode that never
 touches disk, and `pull_stream.pullStream` as a library entry point) so swivy can
-import it as the `zocker` module. swivy then contributes only its
+import it as the `corail` module. swivy then contributes only its
 `MetadataSink` (package databases, os-release, whiteouts) and the tarball /
-OCI-layout sources. Dependency form: `.path = "../zocker"` in
+OCI-layout sources. Dependency form: `.path = "../corail"` in
 `build.zig.zon` (approved by the owner 2026-09-24). The GitHub CI workflow is
-disabled on GitHub (`gh workflow disable CI`) until zocker checkout in CI is
-sorted; `just ci` remains the local gate. Constitution V justification: the
+disabled on GitHub (`gh workflow disable CI`) until corail checkout in CI is
+sorted; `moon run ci` remains the local gate. Constitution V justification: the
 dependency is the same author's stdlib-only Zig code, already benchmarked and
 guarded by its own `bench-check`, and replaces ~1.5k lines swivy would otherwise
 duplicate.

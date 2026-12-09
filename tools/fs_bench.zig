@@ -1,6 +1,6 @@
 //! fs-bench — opt-in synthetic-tree walk benchmark (spec 009 T011, SC-002).
 //!
-//! `zig build fs-bench` (never `zig build test`/`just ci`; same isolation
+//! `zig build fs-bench` (never `zig build test`/`moon run ci`; same isolation
 //! rationale as `verify-online`/`db-mp-stress`/`synth-corpus-bench` — see
 //! those tools' own doc comments and this file's registration in
 //! `build.zig`): generates a synthetic directory tree of ~500,000 files (a
@@ -40,8 +40,13 @@
 //! verdict) or an operational failure (generation, spawn, walk error).
 
 const std = @import("std");
-const Io = std.Io;
 const builtin = @import("builtin");
+
+fn hostPid() i32 {
+    if (comptime builtin.os.tag == .linux) return @intCast(std.os.linux.getpid());
+    return std.c.getpid();
+}
+const Io = std.Io;
 const swivy = @import("swivy");
 
 const usage =
@@ -126,7 +131,7 @@ pub fn main(init: std.process.Init) !void {
 // ---------------------------------------------------------------------
 
 fn runParent(arena: std.mem.Allocator, io: Io, opts: Options) !u8 {
-    const dir_path = opts.dir orelse try std.fmt.allocPrint(arena, "/tmp/swivy-fs-bench-{d}", .{std.os.linux.getpid()});
+    const dir_path = opts.dir orelse try std.fmt.allocPrint(arena, "/tmp/swivy-fs-bench-{d}", .{hostPid()});
 
     std.debug.print(
         "fs-bench: generating ~{d} files under {s} ({d}-way parallel, {d}-deep x{d}-branch inner tree per shard)...\n",

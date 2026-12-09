@@ -3,11 +3,11 @@
 swivy's core claim — dramatically faster than Trivy at equal or better
 accuracy — is measured continuously, not asserted once and forgotten.
 
-## Speed: `just bench` / `just bench-check`
+## Speed: `moon run bench` / `moon run bench-check`
 
 ```sh
-just bench            # times swivy and Trivy on the committed fixture set
-just bench-check       # same, but fails the build on a regression
+moon run bench            # times swivy and Trivy on the committed fixture set
+moon run bench-check      # same, but fails the build on a regression
 ```
 
 Every scan stage can be broken down with `--timings`:
@@ -34,9 +34,9 @@ any change to land.
 ## Accuracy: real-image parity against Trivy
 
 ```sh
-just parity-db          # build a local database for the reference ecosystems
-just parity             # scan 11 real, pinned reference images with both tools
-just parity-check       # same, but fails on any *unexplained* difference
+moon run parity-db       # build a local database for the reference ecosystems
+moon run parity          # scan 11 real, pinned reference images with both tools
+moon run parity-check    # same, but fails on any *unexplained* difference
 ```
 
 This pulls real images (Alpine, Debian, Ubuntu, UBI9, distroless, Python,
@@ -63,7 +63,7 @@ the fixture-driven test suite.
 ## Live registry speed
 
 ```sh
-just bench-live          # needs docker, trivy, network, and a parity db
+moon run bench-live      # needs docker, trivy, network, and a parity db
 ```
 
 Times the registry-pull path itself, cold and warm cache, against pulling

@@ -14,7 +14,7 @@ content-addressed, Ed25519-signed mirror layout; `swivy db update --mirror`
 installs the newest compatible generation, downloading only missing shards,
 verifying hashes and signature, publishing through the existing atomic
 path. (4) Inherited follow-ups: registry `RateLimited` backoff in swivy,
-zocker's sink API gains a per-layer skip so the layer cache avoids
+corail's sink API gains a per-layer skip so the layer cache avoids
 downloads, and the live bench becomes like-for-like (charge `docker pull`
 to the docker/Trivy side, clear Trivy's scan cache per iteration).
 
@@ -45,7 +45,7 @@ src/db/zent.zig          central-directory table write/diff (§8.2 phase B)
 src/db/mirror.zig        pack layout, index.json, Ed25519 sign/verify, install
 src/db/cli.zig           db pack, db update --mirror/--mirror-key, db status source
 src/main.zig             RateLimited backoff on registry pulls
-../zocker/src/image/pull_stream.zig   SinkFactory may return .skip for a layer
+../corail/src/image/pull_stream.zig   SinkFactory may return .skip for a layer
 bench/main.zig           live set: docker-pull-inclusive variants, trivy cache clear
 tools/synth_corpus_bench.zig   unchanged; used to re-measure SC-002/SC-005
 ```

@@ -1,5 +1,5 @@
 //! Directory-tree scan target (spec 009 `--fs`/`--repo`): drives the same
-//! classifiers `metadatasink.zig` runs against a `zocker.tarwalk.Entry`
+//! classifiers `metadatasink.zig` runs against a `corail.tarwalk.Entry`
 //! (the os-release path check, `pkgdb.classify`, and the language chain
 //! `metadatasink.classifyLang`/the executable-bit binary-candidate check)
 //! against real `Io.Dir` entries instead. This file replaces only the

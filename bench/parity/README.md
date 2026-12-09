@@ -9,15 +9,15 @@ against an explained-differences list. Spec: `specs/007-real-world-validation/`
 
 ```sh
 trivy image --download-db-only          # once, needs network
-just parity-db                          # once (and to refresh): swivy database for the 10 ecosystems, ~2 min
-just parity                             # pull, scan, diff, write bench/parity/latest.json
-just parity-check                       # same, exit 1 on any unexplained difference
+moon run parity-db                          # once (and to refresh): swivy database for the 10 ecosystems, ~2 min
+moon run parity                             # pull, scan, diff, write bench/parity/latest.json
+moon run parity-check                       # same, exit 1 on any unexplained difference
 zig-out/bin/parity --help               # all options
 ```
 
 The tool is `bench/parity/main.zig`, built by `zig build` as `zig-out/bin/parity`.
 It needs `docker` (daemon running), `trivy` with its DB downloaded, the swivy
-binary and a swivy database (`just parity-db` builds one under `bench/parity/db`,
+binary and a swivy database (`moon run parity-db` builds one under `bench/parity/db`,
 git-ignored, ~2 GB with the download cache). It reaches the network only
 through `docker pull`; both scanners run offline against their local
 databases so the report pins two snapshot dates, never a moving target.
@@ -31,7 +31,7 @@ databases so the report pins two snapshot dates, never a moving target.
 --swivy <path>          swivy binary (default: zig-out/bin/swivy)
 --trivy <path>       trivy binary (default: trivy, from PATH)
 --db-dir <dir>       scan with `--db-only --db-dir <dir>`; without it swivy runs --online
-                     (`just parity` always passes bench/parity/db)
+                     (`moon run parity` always passes bench/parity/db)
 --json <path>        report file (default: bench/parity/latest.json)
 --parallel <n>       images processed concurrently (default: 4)
 --only <name>        run only this image (repeatable)
@@ -118,7 +118,7 @@ by a lockfile-only entry):
 ]
 ```
 
-An unknown `class` is a usage error. `--check` (what `just parity-check`
+An unknown `class` is a usage error. `--check` (what `moon run parity-check`
 runs) exits 1 and lists every unexplained difference with image, class,
 package, id, both sides and the path; it also fails when any image failed to
 pull or scan.
@@ -155,7 +155,7 @@ short:
   swivy reports an unidentifiable jar (`jrt-fs.jar`, no pom.properties, no
   version in the name) as version `unknown`; Trivy drops it offline.
 
-## Latest run (2026-09-25, `just parity-check`: passed)
+## Latest run (2026-09-25, `moon run parity-check`: passed)
 
 swivy database generation 3 (built 12:37 UTC from the OSV.dev dumps of that
 morning), Trivy 0.67.0 with its 06:36 UTC DB; 11/11 images ok, 17091

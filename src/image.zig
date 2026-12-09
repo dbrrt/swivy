@@ -156,7 +156,7 @@ pub fn indexTar(gpa: std.mem.Allocator, io: Io, tar_path: []const u8) !TarIndex 
 /// `PositionalReader` over the same path: safe to construct concurrently,
 /// one per layer task, with no locking.
 ///
-/// Must not move after `reader()` has been called (mirrors zocker's
+/// Must not move after `reader()` has been called (mirrors corail's
 /// `layer.Decompressor`: the returned pointer aliases into this struct).
 pub const PositionalReader = struct {
     file: Io.File,
@@ -165,8 +165,8 @@ pub const PositionalReader = struct {
     limited_buffer: []u8,
     limited: ?Io.Reader.Limited = null,
 
-    /// The bounded byte stream — hand this to `zocker.layer.decompressor`
-    /// or straight to `zocker.tarwalk.walk`. Safe to call repeatedly; the
+    /// The bounded byte stream — hand this to `corail.layer.decompressor`
+    /// or straight to `corail.tarwalk.walk`. Safe to call repeatedly; the
     /// same `Io.Reader.Limited` is reused.
     pub fn reader(self: *PositionalReader) *Io.Reader {
         if (self.limited == null) {

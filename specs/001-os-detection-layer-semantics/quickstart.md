@@ -4,7 +4,7 @@
 
 - Zig 0.16 toolchain (`zig version` → `0.16.0`), already required by the
   scaffold.
-- `just` (optional convenience) or run `zig build` / `zig build test` directly.
+- moon 2.6 or newer (tasks in `moon.yml`), or run `zig build` / `zig build test` directly.
 - No network required — every scenario below runs offline against committed
   fixtures.
 
@@ -64,8 +64,8 @@ Exercised entirely by `zig build test` — no manual run needed:
 ## Full validation
 
 ```sh
-just fmt-check
-just test
+moon run fmt-check
+moon run test
 ```
 
 Both must pass offline. `zig build test` should complete in well under 30s

@@ -53,7 +53,7 @@ caller exists.
 
 - Language: Zig 0.16 (`minimum_zig_version` in `build.zig.zon`), `std.Io` APIs.
 - Targets: Linux x86_64 and aarch64 first-class; macOS best effort.
-- Formatting: `zig fmt` clean (`just fmt-check`).
+- Formatting: `zig fmt` clean (`moon run fmt-check`).
 - Vulnerability source of truth: OSV.dev schema. Other feeds map onto it.
 - Image inputs: `docker save` tarball, OCI layout directory, direct registry pull.
 - Memory: peak RSS during a scan MUST stay bounded by the largest single layer
@@ -72,7 +72,7 @@ caller exists.
   dependencies.
 - All work lands directly on `main`; no feature branches. The spec directory
   (`.specify/feature.json`) selects the active wave, not the git branch.
-- CI gates on every PR: `just fmt-check`, `just test`, and (once wave 002 lands)
+- CI gates on every PR: `moon run fmt-check`, `moon run test`, and (once wave 002 lands)
   the benchmark regression check.
 - A plan's Constitution Check MUST call out any principle it bends, with the
   justification in Complexity Tracking.
@@ -84,4 +84,4 @@ this file in a PR that states the rationale and bumps the version: MAJOR for a
 removed or redefined principle, MINOR for a new principle or section, PATCH for
 wording. Every plan and code review verifies compliance with Principles I–VI.
 
-**Version**: 1.0.1 | **Ratified**: 2026-09-24 | **Last Amended**: 2026-09-24
+**Version**: 1.0.2 | **Ratified**: 2026-09-24 | **Last Amended**: 2026-12-09

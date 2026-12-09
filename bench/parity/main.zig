@@ -626,7 +626,7 @@ fn swivyDbSnapshot(arena: std.mem.Allocator, io: Io, opts: Options) ![]const u8 
     if (out.exitCode() != 0) {
         // Every image would fail the same way under `--db-only`; say so
         // once, up front, with the command that fixes it.
-        return fail("swivy database at {s} is unusable ({s}); build it with `just parity-db`\n", .{
+        return fail("swivy database at {s} is unusable ({s}); build it with `moon run parity-db`\n", .{
             db_dir, firstLine(if (out.stdout.len > 0) out.stdout else out.stderr),
         });
     }

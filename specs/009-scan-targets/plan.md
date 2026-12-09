@@ -8,7 +8,7 @@ Add two new sources beside the existing image sources (tarball, OCI layout,
 registry), reusing the same `MetadataSink`/merge pipeline wherever possible:
 `--fs <dir>` walks a real directory tree with one task per subtree shard,
 each running the same `MetadataSink` classifiers (whiteout/os-release/pkgdb/
-lang) directly against `Io.Dir` entries instead of a `zocker.tarwalk.Sink`
+lang) directly against `Io.Dir` entries instead of a `corail.tarwalk.Sink`
 callback — a second, small adapter, not a second classification path.
 `--sbom <file>` is not a walk at all: one parse task turns a CycloneDX or
 SPDX JSON document directly into `types.Package`s, skipping the sink layer

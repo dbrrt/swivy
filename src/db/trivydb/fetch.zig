@@ -7,7 +7,7 @@
 //! manifest (an empty `application/vnd.oci.empty.v1+json` config, one
 //! `tar+gzip` layer) -- `docker pull` itself fails on it. The manifest
 //! bytes `Session.getManifest` returns are parsed directly as
-//! `zocker.manifest.Manifest` (`std.json.parseFromSlice` with
+//! `corail.manifest.Manifest` (`std.json.parseFromSlice` with
 //! `.ignore_unknown_fields = true`, since the real artifact carries extra
 //! fields such as `artifactType` this struct doesn't declare), never
 //! through `Session.resolveManifest`/`manifest.classify` -- those assume
@@ -20,15 +20,15 @@
 //! plan.md's Constraints) -- then gzip-decompressed (`std.compress.flate`,
 //! `.gzip`) and read as a tar stream (`std.tar.Iterator`), exactly the
 //! call shape already used for image-layer extraction
-//! (`zocker/src/image/registry.zig`'s `gzipTarFixture`/loopback test,
+//! (`corail/src/image/registry.zig`'s `gzipTarFixture`/loopback test,
 //! `src/image.zig`'s `readFileFromTar`): `trivy.db` streamed to
 //! `<out_dir>/trivy.db` (too large to buffer), `metadata.json` read fully
 //! into memory (small) and parsed into `Metadata`.
 //!
 //! Network-free by construction: every function here takes an
-//! already-open `zocker.registry.Session` rather than building one, so
+//! already-open `corail.registry.Session` rather than building one, so
 //! `zig build test` (Constitution IV) can drive `fetchTrivyDb` itself
-//! end-to-end against a loopback `zocker.registry.TestRegistry` (see the
+//! end-to-end against a loopback `corail.registry.TestRegistry` (see the
 //! tests below) with no real network involved. `extractDbTarGz` alone
 //! needs no `Session` at all and is exercised directly against a
 //! synthetic `.tar.gz` built from the committed BoltDB fixture. The real
@@ -38,7 +38,7 @@
 
 const std = @import("std");
 const Io = std.Io;
-const zocker = @import("zocker");
+const corail = @import("corail");
 
 /// `ghcr.io/aquasecurity/trivy-db`'s repository path and the tag this
 /// wave pins ingestion to (spec.md, FR-002).
@@ -53,7 +53,7 @@ const tar_copy_buffer_len = 64 * 1024;
 
 pub const Error = error{
     /// `Session.getManifest` failed, or its bytes don't parse as
-    /// `zocker.manifest.Manifest`.
+    /// `corail.manifest.Manifest`.
     ManifestFetchFailed,
     /// The manifest has no layers at all.
     NoLayers,
@@ -100,7 +100,7 @@ const RawMetadata = struct {
 pub fn fetchTrivyDb(
     gpa: std.mem.Allocator,
     io: Io,
-    session: *zocker.registry.Session,
+    session: *corail.registry.Session,
     reference: []const u8,
     out_dir: []const u8,
 ) !Metadata {
@@ -108,7 +108,7 @@ pub fn fetchTrivyDb(
     defer gpa.free(manifest_bytes);
 
     const parsed = std.json.parseFromSlice(
-        zocker.manifest.Manifest,
+        corail.manifest.Manifest,
         gpa,
         manifest_bytes,
         .{ .ignore_unknown_fields = true },
@@ -117,7 +117,7 @@ pub fn fetchTrivyDb(
 
     if (parsed.value.layers.len == 0) return error.NoLayers;
     const layer = parsed.value.layers[0];
-    const compression = zocker.layer.compressionFromMediaType(layer.mediaType) orelse return error.UnexpectedMediaType;
+    const compression = corail.layer.compressionFromMediaType(layer.mediaType) orelse return error.UnexpectedMediaType;
     if (compression != .gzip) return error.UnexpectedMediaType;
 
     const tar_gz_path = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ out_dir, tar_gz_file_name });
@@ -306,7 +306,7 @@ test "extractDbTarGz: missing trivy.db fails with error.TarEntryNotFound" {
     try testing.expectError(error.TarEntryNotFound, extractDbTarGz(gpa, io, tar_gz_path, tmp_path));
 }
 
-// End-to-end `fetchTrivyDb` against a loopback `zocker.registry.TestRegistry`
+// End-to-end `fetchTrivyDb` against a loopback `corail.registry.TestRegistry`
 // (`main.zig`'s own registry-pull tests use the same struct the same
 // way): a synthetic single-layer OCI artifact manifest whose one layer is
 // `buildDbTarGz`'s `db.tar.gz`. Proves the manifest-parse -> blob-fetch ->
@@ -319,7 +319,7 @@ test "fetchTrivyDb: end-to-end against a loopback registry" {
 
     const tar_gz = try buildDbTarGz(gpa, io, sample_metadata_json);
     defer gpa.free(tar_gz);
-    const layer_digest = try zocker.registry.digestOf(gpa, tar_gz);
+    const layer_digest = try corail.registry.digestOf(gpa, tar_gz);
     defer gpa.free(layer_digest);
 
     // trivy-db's real manifest has an *empty* OCI config
@@ -327,7 +327,7 @@ test "fetchTrivyDb: end-to-end against a loopback registry" {
     // matters to `fetchTrivyDb` (it never reads `config`), only that a
     // well-formed blob and digest exist for the manifest to reference.
     const config_json = "{}";
-    const config_digest = try zocker.registry.digestOf(gpa, config_json);
+    const config_digest = try corail.registry.digestOf(gpa, config_json);
     defer gpa.free(config_digest);
 
     const manifest_json = try std.fmt.allocPrint(gpa,
@@ -349,7 +349,7 @@ test "fetchTrivyDb: end-to-end against a loopback registry" {
     // that JSON's `mediaType` field -- exactly the manifest bytes above,
     // reused here for the single-manifest (not multi-platform-index)
     // artifact this test (and the real trivy-db artifact) actually is.
-    var reg: zocker.registry.TestRegistry = .{
+    var reg: corail.registry.TestRegistry = .{
         .io = io,
         .server = server,
         .realm = realm,
@@ -361,12 +361,12 @@ test "fetchTrivyDb: end-to-end against a loopback registry" {
         .config_digest = config_digest,
         .blobs = &.{.{ .digest = layer_digest, .data = tar_gz }},
     };
-    const thread = try std.Thread.spawn(.{}, zocker.registry.TestRegistry.run, .{&reg});
+    const thread = try std.Thread.spawn(.{}, corail.registry.TestRegistry.run, .{&reg});
     defer reg.server.deinit(io);
     defer thread.join();
     defer reg.stop();
 
-    var policy: zocker.netpolicy.Policy = undefined;
+    var policy: corail.netpolicy.Policy = undefined;
     policy.install(io);
     defer policy.uninstall();
     var client: std.http.Client = .{ .allocator = gpa, .io = policy.io() };
@@ -374,12 +374,12 @@ test "fetchTrivyDb: end-to-end against a loopback registry" {
 
     const ref_str = try std.fmt.allocPrint(gpa, "127.0.0.1:{d}/test/repo:latest", .{port});
     defer gpa.free(ref_str);
-    const ref = try zocker.registry.parseReference(gpa, ref_str);
+    const ref = try corail.registry.parseReference(gpa, ref_str);
     defer ref.deinit(gpa);
 
-    var session = try zocker.registry.Session.init(&client, gpa, ref, .{
-        .insecure = zocker.registry.isLoopbackHost(ref.apiHost()),
-        .bearer_token = zocker.registry.TestRegistry.token,
+    var session = try corail.registry.Session.init(&client, gpa, ref, .{
+        .insecure = corail.registry.isLoopbackHost(ref.apiHost()),
+        .bearer_token = corail.registry.TestRegistry.token,
     });
     defer session.deinit();
 
@@ -407,7 +407,7 @@ test "fetchTrivyDb: end-to-end against a loopback registry" {
 
 test "fetchTrivyDb: no layers fails with error.NoLayers" {
     // Exercises the manifest-shape guard directly, without a network --
-    // `zocker.registry.Session` cannot be constructed without a real
+    // `corail.registry.Session` cannot be constructed without a real
     // `http.Client`/`Reference`, so this drives the same check
     // `extractDbTarGz`'s siblings above already prove is reachable via a
     // manifest whose `layers` array is empty.
@@ -415,7 +415,7 @@ test "fetchTrivyDb: no layers fails with error.NoLayers" {
     const manifest_json =
         \\{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":2},"layers":[]}
     ;
-    const parsed = try std.json.parseFromSlice(zocker.manifest.Manifest, gpa, manifest_json, .{ .ignore_unknown_fields = true });
+    const parsed = try std.json.parseFromSlice(corail.manifest.Manifest, gpa, manifest_json, .{ .ignore_unknown_fields = true });
     defer parsed.deinit();
     try testing.expectEqual(@as(usize, 0), parsed.value.layers.len);
 }

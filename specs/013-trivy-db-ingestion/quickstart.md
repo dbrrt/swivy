@@ -2,7 +2,7 @@
 
 ## Prerequisites
 - Network access to `ghcr.io` (for the real-artifact path only).
-- `just build` succeeds.
+- `moon run build` succeeds.
 
 ## Fixture-driven check (offline, part of `zig build test`)
 1. `tests/fixtures/trivydb/mini.trivy.db` (committed) exercises every
@@ -27,9 +27,9 @@ peak-RSS budget from plan.md's Constraints.
 
 ## End-to-end parity re-check
 ```sh
-just parity-db                                   # existing OSV.dev-only db, for comparison
+moon run parity-db                                   # existing OSV.dev-only db, for comparison
 zig-out/bin/swivy db update --db-dir bench/parity/db --source both --ecosystems "Alpine,Debian,Ubuntu,Red Hat,npm,PyPI,Maven,RubyGems,Go,crates.io"
-just parity-check
+moon run parity-check
 ```
 Expected: 0 unexplained differences (SC-002/FR-008), and the wave-7
 UBI9 unfixed-Red-Hat-CVE case is no longer an unexplained gap.

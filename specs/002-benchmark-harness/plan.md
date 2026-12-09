@@ -9,8 +9,8 @@ of image tarballs, records wall/user/sys/max-RSS per iteration as JSON plus a
 table, and checks medians against `bench/budget.json` with a tolerance. Add
 `--timings` to swivy: per-stage monotonic timings and task counts captured inside
 `scanner.scanImageTar` behind an `Options.timings` flag, printed to stderr and
-emitted in the JSON report. Wire `zig build bench`, `just bench`,
-`just bench-check`, a `-Dprofile` build option, and a CI job that runs
+emitted in the JSON report. Wire `zig build bench`, `moon run bench`,
+`moon run bench-check`, a `-Dprofile` build option, and a CI job that runs
 `bench-check` over the committed fixtures in `ReleaseFast`.
 
 ## Technical Context
@@ -54,6 +54,6 @@ src/scanner.zig       # Timings struct, Options.timings, stage stamps
 src/report.zig        # timings in JSON; stderr summary helper
 src/main.zig          # --timings flag
 build.zig             # `bench` step, `-Dprofile`
-justfile              # bench, bench-check
+moon.yml              # bench, bench-check
 .github/workflows/ci.yml  # bench-check job (ReleaseFast, fixtures)
 ```

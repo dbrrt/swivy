@@ -2,7 +2,7 @@
 //! local vulnerability database against live OSV.dev (spec 004 T030,
 //! design.md §11 item 10, SC-004).
 //!
-//! `zig build verify-online` (never `zig build test`/`just ci` — see
+//! `zig build verify-online` (never `zig build test`/`moon run ci` — see
 //! `build.zig`'s doc comment on the step): drives the built `swivy` binary
 //! through its own CLI exactly the way a human operator would, never the
 //! `swivy` module's internals (same independence rationale as
@@ -26,7 +26,7 @@
 //!
 //! Needs real network access to `https://api.osv.dev` (and OSV.dev's dump
 //! bucket for step 1); there is no offline mode; this is exactly why it is
-//! not part of `zig build test`/`just ci` (Constitution IV).
+//! not part of `zig build test`/`moon run ci` (Constitution IV).
 //!
 //! Usage:
 //!   zig build verify-online -- [--swivy <path>] [--db-dir <dir>]

@@ -67,13 +67,13 @@ tarball scan — see `scanner.zig`'s "`scanImageOciLayout` matches
 that.
 
 - `registry/os-release`, `registry/apk-installed` — the two files' raw
-  content, **not** a static fixture server. `zocker.registry.TestRegistry`
-  (a loopback `std.Io.net.Server` wrapper zocker exports for its own tests)
+  content, **not** a static fixture server. `corail.registry.TestRegistry`
+  (a loopback `std.Io.net.Server` wrapper corail exports for its own tests)
   is programmatic, not file-driven: it's constructed at test time from a
   manifest/index built in memory plus a `digest -> bytes` blob table. So
   `src/main.zig`'s registry-pull tests read these two files, gzip them into
   a one-layer tar in memory, compute real sha256 digests
-  (`zocker.registry.digestOf`), build the manifest/index JSON around those
+  (`corail.registry.digestOf`), build the manifest/index JSON around those
   digests, and hand the whole thing to a `TestRegistry` on `127.0.0.1:0` —
   see `main.zig`'s `buildRegistryFixture`. No wire bytes are committed here
   because there's no static wire format to commit; the two source files are
@@ -216,6 +216,6 @@ Built by a throwaway Python `tarfile` script (not committed — same
 were built with); rebuild by re-running the same construction against
 `alpine/image.tar`'s layer0 and the `lang/*` fixture files listed above.
 `src/scanner.zig`'s "scanImageTar reads the reference language-ecosystem
-image fixtures" test scans all four end to end; `just bench` uses them
+image fixtures" test scans all four end to end; `moon run bench` uses them
 against `alpine/image.tar` to measure SC-002 (see that command's own
 output for the wall-time comparison).

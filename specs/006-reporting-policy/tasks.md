@@ -26,13 +26,13 @@
 
 ## Phase 6: Polish
 - [x] T015 Wire policy filtering into `main.zig`'s scan pipeline (after match, before report) for both offline and online modes; `--timings` reports counts filtered by severity/ignorefile/ignore-unfixed separately from "found".
-- [x] T016 `just bench` confirming SC-004 (<5% overhead from enrichment) on the ci fixture set with a local db present; `zig fmt`, `zig build test`, `just ci`; update `specs/ROADMAP.md` and this file.
+- [x] T016 `moon run bench` confirming SC-004 (<5% overhead from enrichment) on the ci fixture set with a local db present; `zig fmt`, `zig build test`, `moon run ci`; update `specs/ROADMAP.md` and this file.
 
 ### T016 SC-004 measurement note
 
 `bench/budget.json`'s committed ceilings (~25ms/image, 15% tolerance) are
 measured with `--offline` (the harness's own default), which skips Stage 3
-matching entirely — so `just bench-check` alone never exercises this wave's
+matching entirely — so `moon run bench-check` alone never exercises this wave's
 enrichment code and trivially passes (confirmed: still passes, 346/346
 tests, see PR). To actually measure SC-004, a real local Alpine database
 was built (`swivy db update --db-dir <tmp> --ecosystems Alpine`, 4594
@@ -59,7 +59,7 @@ by layer extraction and (online) network I/O. The absolute delta here
 tolerance and close to this measurement's own timer resolution (0.1 ms).
 No larger local-db fixture was available to get a cleaner ratio within
 this task's scope; flagged here rather than silently asserting the budget
-holds. `just bench-check` (offline, the actual CI gate) passes unchanged.
+holds. `moon run bench-check` (offline, the actual CI gate) passes unchanged.
 
 ## Phase 7: Post-verify follow-up (gaps found by this wave's own Verify phase)
 - [x] T017 `src/db/partition.zig`: flip `pickCvss`'s severity precedence to prefer `database_specific.severity` over a derived CVSS class (matching `osv.zig`'s already-correct online-path precedence and this wave's spec clarification), since the two paths currently disagree. Note in `docs/report-schema.md` and the commit message that any existing local database needs `swivy db update` to rebuild under the corrected classification (the shard format stores only the winning class, not both, so there is no read-time fix).

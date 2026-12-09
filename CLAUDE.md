@@ -5,7 +5,7 @@ High-performance, highly parallel container image vulnerability scanner in Zig
 
 ## Commands
 
-- `just build` / `just test` / `just fmt` / `just ci`
+- `moon run build` / `moon run test` / `moon run fmt` / `moon run ci`
 - `zig build run -- scan --tar <file>` to scan a `docker save` tarball
 
 ## Spec-driven workflow (Spec Kit)
@@ -21,15 +21,15 @@ All work is committed directly on `main`; do not create feature branches.
 
 ## CI
 
-`.github/workflows/ci.yml` checks out swivy and the private `dbrrt/zocker`
-side by side (`swivy/`, `zocker/`) with zocker pinned to the commit in
-`zocker.lock`, then runs `just zocker-check`, `just ci` and `just bench-check`
-(plus `just parity-check` when the repository variable `PARITY` is `1`). The
-workflow stays disabled until the owner adds the `ZOCKER_DEPLOY_KEY` secret
-(a read-only deploy key for `dbrrt/zocker`) and re-enables it with
-`gh workflow enable CI`; agents never enable it. Locally, `just zocker-check`
-keeps the lock honest: bump `zocker.lock` in the same commit as any change
-that needs a newer zocker.
+`.github/workflows/ci.yml` checks out swivy and the private `coraild-labs/corail`
+side by side (`swivy/`, `corail/`) with corail pinned to the commit in
+`corail.lock`, then runs `moon run corail-check`, `moon run ci` and
+`moon run bench-check` (plus `moon run parity-check` when the repository
+variable `PARITY` is `1`). The workflow stays disabled until the owner adds
+the `CORAIL_DEPLOY_KEY` secret (a read-only deploy key for
+`coraild-labs/corail`) and re-enables it with `gh workflow enable CI`; agents
+never enable it. Locally, `moon run corail-check` keeps the lock honest: bump
+`corail.lock` in the same commit as any change that needs a newer corail.
 
 ## Conventions
 

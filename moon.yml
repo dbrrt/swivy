@@ -1,0 +1,273 @@
+$schema: https://moonrepo.dev/schemas/project.json
+
+language: unknown
+stack: systems
+layer: application
+
+# Zig stays on PATH (0.16.0). moon does not ship a Zig toolchain, and every
+# task shells out to `zig` or a binary `zig build` just installed. Caching is
+# off: Zig has its own cache, and the corail checkout lives outside this
+# workspace (`../corail`), so a moon hash would miss it.
+#
+# Extra arguments go after `--`: `moon run scan -- alpine:3.20`.
+
+tasks:
+  build:
+    command: zig
+    args:
+      - build
+    description: Build the project
+    options:
+      cache: false
+      runInCI: false
+
+  run:
+    command: zig
+    args:
+      - build
+      - run
+      - --
+    description: Run the app (pass args after --)
+    options:
+      cache: false
+      runInCI: false
+
+  scan:
+    command: zig
+    args:
+      - build
+      - run
+      - --
+      - scan
+    description: Scan an image (registry reference). Extra swivy flags after --
+    options:
+      cache: false
+      runInCI: false
+
+  db-status:
+    command: zig
+    args:
+      - build
+      - run
+      - --
+      - db
+      - status
+    description: Show the local vulnerability database status
+    options:
+      cache: false
+      runInCI: false
+
+  test:
+    command: zig
+    args:
+      - build
+      - test
+    description: Run all tests
+    options:
+      cache: false
+
+  fmt-check:
+    command: zig
+    args:
+      - fmt
+      - --check
+      - .
+    description: Check formatting
+    options:
+      cache: false
+
+  fmt:
+    command: zig
+    args:
+      - fmt
+      - .
+    description: Format sources in place
+    options:
+      cache: false
+      runInCI: false
+
+  ci:
+    command: noop
+    description: Run formatting check and tests
+    deps:
+      - fmt-check
+      - test
+    options:
+      cache: false
+      # `moon ci` already runs fmt-check and test on their own.
+      runInCI: false
+
+  build-releasefast:
+    command: zig
+    args:
+      - build
+      - -Doptimize=ReleaseFast
+    description: ReleaseFast build (swivy and the bench harness)
+    options:
+      cache: false
+      runInCI: false
+
+  bench:
+    command: zig
+    args:
+      - build
+      - bench
+      - -Doptimize=ReleaseFast
+      - --
+    description: Benchmark swivy (and trivy if installed) on a ReleaseFast build
+    options:
+      cache: false
+      runInCI: false
+
+  bench-check:
+    command: zig-out/bin/bench
+    args:
+      - --set
+      - ci
+      - --check
+      - bench/budget.json
+      - --iterations
+      - '3'
+      - --swivy
+      - zig-out/bin/swivy
+    description: Fail if a swivy median exceeds bench/budget.json
+    deps:
+      - build-releasefast
+    options:
+      cache: false
+      runInCI: false
+
+  build-profile:
+    command: zig
+    args:
+      - build
+      - -Dprofile
+    description: ReleaseFast build with symbols and frame pointers for perf record
+    options:
+      cache: false
+      runInCI: false
+
+  bench-live:
+    command: zig
+    args:
+      - build
+      - bench
+      - -Doptimize=ReleaseFast
+      - --
+      - --set
+      - live
+      - --iterations
+      - '3'
+      - --db-dir
+      - bench/parity/db
+    description: Live registry benchmark (needs network, docker, trivy, and bench/parity/db). Never run by CI
+    options:
+      cache: false
+      runInCI: false
+
+  parity-db:
+    command: zig-out/bin/swivy
+    args:
+      - db
+      - update
+      - --db-dir
+      - bench/parity/db
+      - --ecosystems
+      - Alpine,Debian,Ubuntu,Red Hat,npm,PyPI,Maven,RubyGems,Go,crates.io
+    description: Build the swivy database the parity run scans against
+    deps:
+      - build-releasefast
+    options:
+      cache: false
+      runInCI: false
+
+  parity:
+    command: zig
+    args:
+      - build
+      - parity
+      - -Doptimize=ReleaseFast
+      - --
+      - --db-dir
+      - bench/parity/db
+    description: Trivy parity on the pinned reference images
+    options:
+      cache: false
+      runInCI: false
+
+  parity-check:
+    command: zig
+    args:
+      - build
+      - parity
+      - -Doptimize=ReleaseFast
+      - --
+      - --db-dir
+      - bench/parity/db
+      - --check
+    description: Fail on any unexplained swivy/Trivy difference
+    options:
+      cache: false
+      runInCI: false
+
+  release:
+    script: |
+      set -eu
+      zig build release
+      dist/x86_64-linux-musl/swivy --version
+      cd dist && sha256sum -c SHA256SUMS
+    description: Cross-compile stripped ReleaseFast binaries and smoke-test the host binary and SHA256SUMS
+    options:
+      cache: false
+      runInCI: false
+
+  corail-check:
+    script: |
+      set -eu
+      locked=$(tr -d '[:space:]' < corail.lock)
+      head=$(git -C ../corail rev-parse HEAD)
+      if [ "$locked" != "$head" ]; then
+          echo "corail-check: ../corail HEAD is $head but corail.lock pins $locked" >&2
+          echo "corail-check: update corail.lock (git -C ../corail rev-parse HEAD > corail.lock) or check out the pinned commit" >&2
+          exit 1
+      fi
+      # CI checks corail out from GitHub at the pinned commit, so a pin that
+      # only exists locally (unpushed) breaks CI at the checkout step. Checked
+      # against the last-fetched remote-tracking branches; skipped when there
+      # are none (a CI checkout by SHA has no origin/* refs).
+      if [ -n "$(git -C ../corail branch -r 2>/dev/null)" ] \
+          && [ -z "$(git -C ../corail branch -r --contains "$locked" 2>/dev/null)" ]; then
+          echo "corail-check: $locked is on no remote-tracking branch of ../corail (last fetch); push corail (or fetch it) before enabling CI, which checks corail out from GitHub at that commit" >&2
+          exit 1
+      fi
+      echo "corail-check: ../corail is at the locked commit $head"
+    description: Fail when ../corail HEAD differs from the commit pinned in corail.lock
+    options:
+      cache: false
+
+  docs-build:
+    command: mdbook
+    args:
+      - build
+      - docs/site
+    description: Build the documentation site to docs/site/book/
+    options:
+      cache: false
+      runInCI: false
+
+  docs-serve:
+    command: mdbook
+    args:
+      - serve
+      - docs/site
+    description: Serve the documentation site at http://localhost:3000 with live reload
+    preset: server
+
+  doc:
+    command: mdbook
+    args:
+      - serve
+      - --open
+      - docs/site
+    description: Serve the documentation site and open it in the default browser
+    preset: server

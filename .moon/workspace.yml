@@ -1,0 +1,15 @@
+$schema: https://moonrepo.dev/schemas/workspace.json
+
+projects:
+  swivy: '.'
+
+# Single project: `moon run ci` means `moon run swivy:ci`.
+defaultProject: swivy
+
+vcs:
+  client: git
+  defaultBranch: main
+  provider: github
+
+# Config below is written for moon 2.6 (pinned in .prototools).
+versionConstraint: '>=2.6.9'

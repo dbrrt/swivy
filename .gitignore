@@ -1,10 +1,12 @@
 .zig-cache/
 zig-out/
+.moon/cache/
+.moon/docker/
 bench/cache/
 bench/results/
-# Local vuln database built ad hoc from testdata/osv-corpus/ for `just bench
-# -- --db-dir bench/fixturedb` (spec 004 T032) — derived, regenerable, never
-# committed, same as bench/cache/ above.
+# Local vuln database built ad hoc from testdata/osv-corpus/ for
+# `moon run bench -- --db-dir bench/fixturedb` (spec 004 T032) — derived,
+# regenerable, never committed, same as bench/cache/ above.
 bench/fixturedb/
 # Release binaries from `zig build release` (spec 007 T009) — never committed.
 dist/

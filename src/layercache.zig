@@ -71,9 +71,15 @@
 //! blob itself), writes it to a temp file beside the final path, then
 //! renames into place. A crash or a concurrent reader mid-write only ever
 //! sees the old file (if any) or the new one in full, never a partial one —
-//! the same pattern zocker's own `pull_stream.TmpBlob` uses for blobs.
+//! the same pattern corail's own `pull_stream.TmpBlob` uses for blobs.
 
 const std = @import("std");
+const builtin = @import("builtin");
+
+fn hostPid() i32 {
+    if (comptime builtin.os.tag == .linux) return @intCast(std.os.linux.getpid());
+    return std.c.getpid();
+}
 const Io = std.Io;
 const image = @import("image.zig");
 const pkgdb = @import("pkgdb.zig");
@@ -222,7 +228,7 @@ pub fn write(
 
     const tmp_path = try std.fmt.allocPrint(scratch, "{s}.tmp-{d}-{d}", .{
         path,
-        std.os.linux.getpid(),
+        hostPid(),
         std.Thread.getCurrentId(),
     });
 

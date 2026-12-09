@@ -98,9 +98,9 @@ scoped and mostly file-disjoint.
   `--allow-mirror-rollback`, the high-water mark staying monotonic
   afterward, and a mirror with a tampered `index.json` (stale `index.sig`)
   being rejected — exit 1, `SignatureInvalid` — before any generation
-  directory is created. `zig build test`/`fmt`/`just ci` now genuinely
+  directory is created. `zig build test`/`fmt`/`moon run ci` now genuinely
   430/430 green.
-- [x] F004 **Live registry speed** (zocker, `src/image/registry.zig` /
+- [x] F004 **Live registry speed** (corail, `src/image/registry.zig` /
   `pull_stream.zig`): DONE, diagnosis only, no code change — **target not
   met, the ceiling is the network, not the code**. Profiled the actual
   `pullStream` path (not `cli/pull.zig`'s separate pipeline) against real
@@ -112,16 +112,16 @@ scoped and mostly file-disjoint.
   transfer, cross-checked against a raw `curl` of the identical blobs
   (within ~5%). Re-confirmed independently in this review: raw `curl` of
   the exact 41.4 MB `node:20-slim` layer profiled took 2.495s (16.6 MB/s),
-  within 3% of the original 17.1 MB/s figure; zocker's own `just
+  within 3% of the original 17.1 MB/s figure; corail's own `just
   bench-check` (real network) passes (cold pull 1722ms, limit 20000; 11
   sockets, limit 34); swivy's own registry path confirmed end-to-end through
   its own CLI: a real `alpine:latest` pull+scan completed in 1.56s and a
   real `node:20-slim` in 4.32s (25% average CPU — dominated by network
-  wait, consistent with the report). No zocker source change (git status
-  clean, confirmed); `zig build test`/`fmt` pass in zocker.
+  wait, consistent with the report). No corail source change (git status
+  clean, confirmed); `zig build test`/`fmt` pass in corail.
 
 All four are independent enough to parallelize: F001/F002 touch swivy's
-db/*.zig, F003 touches only mirror.zig, F004 is entirely in zocker.
+db/*.zig, F003 touches only mirror.zig, F004 is entirely in corail.
 
 ## Adversarial review pass (2026-09-26)
 
@@ -135,7 +135,7 @@ reported). Remaining open item: F002's combined peak RSS on the real
 10-ecosystem corpus is 627-652 MB, ~20-25% over the 512 MB SC-005 target
 (F001 alone measures 354 MB on the same corpus) — real, reproducible,
 smaller in magnitude than the regression already fixed, root cause not yet
-isolated to a specific allocation. `zig build test`/`zig fmt`/`just ci` are
+isolated to a specific allocation. `zig build test`/`zig fmt`/`moon run ci` are
 430/430 green in swivy; `zig build test`/`fmt`/`bench-check` are green in
-zocker. Nothing committed or pushed by this pass; no branch created; CI
+corail. Nothing committed or pushed by this pass; no branch created; CI
 stays disabled.

@@ -20,7 +20,7 @@
 
 ## Phase 5: Polish
 - [x] T011 `tools/fs_bench.zig` (opt-in, `zig build fs-bench`, never part of `test`/`ci`): generate a synthetic 500k-file tree, walk it with `--parallel 8`, report wall time and peak RSS against SC-002 (<2s, <200MB); report honestly if unmet, same standard as prior waves.
-- [x] T012 `src/report.zig`: target kind (image/fs/repo/sbom) and path/commit in table, JSON, SARIF, CycloneDX. Update `docs/report-schema.md`, `specs/ROADMAP.md`, this file; `zig fmt`, `zig build test`, `just ci`.
+- [x] T012 `src/report.zig`: target kind (image/fs/repo/sbom) and path/commit in table, JSON, SARIF, CycloneDX. Update `docs/report-schema.md`, `specs/ROADMAP.md`, this file; `zig fmt`, `zig build test`, `moon run ci`.
 
 ## Outcome (2026-09-26)
 

@@ -2,7 +2,7 @@
 //! SC-001/002/003/005 validation harness (spec 004 T032, design.md §11 item
 //! 9, §10.4).
 //!
-//! `zig build synth-corpus-bench` (never `zig build test`/`just ci`, same
+//! `zig build synth-corpus-bench` (never `zig build test`/`moon run ci`, same
 //! isolation rationale as `verify-online`/`db-mp-stress`): generates ~100 000
 //! synthetic OSV-shaped advisory JSON entries spread across the same 9 base
 //! ecosystems `db/cli.zig`'s `default_ecosystems` fetches
