@@ -1,14 +1,14 @@
 name: Release
 
-# Publishes static swivy binaries for Linux (x86_64, aarch64) and macOS
-# (Apple Silicon) when a v* tag is pushed. The tag's version (strip the
-# leading v and any -prerelease suffix) must match build.zig.zon's .version,
-# which is what `swivy --version` prints.
+# Opens a GitHub release when a v* tag is pushed. The tag's version (strip
+# the leading v and any -prerelease suffix) must match build.zig.zon's
+# .version, which is what `swivy --version` prints.
 #
-# Same private-corail checkout as CI: needs the CORAIL_DEPLOY_KEY secret
-# (a read-only deploy key for coraild-labs/corail). `moon run release`
-# cross-compiles all three targets on Linux, including aarch64-macos via
-# Zig's bundled libSystem stubs. The archives are packed there so the
+# The binary build checks out private coraild-labs/corail and runs only
+# when CORAIL_DEPLOY_KEY is set. Without that secret the workflow still
+# opens the release and skips the archives. `moon run release`
+# cross-compiles Linux x86_64, Linux aarch64, and aarch64-macos via Zig's
+# bundled libSystem stubs. The archives are packed on Linux so the
 # executable bit is inside the tarball (artifact upload drops file modes).
 # A macOS runner extracts the Apple Silicon archive and runs it before
 # anything is published. workflow_dispatch on a branch builds and
@@ -33,7 +33,28 @@ defaults:
     working-directory: swivy
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ github.workspace }}
+    outputs:
+      binaries: ${{ steps.gate.outputs.binaries }}
+    steps:
+      - id: gate
+        env:
+          CORAIL_DEPLOY_KEY: ${{ secrets.CORAIL_DEPLOY_KEY }}
+        run: |
+          if [ -n "$CORAIL_DEPLOY_KEY" ]; then
+            echo "binaries=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "binaries=false" >> "$GITHUB_OUTPUT"
+            echo "CORAIL_DEPLOY_KEY is unset; opening the release without binaries"
+          fi
+
   test:
+    needs: prepare
+    if: needs.prepare.outputs.binaries == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -76,7 +97,8 @@ jobs:
       - run: moon ci
 
   build:
-    needs: test
+    needs: [prepare, test]
+    if: needs.prepare.outputs.binaries == 'true' && needs.test.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -142,6 +164,7 @@ jobs:
 
   smoke-macos:
     needs: build
+    if: needs.build.result == 'success'
     runs-on: macos-latest
     defaults:
       run:
@@ -180,8 +203,8 @@ jobs:
           compression-level: 0
 
   publish:
-    needs: smoke-macos
-    if: github.ref_type == 'tag'
+    needs: [prepare, smoke-macos]
+    if: always() && github.ref_type == 'tag' && needs.prepare.result == 'success' && (needs.smoke-macos.result == 'success' || (needs.smoke-macos.result == 'skipped' && needs.prepare.outputs.binaries != 'true'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -190,6 +213,7 @@ jobs:
         working-directory: ${{ github.workspace }}
     steps:
       - uses: actions/download-artifact@v4
+        if: needs.smoke-macos.result == 'success'
         with:
           name: release-publish
           path: publish
@@ -199,14 +223,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          sums=$(find publish -name SHA256SUMS -type f)
-          count=$(printf '%s\n' "$sums" | grep -c .)
-          test "$count" -eq 1
-          dir=$(dirname "$sums")
-          cd "$dir"
-          sha256sum -c SHA256SUMS
           tag="$GITHUB_REF_NAME"
-          notes=$(cat <<'EOF'
+          assets=()
+          if [ -d publish ]; then
+            sums=$(find publish -name SHA256SUMS -type f)
+            count=$(printf '%s\n' "$sums" | grep -c .)
+            test "$count" -eq 1
+            cd "$(dirname "$sums")"
+            sha256sum -c SHA256SUMS
+            assets=(swivy-*.tar.gz SHA256SUMS)
+          fi
+          args=(--title "$tag" --generate-notes --verify-tag --target "$GITHUB_SHA")
+          if [ "${#assets[@]}" -gt 0 ]; then
+            notes=$(cat <<'EOF'
           Static binaries for Linux x86_64, Linux aarch64, and macOS Apple Silicon (15 or newer). Each archive contains the executable.
 
           ```bash
@@ -215,13 +244,18 @@ jobs:
 
           prints the version from build.zig.zon and the git commit.
           EOF
-          )
-          args=(--title "$tag" --generate-notes --notes "$notes" --verify-tag --target "$GITHUB_SHA")
+            )
+            args+=(--notes "$notes")
+          fi
           case "$tag" in
             *-*) args+=(--prerelease) ;;
           esac
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" swivy-*.tar.gz SHA256SUMS --clobber
+            if [ "${#assets[@]}" -gt 0 ]; then
+              gh release upload "$tag" "${assets[@]}" --clobber
+            else
+              echo "release ${tag} already exists"
+            fi
           else
-            gh release create "$tag" "${args[@]}" swivy-*.tar.gz SHA256SUMS
+            gh release create "$tag" "${args[@]}" "${assets[@]}"
           fi

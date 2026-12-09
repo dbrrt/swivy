@@ -49,9 +49,10 @@ produces stripped, statically-linked binaries under `dist/` for
 The Tag release action tags the chosen commit `v<version>`, where
 `<version>` is `.version` in `build.zig.zon`, and starts
 `.github/workflows/release.yml` on that tag. Pushing a `v<version>` tag
-yourself (optional `-prerelease` suffix) runs the same workflow. It
-publishes the three binaries as `.tar.gz` archives on the GitHub release,
-after a macOS runner executes the Apple Silicon binary.
+yourself (optional `-prerelease` suffix) runs the same workflow. It opens
+the GitHub release. The three `.tar.gz` archives are attached when that
+workflow builds them, after a macOS runner executes the Apple Silicon
+binary.
 
 ## Verifying everything works
 
