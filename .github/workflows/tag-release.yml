@@ -1,0 +1,77 @@
+name: Tag release
+
+# Tags the chosen commit v<version> from build.zig.zon, then starts Release
+# on that tag. A tag push made with GITHUB_TOKEN does not trigger
+# on.push.tags, so this workflow dispatches Release itself. The tagged
+# commit must already contain .github/workflows/release.yml.
+#
+# Leave the commit empty to tag the tip of the branch selected in the
+# Actions UI. If v<version> already points at another commit, bump
+# .version in build.zig.zon first.
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Commit to tag (empty = the selected branch tip)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Tag the commit and start the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          sha=$(git rev-parse HEAD)
+          zon=$(awk -F'"' '/^[[:space:]]*\.version[[:space:]]*=/ { print $2; exit }' build.zig.zon)
+          if [ -z "$zon" ]; then
+            echo "build.zig.zon has no .version" >&2
+            exit 1
+          fi
+          tag="v${zon}"
+          if ! git cat-file -e "${sha}:.github/workflows/release.yml"; then
+            echo "commit ${sha} has no .github/workflows/release.yml, so Release cannot run from ${tag}" >&2
+            exit 1
+          fi
+          remote=$(git ls-remote --tags origin "refs/tags/${tag}")
+          if [ -n "$remote" ]; then
+            git fetch origin "refs/tags/${tag}:refs/tags/${tag}"
+            existing=$(git rev-parse "refs/tags/${tag}^{}")
+            if [ "$existing" != "$sha" ]; then
+              echo "tag ${tag} already points at ${existing}" >&2
+              echo "bump .version in build.zig.zon before tagging ${sha}" >&2
+              exit 1
+            fi
+            echo "tag ${tag} already points at ${sha}"
+          else
+            git tag "$tag" "$sha"
+            git push origin "refs/tags/${tag}"
+            echo "pushed ${tag} at ${sha}"
+          fi
+          attempt=1
+          while true; do
+            if gh workflow run release.yml --ref "$tag"; then
+              break
+            fi
+            if [ "$attempt" -ge 6 ]; then
+              echo "could not start Release on ${tag}" >&2
+              exit 1
+            fi
+            attempt=$((attempt + 1))
+            sleep 5
+          done
+          echo "started Release on ${tag} (${sha})"

@@ -11,8 +11,9 @@ name: Release
 # Zig's bundled libSystem stubs. The archives are packed there so the
 # executable bit is inside the tarball (artifact upload drops file modes).
 # A macOS runner extracts the Apple Silicon archive and runs it before
-# anything is published. workflow_dispatch builds and smoke-tests without
-# publishing.
+# anything is published. workflow_dispatch on a branch builds and
+# smoke-tests without publishing. The Tag release workflow tags a commit
+# and dispatches this workflow on that tag so the publish job runs.
 
 on:
   push:
