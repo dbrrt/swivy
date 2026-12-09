@@ -1,0 +1,222 @@
+name: Release
+
+# Publishes static swivy binaries for Linux (x86_64, aarch64) and macOS
+# (Apple Silicon) when a v* tag is pushed. The tag's version (strip the
+# leading v and any -prerelease suffix) must match build.zig.zon's .version,
+# which is what `swivy --version` prints.
+#
+# Same private-corail checkout as CI: needs the CORAIL_DEPLOY_KEY secret
+# (a read-only deploy key for coraild-labs/corail). `moon run release`
+# cross-compiles all three targets on Linux, including aarch64-macos via
+# Zig's bundled libSystem stubs. The archives are packed there so the
+# executable bit is inside the tarball (artifact upload drops file modes).
+# A macOS runner extracts the Apple Silicon archive and runs it before
+# anything is published. workflow_dispatch builds and smoke-tests without
+# publishing.
+
+on:
+  push:
+    tags:
+      - "v[0-9]*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: swivy
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: swivy
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Read the pinned corail commit
+        id: corail
+        run: echo "ref=$(tr -d '[:space:]' < corail.lock)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out corail at the locked commit
+        uses: actions/checkout@v7
+        with:
+          repository: coraild-labs/corail
+          ref: ${{ steps.corail.outputs.ref }}
+          ssh-key: ${{ secrets.CORAIL_DEPLOY_KEY }}
+          path: corail
+
+      - name: Require the tag to match build.zig.zon
+        if: github.ref_type == 'tag'
+        run: |
+          set -eu
+          zon=$(awk -F'"' '/^[[:space:]]*\.version[[:space:]]*=/ { print $2; exit }' build.zig.zon)
+          tag="${GITHUB_REF_NAME#v}"
+          base="${tag%%-*}"
+          if [ -z "$zon" ] || [ "$zon" != "$base" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match build.zig.zon version '${zon:-}'" >&2
+            echo "set .version = \"${base}\" in build.zig.zon on the tagged commit" >&2
+            exit 1
+          fi
+          echo "release version ${zon}"
+
+      - uses: moonrepo/setup-toolchain@v0
+        with:
+          workspace-root: swivy
+          auto-install: true
+
+      - run: moon ci
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: swivy
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Read the pinned corail commit
+        id: corail
+        run: echo "ref=$(tr -d '[:space:]' < corail.lock)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out corail at the locked commit
+        uses: actions/checkout@v7
+        with:
+          repository: coraild-labs/corail
+          ref: ${{ steps.corail.outputs.ref }}
+          ssh-key: ${{ secrets.CORAIL_DEPLOY_KEY }}
+          path: corail
+
+      - uses: moonrepo/setup-toolchain@v0
+        with:
+          workspace-root: swivy
+          auto-install: true
+
+      - name: Cross-compile release binaries
+        run: moon run release
+
+      - name: Check each binary and pack archives
+        run: |
+          set -eu
+          file dist/x86_64-linux-musl/swivy
+          file dist/aarch64-linux-musl/swivy
+          file dist/aarch64-macos/swivy
+          file dist/x86_64-linux-musl/swivy | grep -q 'statically linked'
+          file dist/aarch64-linux-musl/swivy | grep -q 'statically linked'
+          file dist/aarch64-macos/swivy | grep -q 'Mach-O'
+          limit=$((8 * 1024 * 1024))
+          mkdir -p release
+          for target in x86_64-linux-musl aarch64-linux-musl aarch64-macos; do
+            bin="dist/${target}/swivy"
+            size=$(stat -c%s "$bin")
+            echo "$bin $size bytes"
+            if [ "$size" -gt "$limit" ]; then
+              echo "$bin is larger than 8 MB" >&2
+              exit 1
+            fi
+            tar -C "dist/${target}" -czf "release/swivy-${target}.tar.gz" swivy
+          done
+          cd release
+          sha256sum swivy-*.tar.gz > SHA256SUMS
+          # The archive that ships must still run.
+          mkdir -p "$RUNNER_TEMP/linux-smoke"
+          tar -C "$RUNNER_TEMP/linux-smoke" -xzf swivy-x86_64-linux-musl.tar.gz
+          "$RUNNER_TEMP/linux-smoke/swivy" --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-archives
+          path: swivy/release
+          if-no-files-found: error
+          compression-level: 0
+
+  smoke-macos:
+    needs: build
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: ${{ github.workspace }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-archives
+          path: release
+
+      - name: Run the macOS binary from its archive
+        run: |
+          set -eu
+          sums=$(find release -name SHA256SUMS -type f)
+          count=$(printf '%s\n' "$sums" | grep -c .)
+          test "$count" -eq 1
+          cd "$(dirname "$sums")"
+          shasum -a 256 -c SHA256SUMS
+          mkdir -p "$RUNNER_TEMP/macos-smoke"
+          tar -C "$RUNNER_TEMP/macos-smoke" -xzf swivy-aarch64-macos.tar.gz
+          chmod +x "$RUNNER_TEMP/macos-smoke/swivy"
+          # Zig's own Mach-O strip is killed with SIGSYS on macOS 26.
+          # The system strip leaves a binary that runs.
+          strip "$RUNNER_TEMP/macos-smoke/swivy"
+          "$RUNNER_TEMP/macos-smoke/swivy" --version
+          tar -C "$RUNNER_TEMP/macos-smoke" -czf swivy-aarch64-macos.tar.gz swivy
+          shasum -a 256 swivy-*.tar.gz > SHA256SUMS
+          mkdir -p "$GITHUB_WORKSPACE/publish"
+          cp swivy-*.tar.gz SHA256SUMS "$GITHUB_WORKSPACE/publish/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-publish
+          path: publish
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: smoke-macos
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: ${{ github.workspace }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-publish
+          path: publish
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          sums=$(find release -name SHA256SUMS -type f)
+          count=$(printf '%s\n' "$sums" | grep -c .)
+          test "$count" -eq 1
+          dir=$(dirname "$sums")
+          cd "$dir"
+          sha256sum -c SHA256SUMS
+          tag="$GITHUB_REF_NAME"
+          notes=$(cat <<'EOF'
+          Static binaries for Linux x86_64, Linux aarch64, and macOS Apple Silicon. Each archive contains `swivy`. `SHA256SUMS` is GNU `sha256sum -c` format.
+
+          `swivy --version` prints the version from `build.zig.zon` and the git commit.
+          EOF
+          )
+          args=(--title "$tag" --generate-notes --notes "$notes" --verify-tag --target "$GITHUB_SHA")
+          case "$tag" in
+            *-*) args+=(--prerelease) ;;
+          esac
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" swivy-*.tar.gz SHA256SUMS --clobber
+          else
+            gh release create "$tag" "${args[@]}" swivy-*.tar.gz SHA256SUMS
+          fi

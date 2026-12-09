@@ -25,7 +25,16 @@ swivy scan alpine:3.20
 
 ## Install
 
-Zig 0.16.0. The [install guide](https://dbrrt.github.io/swivy/guide/#install) uses this fetch.
+[GitHub releases](https://github.com/dbrrt/swivy/releases) attach a static `swivy` binary for Linux x86_64, Linux aarch64, and macOS Apple Silicon, plus `SHA256SUMS`.
+
+```bash
+curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/swivy-x86_64-linux-musl.tar.gz
+tar -xzf swivy-x86_64-linux-musl.tar.gz
+```
+
+Linux aarch64 is `swivy-aarch64-linux-musl.tar.gz`. macOS Apple Silicon (15 or newer) is `swivy-aarch64-macos.tar.gz`. The [install guide](https://dbrrt.github.io/swivy/guide/#download) checks `SHA256SUMS` before unpacking. On macOS, clear the quarantine flag with `xattr -d com.apple.quarantine swivy` when Gatekeeper blocks the unsigned binary.
+
+Zig 0.16.0. The [library install](https://dbrrt.github.io/swivy/guide/#fetch) uses this fetch.
 
 ```bash
 zig fetch --save git+https://github.com/dbrrt/swivy.git

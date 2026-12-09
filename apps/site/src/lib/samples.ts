@@ -1,5 +1,10 @@
 export const fetchCommand = "zig fetch --save git+https://github.com/dbrrt/swivy.git";
 
+export const releaseDownload = `curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/swivy-x86_64-linux-musl.tar.gz
+curl -fsSL -O https://github.com/dbrrt/swivy/releases/latest/download/SHA256SUMS
+grep swivy-x86_64-linux-musl.tar.gz SHA256SUMS | sha256sum -c
+tar -xzf swivy-x86_64-linux-musl.tar.gz`;
+
 export const buildZig = `const swivy_dep = b.dependency("swivy", .{
     .target = target,
     .optimize = optimize,

@@ -10,6 +10,7 @@ import {
   dbUpdate,
   fetchCommand,
   pathDep,
+  releaseDownload,
   scanCommand,
   scanFs,
   scanJson,
@@ -32,7 +33,12 @@ import {
     <h1 class="sr-only">Guide</h1>
 
     <h2 id="install">Install</h2>
-    <p>Zig 0.16.0. Fetch the package, then import the <code>swivy</code> module.</p>
+    <p>Download a binary, or fetch the package with Zig 0.16.0 and import the <code>swivy</code> module.</p>
+
+    <h3 id="download">Download a binary</h3>
+    <p>Each <a href="https://github.com/dbrrt/swivy/releases">GitHub release</a> has a static binary for Linux x86_64, Linux aarch64, and macOS Apple Silicon, plus <code>SHA256SUMS</code>. The archive contains <code>swivy</code>.</p>
+    <CodeBlock label="Shell" copy={releaseDownload} code={highlight(releaseDownload, "shell")} />
+    <p>Linux aarch64 uses <code>swivy-aarch64-linux-musl.tar.gz</code>. macOS Apple Silicon, version 15 or newer, uses <code>swivy-aarch64-macos.tar.gz</code> and <code>shasum -a 256 -c</code> in place of <code>sha256sum -c</code>. On macOS, clear the quarantine flag with <code>xattr -d com.apple.quarantine swivy</code> when Gatekeeper blocks the unsigned binary.</p>
 
     <h3 id="fetch">Fetch the package</h3>
     <CodeBlock label="Shell" copy={fetchCommand} code={highlight(fetchCommand, "shell")} />

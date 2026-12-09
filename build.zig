@@ -464,7 +464,10 @@ pub fn build(b: *std.Build) void {
                 .root_source_file = b.path("src/main.zig"),
                 .target = rt,
                 .optimize = .ReleaseFast,
-                .strip = true,
+                // Zig's Mach-O `--strip` emits a binary macOS 26 kills with
+                // SIGSYS. Linux gets stripped here; the macOS archive is
+                // stripped with the system `strip` after the link.
+                .strip = spec.query.os_tag != .macos,
                 .imports = &.{
                     .{ .name = "swivy", .module = rel_lib },
                     .{ .name = "corail", .module = rel_corail.module("corail") },
@@ -499,7 +502,15 @@ pub fn build(b: *std.Build) void {
 const release_targets = [_]struct { dir: []const u8, query: std.Target.Query }{
     .{ .dir = "x86_64-linux-musl", .query = .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .musl } },
     .{ .dir = "aarch64-linux-musl", .query = .{ .cpu_arch = .aarch64, .os_tag = .linux, .abi = .musl } },
-    .{ .dir = "aarch64-macos", .query = .{ .cpu_arch = .aarch64, .os_tag = .macos } },
+    // Zig's default macOS range is 13...15.6. That binary is killed with
+    // SIGSYS on macOS 26. 15.0...26.6 uses the libSystem startup path and
+    // still runs on macOS 15 and newer.
+    .{ .dir = "aarch64-macos", .query = .{
+        .cpu_arch = .aarch64,
+        .os_tag = .macos,
+        .os_version_min = .{ .semver = .{ .major = 15, .minor = 0, .patch = 0 } },
+        .os_version_max = .{ .semver = .{ .major = 26, .minor = 6, .patch = 0 } },
+    } },
 };
 
 /// `git rev-parse --short HEAD` for the build root, run once at configure
